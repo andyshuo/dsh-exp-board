@@ -7,7 +7,7 @@ Two halves, no build step:
 
 - `index.js` — Host ESM module. Exports `name = 'exp-board'`,
   `inject = ['connection', 'webServer', 'tools']`, `apply(ctx)`.
-  Owns the board file, the HTTP routes and the eight agent tools.
+  Owns the board file, the HTTP routes (two reads, three writes) and the eleven agent tools.
 - `client.js` — browser module registered through
   `window.__ModuleLoader__.load({ id: '@local/dsh-exp-board', factory })`.
   Injects `slots`, `locale`, `layout`; registers the left-rail entry and the full page it opens.
@@ -17,7 +17,7 @@ Two halves, no build step:
 | Item | Value |
 | --- | --- |
 | Path | `EXP_BOARD_FILE`, else `$DSH_HOME/experiment-board/state.json`, else `~/.dsh/experiment-board/state.json` |
-| Shape | `{ version:1, title, updated_at, tracks[], events[] }` |
+| Shape | `{ version:1, title, comment_seq, updated_at, tracks[], events[] }` |
 | Write | serialize → `mkdirSync(recursive)` → `state.json.tmp-<pid>-<hex>` → `chmod 0644` → `renameSync` |
 | Encoding | UTF-8, 2-space indent, trailing newline |
 | Events | newest 200 kept, appended only when `status` changes |
@@ -26,11 +26,12 @@ Two halves, no build step:
 | Asset dir | `<state dir>/assets/`, next to the board file; one file per content hash (`<id>.<ext>`), mode 0644, written temp → rename |
 | Asset refs | `node.images[] = { id, label, added_at }`; no file name, path, MIME or size is stored (the panel polls every 3 s, so the payload stays small and stable) |
 
-Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group?, images? }` —
+Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group?, images?, comments? }` —
 `created_at` is stamped by `board_add_node`, preserved by `board_update`/`board_edit`, and falls back to
 `updated_at` for files written before v1.2. `detail` is dropped when empty. `images` is an optional array of
 `{ id, label, added_at }` references, at most `MAX_IMAGES = 8` per node; the bytes live in `assets/` and only the
-reference enters the JSON.
+reference enters the JSON. `comments` is an optional array of `{ id, at, author, kind, body, mentions[],
+agent_read_at }`, newest 120 per node, numbered globally through `comment_seq` (see "Comments and the inbox").
 Track shape: `{ id, name, goal, group?, nodes[] }` — `group` is the optional project label (≤40 characters).
 Tracks sharing it render under one collapsible heading on the board page; an absent label falls into the
 trailing "Ungrouped" section. `normalizeBoard` preserves the stored label verbatim; the 40-character cap is a
@@ -48,7 +49,7 @@ Both are suggested automatically and may be supplied explicitly; explicit ids mu
 | Registration | `ctx.webServer.register({ kind:'exact', path })` |
 | Method | `GET`; anything else `405` with `Allow: GET` |
 | Response | `application/json; charset=utf-8`, `cache-control: no-store` |
-| Payload | `{ ok:true, board:{version,title,updated_at,tracks,events(last 20)}, file, ageMs, counts, error? }` |
+| Payload | `{ ok:true, board:{version,title,comment_seq,updated_at,tracks,events(last 20)}, file, ageMs, counts, error? }` |
 | Guard | `ctx.connection.requestRejection(req)` before the method check; a non-null rejection ends the request with that status (non-numeric mapped to 403) |
 
 `ageMs` is `null` until the board has been written at least once. `counts` sums node statuses across
@@ -71,6 +72,29 @@ admitted. That is intentional: the panel is the only consumer.
 | Unknown | `404 application/json` `unknown asset <id>` for a missing file, an unreadable file, or bytes that are not one of the four types |
 | Guard | same `ctx.connection.requestRejection(req)` admission gate as the state route |
 
+### Write routes (v1.18)
+
+Three `POST` routes share one handler builder, one error envelope and the same validators as the tools:
+
+| Route | Body keys | `200` body | Validator |
+| --- | --- | --- | --- |
+| `/exp-board/node` | `track`, `title` (required); `status`, `summary`, `next`, `detail`, `group`, `parent`, `after` | `{ ok:true, track, node }` | `createNode` (`board_add_node`) |
+| `/exp-board/detail` | `node`, `detail` | `{ ok:true, node }` | `setNodeDetail` (`board_update`, empty clears) |
+| `/exp-board/comment` | `node`, `body`; `author` | `{ ok:true, comment }` | `appendComment` (`kind:"human"`, default author `you`) |
+
+- Admission runs before anything else (`ctx.connection.requestRejection`); then `POST` only (`405`, `allow: POST`),
+  same-origin only (`sec-fetch-site: cross-site` → `403`), `application/json` only (`charset=utf-8` allowed;
+  otherwise `415`), body at most 65536 bytes (`413`). Unknown body fields are ignored.
+- After the body has arrived, the handler runs `readBoardOrFail()` → validate/mutate → `writeState()` in **one
+  synchronous block**. There must be no `await` between the read and the write: another route or tool write that
+  lands while a body is still buffering must not be lost. The race is pinned by
+  `tests/host/routes.test.js` (two paused bodies + a tool call in between).
+- Errors answer `{ ok:false, error:{ code, message } }` with `400 invalid` (bad JSON or validator), `404 not_found`
+  (unknown track/node), `405`/`413`/`415` as above; the connection gate's own status is passed through. Comments
+  written this way are `kind:"human"` and default to `author:"you"`.
+- No optimistic update: a successful POST triggers the panel's existing refresh/poll; the response is never merged
+  into client state.
+
 ## Tools
 
 Registered globally through `ctx.tools.register(plainObjectDefinition)` — one `ctx.effect` per tool.
@@ -85,13 +109,17 @@ and every failure throws a plain `Error` whose message names the offending field
 | `board_add_node` | `track`, `title` | `id`, `after`, `status`, `summary`, `next`, `depends_on[]`, `detail` |
 | `board_add_track` | `name` | `goal`, `group` (project label), `id` |
 | `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail` |
+| `board_comment` | `node`, `body` | `author` (≤40, default `agent`) |
+| `board_comments` | `node` | `limit` (default 20, clamped 1–120) |
+| `board_inbox` | — | `mark` (stamp returned comments as read), `limit` (default 20, clamped 1–100) |
 | `board_delete` | `node` xor `track` | `cascade` |
 | `board_attach_image` | `node`, `path`, `label` | `alt` (validated, not stored) |
 | `board_detach_image` | `node`, `id` | — |
 
-All eight return the canonical value `{ content: string }` and render it as one text block. Content is
-compact by design — the model re-reads it every turn, so it carries node ids, status, one-sentence
-summary and the next step, never history.
+All eleven return the canonical value `{ content: string }` and render it as one text block. Board and node
+outputs are compact by design — the model re-reads them every turn, so they carry node ids, status, one-sentence
+summary and the next step, never history. The three comment tools are the exception: `board_comments` and
+`board_inbox` return comment bodies, and `board_comment` echoes the new comment's first 80 characters.
 
 `board_attach_image` sniffs magic bytes (PNG/JPEG/GIF/WebP only; SVG is refused on purpose), rejects files
 over `MAX_IMAGE_BYTES = 4 * 1024 * 1024` and nodes already holding `MAX_IMAGES = 8` references, stores the
@@ -122,6 +150,48 @@ before/after a sibling. `board_delete` removes one node or one track (`cascade: 
 has nodes) and strips every `depends_on` reference to the removed ids, reporting the count. Deletions append no event, and the deleted node's own `events` entries are pruned (a cascaded track
 takes its nodes' events with it), reported as `Removed N history entries …` — the log records status
 transitions, and a row that no longer exists has nowhere to point.
+
+## Comments and the inbox (v1.18)
+
+A comment is `{ id, at, author, kind, body, mentions[], agent_read_at }`, stored on `node.comments`; the board's
+`comment_seq` numbers ids globally (`c1`, `c2`, …). `board_comment` appends one, `board_comments` reads one node,
+and `board_inbox` reads every unread mentioning comment board-wide.
+
+- **Body / author**: `body` has line endings unified and is trimmed; it may be multi-line and is capped at
+  `MAX_COMMENT_BODY = 2000` after trimming (an empty body is rejected). `author` is collapsed to one line, capped at
+  `MAX_COMMENT_AUTHOR = 40`, and defaults to `agent` for the tool and `you` for the browser route. `kind` is
+  `agent` for tool writes and `human` for route writes. Appending bumps the node's `updated_at`.
+- **Mentions**: `/(?<![\w.@])@([A-Za-z][A-Za-z0-9_-]{0,31})/gu` — an `@` only starts a mention at the beginning or
+  after a character outside `[\w.@]`; names are lowercased, deduplicated and capped at `MAX_MENTIONS = 8`. So
+  `a@b.com` and `x@@agent` match nothing, `@Agent,` matches `agent`; the stored `mentions` list is re-derived from
+  the body on every read, so a hand-edited stale list cannot survive.
+- **Retention**: each node keeps the newest `MAX_COMMENTS_PER_NODE = 120`; the oldest are dropped when the 121st
+  arrives and `board_comment` reports `Trimmed to the newest 120 comments.` Deleting the node deletes its comments.
+- **Unread**: a comment is unread while it has at least one mention and `agent_read_at === null`. An unparseable
+  stored read timestamp is normalized to `null` so it cannot suppress an unread mention forever.
+- **Tool output**: `board_comment` → `Commented on <node> (<author>) — "<first 80 chars>" — N comment(s).`, plus
+  `Mentions: …` and the trim note when applicable. `board_comments` → `Comments on <node> — N total` (the total even
+  when `limit` cuts the list; empty: `Comments on <node> — no comments yet.`), then `c<seq> · <age> · <author>[ ·
+  @mentions]` and the body's lines prefixed with four spaces. `board_inbox` → `Inbox — N unread comment(s)
+  mention(s) an agent` (true total) plus `c<seq> · <age> · <author> · <track>/<node> <title> — <first 80 chars>`;
+  `mark: true` stamps only the returned slice and appends `Marked N comment(s) as read.`; empty:
+  `Inbox — no unread comments mention an agent.`
+- **board_view**: the compact header appends ` · N unread mention(s)` when any unread mention exists (only the
+  filtered track's count when `track` is set); `full: true` adds `comments: N (M unread)` under the node, after
+  `images:` and before the `| ` detail lines. Comment bodies are
+  never dumped into `board_view`; use `board_comments`/`board_inbox` for the text.
+- **Limits**: `MAX_COMMENT_BODY` 2000, `MAX_COMMENT_AUTHOR` 40, `MAX_MENTIONS` 8, `MAX_COMMENTS_PER_NODE` 120,
+  `MAX_ROUTE_BODY` 65536. Ids follow `^c[1-9]\d*$`; normalization drops invalid/duplicate entries and keeps the
+  newest 120.
+
+### Who writes the board
+
+The agent and the person write the same `state.json` through the same Host process. The agent uses the eleven
+`board_*` tools (comments are `kind:"agent"`, default author `agent`); the person uses the page, which POSTs to
+`/exp-board/node`, `/exp-board/detail` and `/exp-board/comment` (comments are `kind:"human"`, default author `you`).
+Both paths run the same `readBoardOrFail()` → validate → `writeState()` sequence, and the browser never edits JSON
+itself. There is no third writer: tooling and the routes are the only mutation paths, and a hand-edited file is
+normalized on read.
 
 ## Client panel
 
@@ -207,6 +277,26 @@ transitions, and a row that no longer exists has nowhere to point.
 - Track page: goal, status tallies, node count and `updated` age; one row per node (status pill, id, title,
   one-line summary, next step, update age, a `detail` badge, depends-on ids), then that track's status
   history from `events` (newest first, at most 30 entries).
+- **Create a card (board page, v1.18)**: each expanded track card header carries a `+` button (`aria-expanded`) that opens
+  `AddCardForm` inline above that track's graph. The form owns the draft (closing discards it), has a required title
+  (`maxLength` 160), a status select (default `todo`), and an optional summary (`maxLength` 280); `Enter` in the
+  title submits, `Esc` cancels, and the button is disabled while the title is blank or the POST is in flight. It
+  `POST`s `/exp-board/node` with `{ track, title, status }` plus `summary` only when non-empty (the host rejects an
+  empty string rather than treating it as absent), then closes and refreshes the panel; a failure is shown inline
+  via the localized `create_failed` string. There is no detail field in this form.
+- **Edit detail (node page, v1.18)**: an `Edit` control replaces the rendered detail block with a textarea
+  (`maxLength` 4000, prefilled with the current detail, `minHeight` 140, vertical resize). `Save` (`POST
+  /exp-board/detail` with `{ node, detail }`), `Cancel`, `Esc`, and `Cmd/Ctrl+Enter` are wired; the hint states the
+  4000-character multi-line limit. A successful save exits edit mode and refreshes the panel; a failure is shown
+  inline through `detail_failed` and the draft is kept. Saving an empty textarea clears the field, matching the
+  host's replacement semantics.
+- **Comments (node page, v1.18)**: a Comments block lists `node.comments` newest first by parsed `at`, with the
+  array index as the tie-breaker, each showing author, relative age and a `white-space: pre-wrap` body. `@mention`
+  runs are split into separate React `span.exp-board-mention` elements carrying `data-mention` (bold, no
+  `innerHTML`) while all other text stays plain. The composer is a textarea (`maxLength` 2000) plus an `@agent`
+  button that inserts the token at the current selection, and a submit button disabled while blank or posting.
+  `Cmd/Ctrl+Enter` posts; success clears the draft and refreshes, failure is shown inline via `comment_failed`.
+  The route receives only `{ node, body }`, so the comment is stored as `kind:"human"`, author `you`.
 - Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` with
   `white-space: pre-wrap` on the sunken surface (with a hint when empty), an images block when `node.images`
   holds valid references (one `figure` per image after the detail box: `GET /exp-board/asset?id=<id>`, `alt` =
@@ -268,8 +358,9 @@ Bundled at `skill/experiment-board/SKILL.md` (listed in `package.json` `files`) 
 `~/.dsh/skills/experiment-board/SKILL.md`. The filesystem skill provider scans that root, so the skill shows
 up in every session's catalog without a restart, and the model loads the body when it decides the task is an
 experiment-progress task. The body is the user-facing contract: exact tool parameters, call examples, the
-summary/next/detail discipline, the blocked workflow, the "read before replying" rule, and the error strings
-the tools actually throw. The skill is not part of the Host or Client module — it adds no runtime code.
+summary/next/detail discipline, the blocked workflow, the "read before replying" rule (now including
+`board_inbox`), the comment/@mention rules, and the error strings the tools actually throw. The skill is not
+part of the Host or Client module — it adds no runtime code.
 
 ## Known limits
 
@@ -279,10 +370,15 @@ the tools actually throw. The skill is not part of the Host or Client module —
   no per-node owner/assignee, and the history views read the last 200 stored events, so an old node's
   status timeline eventually scrolls out.
 - `detail` is a single text field (node images are separate attachments, not inline in `detail`): no per-note
-  timestamps and no append-only notes list.
+  timestamps and no append-only notes list. Individual comments are append-only: there is no tool or route to
+  edit or delete one, and a node keeps only its newest 120 (deleting the node removes the rest).
+- `@agent` is not a push notification. The page polls the board every 3 s, but the agent learns about a mention
+  only when it calls `board_inbox` (the skill says to do that before replying); an agent that never reads the
+  inbox will never see the comment.
 - Image assets are never deleted: `board_detach_image` drops only the reference, there is no orphan cleanup or
   GC route, so removed bytes stay in `assets/`.
-- The panel has no optimistic update: after an agent write the next poll (≤3 s) repaints it.
+- The panel has no optimistic update: after an agent write or a browser POST, the next poll (≤3 s) repaints it
+  (a successful POST also asks the panel to refresh immediately).
 - Node ids are immutable: `board_edit` cannot renumber a node, so deleting and re-adding is the only way
   to change an id, and that loses the node's events.
 
