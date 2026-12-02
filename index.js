@@ -28,7 +28,10 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 export const name = 'exp-board';
 
-export const inject = ['connection', 'webServer', 'tools'];
+// `workingDirectory` is declared because `board_attach_image` resolves a
+// relative image path from the Session's directory; the Host only binds the
+// services a plugin names here.
+export const inject = ['connection', 'webServer', 'tools', 'workingDirectory'];
 
 const ROUTE_PATH = '/exp-board/state';
 const ASSET_ROUTE_PATH = '/exp-board/asset';

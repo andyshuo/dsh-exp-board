@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { inject } from '../../index.js';
 import { createSandbox } from './support/harness.js';
 import { assertSupportedJsonSchema } from './support/json-schema-subset.js';
 
@@ -31,6 +32,13 @@ const TOOL_NAMES = [
 test('exactly the twelve board tools are registered', t => {
   const box = createSandbox(t);
   assert.deepEqual([...box.tools.keys()].sort(), [...TOOL_NAMES].sort());
+});
+
+test('the plugin injects the workingDirectory service its relative-path resolution reads', () => {
+  assert.ok(
+    inject.includes('workingDirectory'),
+    'inject must declare workingDirectory so ctx.workingDirectory is bound on a live Host',
+  );
 });
 
 test('every registered tool declares a supported, closed object parameter schema', t => {

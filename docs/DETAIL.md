@@ -6,7 +6,7 @@ and `client.js`; where prose and code disagree, the code wins.
 Two halves, no build step:
 
 - `index.js` — Host ESM module. Exports `name = 'exp-board'`,
-  `inject = ['connection', 'webServer', 'tools']`, `apply(ctx)`.
+  `inject = ['connection', 'webServer', 'tools', 'workingDirectory']`, `apply(ctx)`.
   Owns the board file, the HTTP routes (two reads, three writes) and the eleven agent tools.
 - `client.js` — browser module registered through
   `window.__ModuleLoader__.load({ id: '@local/dsh-exp-board', factory })`.
