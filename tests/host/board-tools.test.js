@@ -340,6 +340,42 @@ test('board_add_track rejects invalid input without touching the file', async t 
   assert.deepEqual(readBytes(box.stateFile), bytes);
 });
 
+test('board_add_track rejects a name that already exists, naming the existing track', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(
+    box.call('board_add_track', { name: 'Track 1: Dataset A' }),
+    /Track name "Track 1: Dataset A" already exists as track1; pick another name or edit that track\./,
+  );
+  // Case and whitespace are part of the same identity.
+  await assert.rejects(
+    box.call('board_add_track', { name: '  track 1: dataset a  ' }),
+    /Track name "track 1: dataset a" already exists as track1;/,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+
+  await box.call('board_add_track', { name: 'Track 3: Dataset C' });
+  assert.equal(readBoard(box.stateFile).tracks.at(-1).id, 'track3');
+});
+
+test('a hand-edited duplicate name is ambiguous by name and still reachable by id', async t => {
+  const board = sampleBoard();
+  board.tracks[1].name = 'track 1: dataset a';
+  const box = setup(t, board);
+
+  const ambiguous = /Track name "Track 1: Dataset A" matches 2 tracks \(track1, track2\); use the track id instead\./;
+  await assert.rejects(box.call('board_view', { track: 'Track 1: Dataset A' }), ambiguous);
+  await assert.rejects(box.call('board_add_node', { track: 'Track 1: Dataset A', title: 'X' }), ambiguous);
+  await assert.rejects(box.call('board_edit', { target: 'track', track: 'Track 1: Dataset A', goal: 'g' }), ambiguous);
+
+  // Ids stay unambiguous, and the duplicate names can be repaired through them.
+  assert.match((await box.call('board_view', { track: 'track2' })).content, /^# track 1: dataset a — scaling$/m);
+  await box.call('board_edit', { target: 'track', track: 'track2', name: 'Track 2: Dataset B' });
+  assert.equal(readBoard(box.stateFile).tracks[1].name, 'Track 2: Dataset B');
+  await box.call('board_add_node', { track: 'Track 1: Dataset A', title: 'Repaired' });
+});
+
 /* -------------------------------------------------------------------------- */
 /* board_edit                                                                 */
 /* -------------------------------------------------------------------------- */
@@ -377,6 +413,30 @@ test('board_edit target=track renames, sets goal/group and clears them', async t
   await assert.rejects(box.call('board_edit', { target: 'track' }), /board_edit target=track needs "track"\./);
   await assert.rejects(box.call('board_edit', { target: 'track', track: 'track1' }), /board_edit target=track needs "name", "goal" and\/or "group"\./);
   await assert.rejects(box.call('board_edit', { target: 'track', track: 'nope', name: 'X' }), /Unknown track "nope"/);
+});
+
+test('board_edit target=track rejects renaming onto an existing name but allows its own', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(
+    box.call('board_edit', { target: 'track', track: 'track1', name: 'Track 2: Dataset B' }),
+    /Track name "Track 2: Dataset B" already exists as track2; pick another name or edit that track\./,
+  );
+  await assert.rejects(
+    box.call('board_edit', { target: 'track', track: 'track1', name: 'track 2: dataset b' }),
+    /Track name "track 2: dataset b" already exists as track2;/,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+
+  // A case-only rename of the track itself is not a clash with itself.
+  await box.call('board_edit', { target: 'track', track: 'track1', name: 'Track 1: Dataset A (baseline)' });
+  await box.call('board_edit', { target: 'track', track: 'track1', name: 'Track 1: Dataset A' });
+  assert.equal(readBoard(box.stateFile).tracks[0].name, 'Track 1: Dataset A');
+
+  // A goal-only edit keeps the untouched name and is unaffected by the check.
+  await box.call('board_edit', { target: 'track', track: 'track2', goal: 'scaling v2' });
+  assert.equal(readBoard(box.stateFile).tracks[1].goal, 'scaling v2');
 });
 
 test('board_edit target=node renames, rewrites detail/group and bumps updated_at', async t => {

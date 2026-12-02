@@ -41,7 +41,7 @@ Track 2: Dataset B (Scaling)
 | `board_check` | 只讀內容檢查：回傳「哪張卡缺什麼」的警告清單（缺 `kind`、summary 沒數字、比較依據不足、active/blocked 沒有 next、sweep detail 沒有表）；可只檢查一個 track 或一個節點 |
 | `board_update` | 更新某節點的 `status` / `summary` / `next` / `detail` / `append_detail`（`detail` 覆蓋、`append_detail` 附加，上限 4000 字） |
 | `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的頂層父節點做子步驟、可一起寫入 `detail` 與 `kind`；會蓋 `created_at`） |
-| `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤） |
+| `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤）；名稱不分大小寫必須唯一，撞名會回既有 track id |
 | `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `parent`（一層子步驟，`""` 清除）、改 `detail`、改 `kind`、改 track 的專案 `group`、改節點卡片的 `group` |
 | `board_comment` | 在節點留一則留言（`body` ≤2000 字、可多行；`author` ≤40、預設 `agent`；`@名字` 解析成 mention） |
 | `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |

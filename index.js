@@ -690,15 +690,39 @@ class BoardTargetError extends Error {
   }
 }
 
-/** Resolve a track by id, then by exact (case-insensitive) name. */
+/**
+ * Tracks whose name equals `name` case-insensitively, ignoring `exceptId`.
+ * A stored file may already hold a duplicate name, so this returns every
+ * match instead of the first: the caller decides whether that is a clash.
+ */
+function tracksNamed(board, name, exceptId) {
+  const lower = name.trim().toLowerCase();
+  if (lower === '') return [];
+  return board.tracks.filter(track => track.id !== exceptId && track.name.toLowerCase() === lower);
+}
+
+/** `Track name "<name>" already exists as <id>; pick another name or edit that track.` */
+function duplicateTrackNameError(name, id) {
+  return new Error(`Track name "${name}" already exists as ${id}; pick another name or edit that track.`);
+}
+
+/**
+ * Resolve a track by id, then by exact (case-insensitive) name. A name that
+ * two tracks share is ambiguous — a hand-edited file can hold one — so it
+ * errors and lists every colliding id instead of silently picking the first.
+ */
 function findTrack(board, reference) {
   const wanted = typeof reference === 'string' ? reference.trim() : '';
   if (wanted === '') throw new Error('A non-empty "track" id is required.');
   const byId = board.tracks.find(track => track.id === wanted);
   if (byId !== undefined) return byId;
-  const lower = wanted.toLowerCase();
-  const byName = board.tracks.find(track => track.name.toLowerCase() === lower);
-  if (byName !== undefined) return byName;
+  const byName = tracksNamed(board, wanted);
+  if (byName.length === 1) return byName[0];
+  if (byName.length > 1) {
+    throw new BoardTargetError(
+      `Track name "${wanted}" matches ${byName.length} tracks (${byName.map(track => track.id).join(', ')}); use the track id instead.`,
+    );
+  }
   const known = board.tracks.map(track => `${track.id} (${track.name})`);
   throw new BoardTargetError(
     `Unknown track "${wanted}". ${
@@ -1718,6 +1742,9 @@ function boardAddTrackTool() {
       const state = readBoardOrFail();
       const board = state.board;
 
+      const clash = tracksNamed(board, trackName)[0];
+      if (clash !== undefined) throw duplicateTrackNameError(trackName, clash.id);
+
       let id = nextTrackId(board);
       if (supplied(input, 'id')) {
         id = parseTrackId(input.id);
@@ -1819,7 +1846,12 @@ function boardEditTool() {
           throw new Error('board_edit target=track needs "name", "goal" and/or "group".');
         }
         const track = findTrack(board, requireText(input, 'track', label, 120));
-        if (supplied(input, 'name')) track.name = requireText(input, 'name', label, MAX_TITLE);
+        if (supplied(input, 'name')) {
+          const trackName = requireText(input, 'name', label, MAX_TITLE);
+          const clash = tracksNamed(board, trackName, track.id)[0];
+          if (clash !== undefined) throw duplicateTrackNameError(trackName, clash.id);
+          track.name = trackName;
+        }
         if (supplied(input, 'goal')) track.goal = optionalText(input, 'goal', label, MAX_GOAL) ?? '';
         if (supplied(input, 'group')) {
           const group = parseGroup(input.group, label);
