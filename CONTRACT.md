@@ -1398,3 +1398,33 @@ Error table:
 - `tests/client/contract.test.js` pins inline parsing, unknown-id errors, external-URL/HTML as text,
   image styles, clipboard paste at the cursor, the front-end blocks (bad type / >4 MiB / 9th image),
   and the replacement of the bottom gallery with the unembedded row.
+
+## Client: a deletion renders as 已刪除, not as a move back into Todo (#59) (2026-12-03)
+
+`board_delete` writes `{ from: <old status>, to: 'deleted', kind: 'removed', summary: 'Deleted: <title>' }`
+(v1.19 above), but the client passed both ends of a history row through `normalizeStatus`, which coerces
+anything outside `['done','active','blocked','todo']` to `'todo'`. Every deletion whose previous status was
+not Todo therefore read as a status change **into Todo** — the opposite of what happened.
+
+- One locale key `status_deleted` is in both in-module dictionaries (`Deleted` / `已刪除`); the JSON pair stays
+  meta-only, as for the other UI strings.
+- `statusLabel(t, value)` is the history row's only label function: it maps `'deleted'` to `status_deleted` and
+  otherwise returns `statusWord(t, normalizeStatus(value))`. `normalizeStatus` and `statusWord` are unchanged,
+  so node status pills, tallies, the legend and the fold summaries still see only real node states.
+- The deletion end of the pair is painted `T.text3` (the quiet token), never the Todo grey chip: the arrow
+  names an event outcome, not a state. Colour was the one open choice in the issue; `T.text3` keeps the
+  history visually calm and does not imply a blocked/failed card.
+- Only the history row (`HistoryList`, shared by the track and node pages) changes; the `deleted` value never
+  enters a node status, so no card, pill, filter, count or graph edge is affected.
+- Tests: `tests/client/history-deleted.test.js` (4 cases) renders the track page around a deletion event and
+  asserts the row text contains `Done → Deleted` and not `Todo` (en) / `完成 → 已刪除` and not `待辦` (zh),
+  that both dictionaries carry the key, and that ordinary `todo → active` / `active → todo` rows still read
+  their own labels. Red before the fix: 3 of the 4 fail on the pre-change `client.js` — the two rendered-row
+  cases (the former showed `Done → Todo` / `完成 → 待辦`) and the dictionary case; the ordinary-transition case
+  is the negative control and stays green.
+- Docs: `docs/DETAIL.md` states that a deletion is shown as `→ 已刪除`.
+- Verification: `node --check client.js`; `npm test` (Node v26.3.0): **267 pass, 0 fail** (263 on `main` at
+  ae73444 + 4 new). The 4 new cases run red (3 fail / 1 negative control) against `ae73444`'s `client.js`.
+- Visual evidence: `docs/evidence/history-deleted-{zh,en}-{before,after}.png` — the real `client.js` (baseline
+  `e0a6387` and the change) with React 19 in headless Chrome, same fixture board, viewport (980×900, DPR 2),
+  light theme and track page; only the label differs (3.9k px of 3.5M).

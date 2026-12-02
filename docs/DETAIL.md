@@ -331,7 +331,8 @@ mutation paths, and a hand-edited file is normalized on read.
   (node → track → board), and a refresh of the GUI always returns to the board page.
 - Track page: goal, status tallies, node count and `updated` age; one row per node (status pill, id, title,
   one-line summary, next step, update age, a `detail` badge, depends-on ids), then that track's status
-  history from `events` (newest first, at most 30 entries).
+  history from `events` (newest first, at most 30 entries). A deletion event (`to: 'deleted'`) is shown as
+  `Done → 已刪除` (`Deleted` in English), never as a move back into Todo.
 - **Create a card (track page, v1.18)**: the track page header carries a `+ 新增卡片` button
   (`+ ${t('add_card')}`, localized `aria-label` `add_card_in` with the track name, `aria-expanded`) that opens
   `AddCardForm` above the node graph. Its first line is always `Track: <name>`; it has a required title
