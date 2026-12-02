@@ -1128,7 +1128,7 @@ the filter toggle, "Collapse all" and the text-size control, so the board, track
 
 ### Verification
 
-- `node --check client.js`; `npm test` (Node v26.3.0, `node --test`): **195/195 pass, 0 fail** (188 existing +
+- `node --check client.js`; `npm test` (Node v26.3.0, `node --test`): **211/211 pass, 0 fail** (204 existing +
   7 new in `tests/client/notify.test.js`).
 - Red before implementation: the 7 new tests run against the pre-change `client.js` → 0 pass / 7 fail.
 - Mutation: setting `NotifyChip`'s `failed` to `false` made the failed-push test red (6 pass / 1 fail); restoring
