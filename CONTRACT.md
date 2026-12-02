@@ -206,6 +206,9 @@ hint. `track` filters to one track (error on unknown id).
 9. `board_delete` — params `{ node?: string, track?: string, cascade?: boolean }`. Exactly one of `node`/`track`. Deleting a node
    strips every `depends_on` reference to it board-wide (reported as `Dropped N depends_on reference(s)`). Deleting a track
    requires `cascade: true` when it still has nodes; it removes the track and strips cross-track references to its node ids.
+   Each removed node appends one `{ at, node, track, from: <old status>, to: 'deleted', summary: 'Deleted: <title>', kind: 'removed' }`
+   event after its older events are pruned, so history distinguishes a deleted card from one that never existed (a cascade
+   appends one such event per removed node; an empty track appends none).
    No undo, no backup file (deletion is limited to rows inside the board JSON). Content: `Deleted <id> <title> from <track>` +
    pruned-reference note + `Track: …` counts (track deletion reports board counts). A deleted node takes its comments with it.
 
@@ -1133,3 +1136,27 @@ the filter toggle, "Collapse all" and the text-size control, so the board, track
 - Red before implementation: the 7 new tests run against the pre-change `client.js` → 0 pass / 7 fail.
 - Mutation: setting `NotifyChip`'s `failed` to `false` made the failed-push test red (6 pass / 1 fail); restoring
   the exact line returned 7/7 and the restored `client.js` was byte-identical to the green copy.
+
+## v1.19: delete events — history distinguishes a deleted card (#46) (2026-12-02)
+
+`board_delete` used to strip a removed node's `events` entries and append nothing, so the log could not tell a
+deliberately removed card from one that never existed; a failed run whose card was deleted looked like work
+that never happened. Each removed node now leaves one event after its older events are pruned:
+
+```json
+{ "at": "<ISO>", "node": "t1-2", "track": "track1", "from": "active", "to": "deleted", "summary": "Deleted: Train Baseline", "kind": "removed" }
+```
+
+- The node's older events are pruned first, so exactly one event for it remains; `Removed N history entries …`
+  counts only the pruned old entries. A cascade delete appends one such event per removed node, in track
+  order and with one shared `at`; deleting an empty track appends none. A rejected `cascade: false` on a
+  non-empty track writes nothing.
+- The fields go through the existing `normalizeEvent`, so no storage schema or client change is needed: the
+  state payload carries the new event, the existing History renderer shows it, and its `Deleted: <title>`
+  summary names the card even though the node row is gone.
+- Tests (`tests/host/board-tools.test.js`): `board_delete node appends one deleted event and prunes its older
+  history` asserts one exact-shape event, the old events gone and the surviving event kept;
+  `board_delete cascade appends one deleted event per removed node` asserts three events (one per node, track
+  order, shared timestamp) and old events gone; `board_delete cascade false on a non-empty track adds no event`
+  asserts the file and events are untouched. Existing delete tests were updated for the surviving event.
+- `node --test`: **214 pass, 0 fail** (211 before + 3 new); `node --check index.js` clean.

@@ -46,7 +46,7 @@ user-invocable: true
 | `board_comment` | `{ node, body, author? }` | 在節點留一則留言（plugin ≥ 1.18）。`body` 去頭尾空白、可多行、≤2000 字；`author` ≤40 字、預設 `agent`；`@名字` 會解析成 mention（最多 8 個、轉小寫） |
 | `board_comments` | `{ node, limit? }` | 讀一個節點的全部留言，新到舊（含 id、時間、作者、mentions、完整多行 body）。`limit` 預設 20、夾在 1–120；`board_view { full: true }` 只看得到留言數 |
 | `board_inbox` | `{ mark?, limit? }` | 全板**未讀的 mention 留言**（有任何 `@名字` 且 `agent_read_at` 還是 null），新到舊。`limit` 預設 20、夾在 1–100；`mark: true` 只把這次回傳的標成已讀，超出 limit 的維持未讀 |
-| `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`） |
+| `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`）。每個被刪節點會在歷史留下一筆 `to: "deleted"` 事件（cascade 每個節點各一筆） |
 | `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
 
@@ -324,7 +324,7 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 - 你想確認寫進去了：`board_view { full: true }` 會多印 `kind:`、`group`、`depends_on`、`images`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
   依賴一行 `  depends_on: t1-2`、kind 一行 `  kind: sweep`（在 `depends_on` 之後）、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
   精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會縮排在父節點下面、父節點行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
-- **狀態歷史（events）沒有工具能讀**：`board_view` 看不到，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。
+- **狀態歷史（events）沒有工具能讀**：`board_view` 看不到，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。刪除節點後，該節點舊的事件會被清掉，但會留下一筆 `{ to: "deleted", kind: "removed", summary: "Deleted: <title>" }` 的刪除事件；cascade 刪整條 track 時每個節點各一筆，所以歷史分得出「被刪掉」與「從來沒存在過」。
 - 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
   - `board_add_track` → `Created track4 — <name>` ＋ `Board: … nodes (…)`
   - `board_add_node` → 該節點一行 `- status  id [kind] Title — summary → next`（沒有 kind 時 `[kind]` 不會出現）＋ **全板**統計 `Board: N nodes (…)`

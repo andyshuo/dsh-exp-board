@@ -2080,12 +2080,25 @@ function boardInboxTool() {
   };
 }
 
+/** One history event recording that a node was deleted. */
+function deletionEvent(trackId, node, at = nowIso()) {
+  return {
+    at,
+    node: node.id,
+    track: trackId,
+    from: node.status,
+    to: 'deleted',
+    summary: `Deleted: ${node.title}`,
+    kind: 'removed',
+  };
+}
+
 /** `board_delete` — remove one node or one track. */
 function boardDeleteTool() {
   return {
     name: 'board_delete',
     description:
-      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it, but a node that still has sub-steps cannot be deleted until they are deleted or re-parented; deleting a non-empty track requires "cascade": true. There is no undo, so retire work that really happened with board_update instead of deleting it.',
+      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it, but a node that still has sub-steps cannot be deleted until they are deleted or re-parented; deleting a non-empty track requires "cascade": true. Each removed node leaves one "deleted" history event (a cascade leaves one per node) after its older events are pruned, so the log distinguishes a deleted card from one that never existed. There is no undo, so retire work that really happened with board_update instead of deleting it.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -2130,11 +2143,13 @@ function boardDeleteTool() {
             `"${nodeId}" still has sub-steps: ${listIds(children.map(child => child.id))}. Delete them first with board_delete { node, ... } or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`,
           );
         }
+        const deletedEvent = deletionEvent(track.id, node);
         track.nodes.splice(nodeIndex(track, nodeId), 1);
         const pruned = stripDependency(nodeId);
         const eventsBefore = board.events.length;
         board.events = board.events.filter(event => event.node !== nodeId);
         const prunedEvents = eventsBefore - board.events.length;
+        board.events.push(deletedEvent);
         writeState(board);
         const lines = [`Deleted ${node.id} ${node.title} from ${track.name}`];
         if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${node.id}.`);
@@ -2150,7 +2165,8 @@ function boardDeleteTool() {
           `Track ${track.id} still has ${track.nodes.length} node${track.nodes.length === 1 ? '' : 's'}. Delete them with board_delete { node, ... } or pass "cascade": true to remove the whole track.`,
         );
       }
-      const removedIds = track.nodes.map(node => node.id);
+      const removedNodes = track.nodes.map(node => ({ id: node.id, title: node.title, status: node.status }));
+      const removedIds = removedNodes.map(node => node.id);
       board.tracks = board.tracks.filter(candidate => candidate.id !== track.id);
       let pruned = 0;
       for (const id of removedIds) pruned += stripDependency(id);
@@ -2158,6 +2174,8 @@ function boardDeleteTool() {
       const eventsBefore = board.events.length;
       board.events = board.events.filter(event => !removed.has(event.node));
       const prunedEvents = eventsBefore - board.events.length;
+      const deletedAt = nowIso();
+      board.events.push(...removedNodes.map(node => deletionEvent(track.id, node, deletedAt)));
       writeState(board);
       const lines = [`Deleted ${track.id} — ${track.name} (${removedIds.length} node${removedIds.length === 1 ? '' : 's'})`];
       if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to its nodes.`);

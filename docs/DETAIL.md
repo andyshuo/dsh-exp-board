@@ -153,9 +153,11 @@ its sub-steps are deleted or re-parented (`parent: ""` clears it). `board_view` 
 their parent and adds ` (N sub-steps)` to the parent line, so consumers must not assume a flat list.
 `board_edit` renames the board, a track (name/goal) or a node, moves a node into another track, and moves it
 before/after a sibling. `board_delete` removes one node or one track (`cascade: true` when the track still
-has nodes) and strips every `depends_on` reference to the removed ids, reporting the count. Deletions append no event, and the deleted node's own `events` entries are pruned (a cascaded track
-takes its nodes' events with it), reported as `Removed N history entries …` — the log records status
-transitions, and a row that no longer exists has nowhere to point.
+has nodes) and strips every `depends_on` reference to the removed ids, reporting the count. Each removed node
+first loses its older `events` entries (a cascaded track takes every removed node's events with it), reported as
+`Removed N history entries …`, and then leaves one `{ at, node, track, from: <old status>, to: 'deleted',
+summary: 'Deleted: <title>', kind: 'removed' }` event; a cascade appends one per removed node and an empty track
+appends none. History therefore distinguishes a card that was deleted from one that never existed.
 
 ## Comments and the inbox (v1.18)
 
