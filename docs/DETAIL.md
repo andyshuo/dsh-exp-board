@@ -281,13 +281,17 @@ normalized on read.
 - Track page: goal, status tallies, node count and `updated` age; one row per node (status pill, id, title,
   one-line summary, next step, update age, a `detail` badge, depends-on ids), then that track's status
   history from `events` (newest first, at most 30 entries).
-- **Create a card (board page, v1.18)**: each expanded track card header carries a `+` button (`aria-expanded`) that opens
-  `AddCardForm` inline above that track's graph. The form owns the draft (closing discards it), has a required title
-  (`maxLength` 160), a status select (default `todo`), and an optional summary (`maxLength` 280); `Enter` in the
-  title submits, `Esc` cancels, and the button is disabled while the title is blank or the POST is in flight. It
-  `POST`s `/exp-board/node` with `{ track, title, status }` plus `summary` only when non-empty (the host rejects an
-  empty string rather than treating it as absent), then closes and refreshes the panel; a failure is shown inline
-  via the localized `create_failed` string. There is no detail field in this form.
+- **Create a card (track page, v1.18)**: the track page header carries a `+ 新增卡片` button
+  (`+ ${t('add_card')}`, localized `aria-label` `add_card_in` with the track name, `aria-expanded`) that opens
+  `AddCardForm` above the node graph. Its first line is always `Track: <name>`; it has a required title
+  (`maxLength` 160), a status select (default `todo`), and an optional summary (`maxLength` 280). `Enter` submits,
+  `Esc`/Cancel closes, and the submit button is disabled while the title is blank or the POST is in flight. It
+  `POST`s `/exp-board/node` with `{ track, title, status }` plus `summary` only when non-empty (the host rejects
+  an empty string rather than treating it as absent) and never sends `after`, so the host appends the node last.
+  Success closes the form and refreshes the panel; once the refreshed payload contains the returned `node.id`,
+  that card gets a 2-second blue outline and `scrollIntoView({ block: 'center' })`, and a `role="status"` line
+  reports the new id and "last in this track" for five seconds. A failure keeps the form, the draft and the
+  localized `create_failed` error. The overview cards have no add control, and the form has no detail field.
 - **Edit detail (node page, v1.18)**: an `Edit` control replaces the rendered detail block with a textarea
   (`maxLength` 4000, prefilled with the current detail, `minHeight` 140, vertical resize). `Save` (`POST
   /exp-board/detail` with `{ node, detail }`), `Cancel`, `Esc`, and `Cmd/Ctrl+Enter` are wired; the hint states the

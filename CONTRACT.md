@@ -899,6 +899,6 @@ write JSON directly: every route validates through the shared host validator (`c
 
 ### Verification
 
-`npm test` (`node --test`) on the docs-only branch: **141 pass, 0 fail** (Node v26.3.0); the comment and route
+`npm test` (`node --test`) on the docs-only branch: **146 pass, 0 fail** (Node v26.3.0); the comment and route
 behaviour itself is covered by `tests/host/comments.test.js` and `tests/host/routes.test.js` (added by #14/#15),
 not by this change.
