@@ -7,7 +7,7 @@ user-invocable: true
 
 # 實驗看板(Experiment Board)
 
-> skill v1.18 · plugin `@local/dsh-exp-board` ≥ 1.18（留言／提及與頁面寫入自 1.18 起，圖片自 1.15 起；1.14.3 及以前只有文字）· 資料檔 `~/.dsh/experiment-board/state.json`
+> skill v1.18 · plugin `@local/dsh-exp-board` ≥ 1.18（留言／提及自 1.17 起、頁面寫入自 1.18 起，圖片自 1.15 起；1.14.3 及以前只有文字）· 資料檔 `~/.dsh/experiment-board/state.json`
 
 左側欄(工作區清單上方)的看板圖示，點開是整頁，三層：**看板頁**(全部 track 鳥瞰；每條線預設只顯示「最近完成 → 目前進行」兩張卡，點「顯示全部」才展開整條) → **track 頁**(點 track 標題：目標、這條線的依賴關係圖（由上往下堆疊，不用左右滾）——圖下不再重複節點列，點卡片就是節點頁——加上狀態歷史) → **節點頁**(點節點：summary、多行 detail、下一步/blocker、依賴與被依賴、狀態時間軸)。
 
@@ -36,7 +36,7 @@ user-invocable: true
 
 | 工具 | 參數 | 用途 |
 | --- | --- | --- |
-| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `depends_on` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
+| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `group`、`depends_on`、`images`、`comments` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
 | `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組 |
 | `board_add_node` | `{ track, title, id?, after?, status?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`depends_on` 與 `group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
 | `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group` |

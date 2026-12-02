@@ -809,9 +809,10 @@ of 371 from `scrollIntoView({ block: 'center' })`. The DSH shell chrome is not p
 running desktop app/installed plugin was not touched.
 ## v1.18: comments + browser write path (2026-12-02)
 
-Issue #18. The host data layer and tools landed as #14, the three `POST` routes as #15, and the two client write
-surfaces as #16/#17; `package.json` ships the whole feature set as **1.18.0**. The issue text expected a `v1.16`
-heading, but `v1.16` already names project grouping on this sheet, so the section uses the shipped version.
+Issue #18. The host data layer and tools landed as #14, the three `POST` routes as #15, and the three browser
+write surfaces across #16/#17 (create a card, edit the detail, post a comment); `package.json` ships the whole
+feature set as **1.18.0**. The issue text expected a `v1.16` heading, but `v1.16` already names project grouping
+on this sheet, so the section uses the shipped version.
 
 ### Comment model
 
@@ -898,6 +899,6 @@ write JSON directly: every route validates through the shared host validator (`c
 
 ### Verification
 
-`npm test` (`node --test`) on the docs-only branch: **135 pass, 0 fail** (Node v26.3.0); the comment and route
+`npm test` (`node --test`) on the docs-only branch: **137 pass, 0 fail** (Node v26.3.0); the comment and route
 behaviour itself is covered by `tests/host/comments.test.js` and `tests/host/routes.test.js` (added by #14/#15),
 not by this change.

@@ -104,11 +104,11 @@ and every failure throws a plain `Error` whose message names the offending field
 
 | Tool | Required | Optional |
 | --- | --- | --- |
-| `board_view` | — | `track` (id or exact name), `full` (adds `depends_on` + full `detail`) |
+| `board_view` | — | `track` (id or exact name), `full` (adds `group`, `depends_on`, `images`, `comments` + full `detail`) |
 | `board_update` | `node` | `status`, `summary`, `next`, `detail`, `append_detail` (at least one) |
-| `board_add_node` | `track`, `title` | `id`, `after`, `status`, `summary`, `next`, `depends_on[]`, `detail` |
+| `board_add_node` | `track`, `title` | `id`, `after`, `status`, `summary`, `next`, `depends_on[]`, `detail`, `group`, `parent` |
 | `board_add_track` | `name` | `goal`, `group` (project label), `id` |
-| `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail` |
+| `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail`, `parent` |
 | `board_comment` | `node`, `body` | `author` (≤40, default `agent`) |
 | `board_comments` | `node` | `limit` (default 20, clamped 1–120) |
 | `board_inbox` | — | `mark` (stamp returned comments as read), `limit` (default 20, clamped 1–100) |
@@ -145,6 +145,10 @@ directions; the flow graph only draws same-track pairs and falls back to sequent
 pointing at several parents) or a **cross-track** edge, but never a cycle: a host-side DFS over the whole
 board graph rejects it with `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` and leaves the
 state file untouched (the check runs before `writeState`).
+`parent` is the separate one-level sub-step link: it must name a top-level node in the same track; a sub-step
+cannot itself have sub-steps, and a node that already has sub-steps cannot become a sub-step or be deleted until
+its sub-steps are deleted or re-parented (`parent: ""` clears it). `board_view` prints sub-steps indented under
+their parent and adds ` (N sub-steps)` to the parent line, so consumers must not assume a flat list.
 `board_edit` renames the board, a track (name/goal) or a node, moves a node into another track, and moves it
 before/after a sibling. `board_delete` removes one node or one track (`cascade: true` when the track still
 has nodes) and strips every `depends_on` reference to the removed ids, reporting the count. Deletions append no event, and the deleted node's own `events` entries are pruned (a cascaded track
