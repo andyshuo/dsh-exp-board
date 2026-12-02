@@ -64,7 +64,17 @@ function fixtureBoard() {
               next: 'Raise LR to 2e-4',
               detail: 'tried LR 1e-4\nval loss 0.42\nnext: warm restart',
             }),
-            node('t1-5', 'Write report', 'todo'),
+            node('t1-4a', 'Sweep LR', 'active', {
+              parent: 't1-4',
+              next: 'Compare val loss at 2e-4 and 3e-4',
+              summary: 'One sweep left before the scaling run',
+            }),
+            node('t1-4b', 'Warm restart', 'blocked', {
+              parent: 't1-4',
+              next: 'Restart at ep160',
+              summary: 'Loss climbs from ep180',
+            }),
+            node('t1-5', 'Write report', 'todo', { depends_on: ['t1-4', 't1-4a'] }),
           ],
         },
         {
@@ -261,10 +271,11 @@ async function renderBoard(payload, options = {}) {
 
   const originalFetch = globalThis.fetch;
   const fetches = [];
+  let current = payload;
   globalThis.fetch = async (url, fetchOptions) => {
     fetches.push({ url, options: fetchOptions });
     if (typeof options.fetch === 'function') return options.fetch(url, fetchOptions, fetches);
-    return jsonResponse(payload);
+    return jsonResponse(current);
   };
 
   let tree;
@@ -284,7 +295,18 @@ async function renderBoard(payload, options = {}) {
     click(element) {
       assert.ok(element && typeof element.props.onClick === 'function', 'element has an onClick');
       element.props.onClick();
-      return client.renderer.flush();
+      tree = client.renderer.flush();
+      return tree;
+    },
+    setPayload(next) {
+      current = next;
+    },
+    async refresh() {
+      const button = findAll(tree, (node) => node.props && node.props['aria-label'] === 'Refresh')[0];
+      assert.ok(button, 'the refresh control exists');
+      button.props.onClick();
+      tree = await client.renderer.settle();
+      return tree;
     },
     flush() {
       return client.renderer.flush();
@@ -584,7 +606,7 @@ describe('board render', () => {
       assert.match(trackText, /Baseline/);
 
       const miniCards = labelledStarting(trackPage, 'Open node page — ');
-      assert.equal(miniCards.length, 5, 'the map shows every node');
+      assert.equal(miniCards.length, 5, 'the map draws the five top-level nodes');
 
       const map = findAll(
         trackPage,
@@ -610,6 +632,199 @@ describe('board render', () => {
       assert.match(nodeText, /Next \/ blocker/);
       assert.match(nodeText, /Raise LR to 2e-4/);
       assert.match(nodeText, /Depends on/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('sub-steps stay out of the graph and the parent caret opens their list', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const baseline = trackCard(board.tree, 'Baseline');
+      const showAll = labelled(baseline, 'Show all 5 nodes');
+      assert.equal(showAll.length, 1);
+
+      const expanded = board.click(showAll[0]);
+      const card = trackCard(expanded, 'Baseline');
+      const tiles = labelledStarting(card, 'Expand card — ');
+      assert.equal(tiles.length, 5, 'the graph draws the 7 nodes minus the 2 sub-steps');
+      assert.equal(labelled(card, 'Expand card — Sweep LR').length, 0);
+      assert.equal(labelled(card, 'Expand card — Warm restart').length, 0);
+
+      const parentTile = labelled(card, 'Expand card — Tune schedule');
+      assert.equal(parentTile.length, 1);
+      assert.match(textOf(parentTile[0]), /\+2 sub-steps/, 'the parent card counts its sub-steps');
+
+      const caret = labelled(card, 'Expand sub-steps — Tune schedule');
+      assert.equal(caret.length, 1, 'the caret only exists on a parent');
+      assert.equal(caret[0].props['aria-expanded'], 'false');
+      assert.equal(caret[0].props['aria-controls'], 'substeps-t1-4');
+      assert.equal(labelled(card, 'Expand sub-steps — Evaluate').length, 0);
+
+      const edgeBox = findAll(card, (node) => node.props && typeof node.props['data-edges'] === 'string')[0];
+      assert.equal(edgeBox.props['data-edges'], '1', 'a dependency on a sub-step draws no edge');
+
+      const opened = board.click(caret[0]);
+      assert.equal(labelledStarting(opened, 'Open track page — ').length, 3, 'the caret stays on the board page');
+      assert.equal(labelled(opened, 'Open node page — Tune schedule').length, 0, 'the caret does not open the peek');
+      const rows = findAll(opened, (element) => element.props && element.props['data-substep-row']);
+      assert.deepEqual(
+        rows.map((row) => row.props['data-substep-row']),
+        ['t1-4a', 't1-4b'],
+        'both sub-step rows are listed in board order',
+      );
+      assert.match(textOf(rows[0]), /Sweep LR/);
+      assert.match(textOf(rows[0]), /One sweep left before the scaling run/, 'the row carries its summary');
+      assert.match(textOf(rows[1]), /Warm restart/);
+      assert.match(textOf(rows[1]), /Loss climbs from ep180/);
+      assert.equal(
+        findAll(rows[0], (element) => element.props && element.props['aria-label'] === 'Active').length,
+        1,
+        'the status dot is announced',
+      );
+      assert.equal(
+        findAll(rows[1], (element) => element.props && element.props['aria-label'] === 'Blocked').length,
+        1,
+      );
+
+      const openedCaret = labelled(trackCard(opened, 'Baseline'), 'Collapse sub-steps — Tune schedule');
+      assert.equal(openedCaret.length, 1);
+      assert.equal(openedCaret[0].props['aria-expanded'], 'true');
+
+      const childPage = board.click(rows[0]);
+      const childText = textOf(childPage);
+      assert.match(childText, /Sweep LR/);
+      assert.match(childText, /t1-4a/);
+      assert.match(childText, /Parent: Tune schedule/);
+      assert.match(childText, /Detail/);
+
+      const parentLink = findAll(childPage, (element) => element.props && element.props['data-node-parent'] === 't1-4');
+      assert.equal(parentLink.length, 1, 'the parent line links to the parent node page');
+      const parentPage = board.click(parentLink[0]);
+      assert.match(textOf(parentPage), /Sub-steps \(2\)/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the track map draws top-level cards and a parent mini card shows +N', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const openTrack = labelled(board.tree, 'Open track page — Baseline');
+      const trackPage = board.click(openTrack[0]);
+      const miniCards = labelledStarting(trackPage, 'Open node page — ');
+      assert.equal(miniCards.length, 5, 'the map draws the top level only');
+      assert.equal(labelled(trackPage, 'Open node page — Sweep LR').length, 0);
+
+      const parentMini = miniCards.filter((card) => card.props['aria-label'] === 'Open node page — Tune schedule');
+      assert.equal(parentMini.length, 1);
+      assert.match(textOf(parentMini[0]), /\+2/, 'the parent mini card carries its sub-step count');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the node page lists sub-steps above the detail block', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = board.click(labelled(board.tree, 'Open track page — Baseline')[0]);
+      const nodePage = board.click(labelled(trackPage, 'Open node page — Tune schedule')[0]);
+      const pageText = textOf(nodePage);
+      assert.match(pageText, /Sub-steps \(2\)/);
+      assert.ok(
+        pageText.indexOf('Sub-steps (2)') < pageText.indexOf('Detail'),
+        'the sub-steps section sits above the detail block',
+      );
+
+      const section = findAll(nodePage, (element) => element.props && element.props['data-node-substeps']);
+      assert.equal(section.length, 1);
+      const rows = findAll(section[0], (element) => element.props && element.props['data-substep-row']);
+      assert.deepEqual(
+        rows.map((row) => row.props['data-substep-row']),
+        ['t1-4a', 't1-4b'],
+      );
+      assert.match(textOf(rows[0]), /Sweep LR/);
+      assert.match(textOf(rows[0]), /One sweep left before the scaling run/, 'the row shows the summary');
+
+      const childPage = board.click(findAll(rows[1], (element) => element.props && typeof element.props.onClick === 'function' && element.type === 'button')[0]);
+      assert.match(textOf(childPage), /Warm restart/);
+      assert.match(textOf(childPage), /t1-4b/);
+
+      const leafPage = board.click(labelled(trackPage, 'Open node page — Prepare data')[0]);
+      assert.doesNotMatch(textOf(leafPage), /Sub-steps/, 'a leaf node gets no empty section');
+      assert.equal(findAll(leafPage, (element) => element.props && element.props['data-node-substeps']).length, 0);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a dangling parent keeps its card top-level and names the missing node', async () => {
+    const payload = fixtureBoard();
+    const track = payload.board.tracks[0];
+    track.nodes = track.nodes.filter((each) => each.id !== 't1-4');
+    const board = await renderBoard(payload);
+    try {
+      const showAll = labelled(trackCard(board.tree, 'Baseline'), 'Show all 6 nodes');
+      assert.equal(showAll.length, 1, 'a dangling parent does not hide its children');
+      const tree = board.click(showAll[0]);
+      assert.equal(labelled(tree, 'Expand card — Sweep LR').length, 1);
+      assert.equal(labelledStarting(tree, 'Expand sub-steps — ').length, 0);
+
+      const trackPage = board.click(labelled(tree, 'Open track page — Baseline')[0]);
+      assert.equal(labelled(trackPage, 'Open node page — Sweep LR').length, 1);
+      const childPage = board.click(labelled(trackPage, 'Open node page — Sweep LR')[0]);
+      assert.match(textOf(childPage), /Parent: t1-4 \(no longer on the board\)/);
+      assert.equal(
+        findAll(childPage, (element) => element.props && element.props['data-node-parent']).length,
+        0,
+        'a missing parent is never a link',
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a removed or moved parent closes the child list and promotes its cards', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      let tree = board.click(labelled(trackCard(board.tree, 'Baseline'), 'Show all 5 nodes')[0]);
+      tree = board.click(labelled(trackCard(tree, 'Baseline'), 'Expand sub-steps — Tune schedule')[0]);
+      assert.equal(findAll(tree, (element) => element.props && element.props['data-substeps']).length, 1);
+
+      // Deleted parent: the Host clears the children's `parent` when it removes
+      // a node they pointed at, so they come back as ordinary top-level cards.
+      const removed = fixtureBoard();
+      const removedTrack = removed.board.tracks[0];
+      removedTrack.nodes = removedTrack.nodes
+        .filter((each) => each.id !== 't1-4')
+        .map((each) => {
+          if (each.id !== 't1-4a' && each.id !== 't1-4b') return each;
+          const copy = { ...each };
+          delete copy.parent;
+          return copy;
+        });
+      board.setPayload(removed);
+      tree = await board.refresh();
+      assert.equal(findAll(tree, (element) => element.props && element.props['data-substeps']).length, 0, 'the open list closes');
+      const removedCard = trackCard(tree, 'Baseline');
+      assert.equal(labelled(removedCard, 'Expand card — Sweep LR').length, 1);
+      assert.equal(labelled(removedCard, 'Expand card — Warm restart').length, 1);
+      assert.equal(labelledStarting(removedCard, 'Expand sub-steps — ').length, 0);
+
+      // Moved parent: the client keeps the child in its own track; a parent id
+      // that does not resolve in that track is ignored and the card stays
+      // top-level (the Host refuses such a move unless the parent is cleared).
+      const moved = fixtureBoard();
+      const fromTrack = moved.board.tracks[0];
+      const parentNode = fromTrack.nodes.filter((each) => each.id === 't1-4')[0];
+      fromTrack.nodes = fromTrack.nodes.filter((each) => each.id !== 't1-4');
+      moved.board.tracks[1].nodes.push(parentNode);
+      board.setPayload(moved);
+      tree = await board.refresh();
+      assert.equal(findAll(tree, (element) => element.props && element.props['data-substeps']).length, 0);
+      const movedCard = trackCard(tree, 'Baseline');
+      assert.equal(labelled(movedCard, 'Expand card — Sweep LR').length, 1, 'the child stays in its own track');
+      assert.equal(labelled(movedCard, 'Expand card — Tune schedule').length, 0, 'the moved parent left this track');
     } finally {
       board.dispose();
     }
