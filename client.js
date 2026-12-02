@@ -213,11 +213,14 @@ window.__ModuleLoader__.load({
         detail_hint: 'Up to 4000 characters; multiple lines are fine.',
         comment_author_you: 'you',
         add_card: 'Add a card',
+        add_card_in: 'Add card to “{name}”',
+        add_card_track: 'Track',
         add_card_title: 'Card title',
         add_card_summary: 'One-line summary (optional)',
         create: 'Create',
         creating: 'Creating…',
         create_failed: 'Could not create the card:',
+        card_created: 'Created {id} “{title}” · position: last in this track',
       },
       zh: {
         'meta.title': '實驗看板',
@@ -330,11 +333,14 @@ window.__ModuleLoader__.load({
         detail_hint: '最多 4000 字，可多行。',
         comment_author_you: '你',
         add_card: '新增卡片',
+        add_card_in: '新增卡片到「{name}」',
+        add_card_track: 'Track',
         add_card_title: '卡片標題',
         add_card_summary: '一句話摘要（可空）',
         create: '建立',
         creating: '建立中…',
         create_failed: '新增卡片失敗：',
+        card_created: '已建立 {id}「{title}」· 位置：本 track 最後',
       },
     };
 
@@ -1310,6 +1316,7 @@ window.__ModuleLoader__.load({
     function AddCardForm(props) {
       const t = props.t;
       const trackId = text(props.trackId);
+      const trackName = text(props.trackName);
       const [title, setTitle] = React.useState('');
       const [status, setStatus] = React.useState('todo');
       const [summary, setSummary] = React.useState('');
@@ -1340,8 +1347,8 @@ window.__ModuleLoader__.load({
         const body = { track: trackId, title: titleValue, status };
         if (summaryValue) body.summary = summaryValue;
         try {
-          await postJson(NODE_ROUTE, body);
-          props.onCreated();
+          const created = await postJson(NODE_ROUTE, body);
+          props.onCreated(created);
         } catch (fetchError) {
           const message = text(fetchError && fetchError.message) || String(fetchError);
           setError(`${t('create_failed')} ${message}`);
@@ -1376,6 +1383,14 @@ window.__ModuleLoader__.load({
             gap: 7,
           },
         },
+        h(
+          'div',
+          {
+            'data-add-card-track': 'true',
+            style: { fontSize: fs('meta'), color: T.text3, fontWeight: 600 },
+          },
+          `${t('add_card_track')}: ${trackName}`,
+        ),
         h('input', {
           type: 'text',
           value: title,
@@ -1469,7 +1484,6 @@ window.__ModuleLoader__.load({
       });
       const name = text(track.name) || text(track.id) || t('untitled_track');
       const goal = text(track.goal);
-      const trackId = text(track.id);
       const updatedAt = text(props.updatedAt);
 
       const wrapRef = React.useRef(null);
@@ -1492,7 +1506,6 @@ window.__ModuleLoader__.load({
       });
       const [collapsedGroups, setCollapsedGroups] = React.useState({});
       const [showAll, setShowAll] = React.useState(false);
-      const [addingCard, setAddingCard] = React.useState(false);
       const signature = [
         updatedAt,
         keys.join(','),
@@ -1836,26 +1849,6 @@ window.__ModuleLoader__.load({
             ),
             h('span', { style: { flex: 1 } }),
           ),
-          collapsed
-            ? null
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  onClick: () => setAddingCard((open) => !open),
-                  title: t('add_card'),
-                  'aria-label': t('add_card'),
-                  'aria-expanded': addingCard ? 'true' : 'false',
-                  style: {
-                    ...buttonStyle(false),
-                    padding: '0 7px',
-                    lineHeight: '18px',
-                    fontWeight: 600,
-                    flexShrink: 0,
-                  },
-                },
-                '+',
-              ),
           h(
             'button',
             {
@@ -1915,18 +1908,6 @@ window.__ModuleLoader__.load({
               },
               `${t('goal')}: ${goal}`,
             )
-          : null,
-        !collapsed && addingCard
-          ? h(AddCardForm, {
-              key: 'add-card',
-              t,
-              trackId,
-              onCancel: () => setAddingCard(false),
-              onCreated: () => {
-                setAddingCard(false);
-                if (typeof props.onRefresh === 'function') props.onRefresh();
-              },
-            })
           : null,
         collapsed
           ? null
@@ -2200,11 +2181,14 @@ window.__ModuleLoader__.load({
       const depends = list(node.depends_on).filter((id) => typeof id === 'string' && id);
       const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
       const dim = props.dimmed && status !== 'active' && status !== 'blocked';
+      const highlighted = text(props.highlightId) !== '' && text(props.highlightId) === nodeId;
 
       return h(
         'button',
         {
           type: 'button',
+          ref: props.nodeRef,
+          'data-node-id': nodeId,
           onClick: props.onOpen,
           title: tpl(t('open_node'), { title }),
           'aria-label': tpl(t('open_node'), { title }),
@@ -2220,7 +2204,9 @@ window.__ModuleLoader__.load({
             marginBottom: 7,
             cursor: 'pointer',
             opacity: dim ? 0.3 : 1,
-            transition: 'opacity 120ms ease',
+            outline: highlighted ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
+            outlineOffset: 1,
+            transition: 'opacity 120ms ease, outline-color 150ms ease',
           },
         },
         h(
@@ -2358,10 +2344,12 @@ window.__ModuleLoader__.load({
           },
           column.items.map((offset) => {
                 const node = nodes[offset];
-                const tileKey = keys[offset] || text(node.id) || `node-${offset}`;
+                const nodeId = text(node.id);
+                const tileKey = keys[offset] || nodeId || `node-${offset}`;
                 const status = normalizeStatus(node.status);
-                const title = text(node.title) || text(node.id) || t('untitled_node');
+                const title = text(node.title) || nodeId || t('untitled_node');
                 const age = ageText(numOr(ageOf(node.updated_at, now), null), t);
+                const highlighted = text(props.highlightId) !== '' && text(props.highlightId) === nodeId;
                 return h(
                   'div',
                   {
@@ -2369,10 +2357,16 @@ window.__ModuleLoader__.load({
                     className: `${PREFIX}-mini-node`,
                     role: 'button',
                     tabIndex: 0,
+                    'data-node-id': nodeId,
                     'aria-label': tpl(t('open_node'), { title }),
                     ref: (element) => {
-                      if (element) tileRefs.current[tileKey] = element;
-                      else delete tileRefs.current[tileKey];
+                      if (element) {
+                        tileRefs.current[tileKey] = element;
+                        if (props.nodeRefs && props.nodeRefs.current && nodeId) props.nodeRefs.current[nodeId] = element;
+                      } else {
+                        delete tileRefs.current[tileKey];
+                        if (props.nodeRefs && props.nodeRefs.current && nodeId) delete props.nodeRefs.current[nodeId];
+                      }
                     },
                     onClick: () => openNode(node),
                     onKeyDown: (event) => {
@@ -2398,6 +2392,9 @@ window.__ModuleLoader__.load({
                       cursor: 'pointer',
                       wordBreak: 'break-word',
                       overflowWrap: 'anywhere',
+                      outline: highlighted ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
+                      outlineOffset: 1,
+                      transition: 'outline-color 150ms ease',
                     },
                   },
                   h(
@@ -2599,25 +2596,131 @@ window.__ModuleLoader__.load({
         return hit ? text(hit.title) || text(hit.id) : text(nodeId);
       };
 
+      const [addingCard, setAddingCard] = React.useState(false);
+      const [createdCard, setCreatedCard] = React.useState(null);
+      const [highlightId, setHighlightId] = React.useState('');
+      const [confirmation, setConfirmation] = React.useState(null);
+      const [confirmationFading, setConfirmationFading] = React.useState(false);
+      const nodeEls = React.useRef(Object.create(null));
+      const highlightTimer = React.useRef(0);
+      const confirmationTimer = React.useRef(0);
+      const confirmationFadeTimer = React.useRef(0);
+      const highlightedCard = React.useRef('');
+      // The POST response names the new node, but the board only contains it on
+      // the next refresh. Mark and scroll once that payload lands, then let the
+      // outline fade after two seconds.
+      const createdPresent = Boolean(
+        createdCard && nodes.some((node) => text(node.id) === createdCard.id),
+      );
+      React.useEffect(() => {
+        if (!createdCard || !createdPresent) return;
+        if (highlightedCard.current === createdCard.id) return;
+        highlightedCard.current = createdCard.id;
+        setHighlightId(createdCard.id);
+        const element = nodeEls.current[createdCard.id];
+        if (element && typeof element.scrollIntoView === 'function') {
+          element.scrollIntoView({ block: 'center' });
+        }
+        if (highlightTimer.current) clearTimeout(highlightTimer.current);
+        highlightTimer.current = setTimeout(() => {
+          highlightTimer.current = 0;
+          setHighlightId('');
+        }, 2000);
+      }, [createdCard, createdPresent]);
+      React.useEffect(
+        () => () => {
+          if (highlightTimer.current) clearTimeout(highlightTimer.current);
+          if (confirmationTimer.current) clearTimeout(confirmationTimer.current);
+          if (confirmationFadeTimer.current) clearTimeout(confirmationFadeTimer.current);
+        },
+        [],
+      );
+
+      const cardCreated = (result) => {
+        setAddingCard(false);
+        if (typeof props.onRefresh === 'function') props.onRefresh();
+        const created = record(result) && record(result.node) ? record(result.node) : null;
+        const id = created ? text(created.id) : '';
+        if (!id) return;
+        const card = { id, title: text(created.title) || id };
+        highlightedCard.current = '';
+        setHighlightId('');
+        setCreatedCard(card);
+        setConfirmation(card);
+        setConfirmationFading(false);
+        if (confirmationTimer.current) clearTimeout(confirmationTimer.current);
+        if (confirmationFadeTimer.current) clearTimeout(confirmationFadeTimer.current);
+        confirmationTimer.current = setTimeout(() => {
+          confirmationTimer.current = 0;
+          setConfirmationFading(true);
+          confirmationFadeTimer.current = setTimeout(() => {
+            confirmationFadeTimer.current = 0;
+            setConfirmation(null);
+          }, 400);
+        }, 5000);
+      };
+
+      const addCardLabel = tpl(t('add_card_in'), { name });
+
       return h(
         'div',
         {},
         h(
           'div',
-          { style: { marginBottom: 10 } },
+          { style: { display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 10 } },
           h(
             'div',
-            { className: `${PREFIX}-wrap`, style: { fontSize: fs('heading'), fontWeight: 600, color: T.text, marginBottom: 3 } },
-            name,
+            { style: { flex: 1, minWidth: 0 } },
+            h(
+              'div',
+              {
+                className: `${PREFIX}-wrap`,
+                style: { fontSize: fs('heading'), fontWeight: 600, color: T.text, marginBottom: 3 },
+              },
+              name,
+            ),
+            goal
+              ? h(
+                  'div',
+                  { className: `${PREFIX}-wrap`, style: { fontSize: fs('meta'), color: T.text3, lineHeight: 1.5 } },
+                  `${t('goal')}: ${goal}`,
+                )
+              : null,
           ),
-          goal
-            ? h(
-                'div',
-                { className: `${PREFIX}-wrap`, style: { fontSize: fs('meta'), color: T.text3, lineHeight: 1.5 } },
-                `${t('goal')}: ${goal}`,
-              )
-            : null,
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => setAddingCard((open) => !open),
+              title: addCardLabel,
+              'aria-label': addCardLabel,
+              'aria-expanded': addingCard ? 'true' : 'false',
+              style: { ...buttonStyle(false), fontWeight: 600, flexShrink: 0 },
+            },
+            `+ ${t('add_card')}`,
+          ),
         ),
+        confirmation
+          ? h(
+              'div',
+              {
+                role: 'status',
+                'data-card-created': confirmation.id,
+                style: {
+                  fontSize: fs('body'),
+                  color: T.text2,
+                  background: T.sunken,
+                  border: `1px solid ${T.border}`,
+                  borderRadius: 6,
+                  padding: '5px 8px',
+                  marginBottom: 9,
+                  opacity: confirmationFading ? 0 : 1,
+                  transition: 'opacity 400ms ease',
+                },
+              },
+              tpl(t('card_created'), { id: confirmation.id, title: confirmation.title }),
+            )
+          : null,
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 9 } },
@@ -2632,6 +2735,16 @@ window.__ModuleLoader__.load({
             : null,
           stale ? staleBadge(t) : null,
         ),
+        addingCard
+          ? h(AddCardForm, {
+              key: 'add-card',
+              t,
+              trackId,
+              trackName: name,
+              onCancel: () => setAddingCard(false),
+              onCreated: cardCreated,
+            })
+          : null,
         nodes.length === 0
           ? h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('empty_track'))
           : nodes.length === 1
@@ -2643,11 +2756,26 @@ window.__ModuleLoader__.load({
                   node: nodes[0],
                   now,
                   dimmed: props.actionableOnly,
+                  highlightId,
+                  nodeRef: (element) => {
+                    const nodeId = text(nodes[0].id);
+                    if (!nodeId) return;
+                    if (element) nodeEls.current[nodeId] = element;
+                    else delete nodeEls.current[nodeId];
+                  },
                   onOpen: () => props.onOpenNode(text(nodes[0].id)),
                 }),
               ]
             : [
-                h(TrackGraph, { key: 'map', t, nodes, now, onOpenNode: props.onOpenNode }),
+                h(TrackGraph, {
+                  key: 'map',
+                  t,
+                  nodes,
+                  now,
+                  highlightId,
+                  nodeRefs: nodeEls,
+                  onOpenNode: props.onOpenNode,
+                }),
                 h(
                   'div',
                   { key: 'map-hint', style: { fontSize: fs('meta'), color: T.text3, marginTop: 7 } },
@@ -3604,6 +3732,7 @@ window.__ModuleLoader__.load({
             boardUpdatedAt: text(board.updated_at),
             actionableOnly,
             onOpenNode: openNode,
+            onRefresh: refresh,
           }),
         );
       } else {
@@ -3629,7 +3758,6 @@ window.__ModuleLoader__.load({
             actionableOnly,
             onOpenTrack: () => openTrack(trackId),
             onOpenNode: openNode,
-            onRefresh: refresh,
           });
         };
 

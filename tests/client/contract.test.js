@@ -195,7 +195,7 @@ before(async () => {
  * with the React stand-in, then apply it to a stub Cordis context that records
  * slot injections and registrations.
  */
-function loadClient() {
+function loadClient(locale = 'en') {
   const { React, renderer } = createReact();
   const registrations = [];
   const injectedSlots = [];
@@ -220,7 +220,7 @@ function loadClient() {
         return () => {};
       },
       bind(namespace) {
-        const dict = (dicts[namespace] && dicts[namespace].en) || {};
+        const dict = (dicts[namespace] && dicts[namespace][locale]) || {};
         return (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key);
       },
     },
@@ -244,21 +244,27 @@ function loadClient() {
   return { React, renderer, module, registrations, injectedSlots, effectLabels, dicts, layoutSelections };
 }
 
+/** A fetch response whose body is a fresh copy of the fixture. */
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => JSON.parse(JSON.stringify(body)),
+  };
+}
+
 /** Render the registered main page against a fixture payload. */
-async function renderBoard(payload) {
-  const client = loadClient();
+async function renderBoard(payload, options = {}) {
+  const client = loadClient(options.locale);
   const main = client.registrations.find((entry) => entry.meta.name === 'main');
   assert.ok(main, 'main slot was registered');
 
   const originalFetch = globalThis.fetch;
   const fetches = [];
-  globalThis.fetch = async (url, options) => {
-    fetches.push({ url, options });
-    return {
-      ok: true,
-      status: 200,
-      json: async () => JSON.parse(JSON.stringify(payload)),
-    };
+  globalThis.fetch = async (url, fetchOptions) => {
+    fetches.push({ url, options: fetchOptions });
+    if (typeof options.fetch === 'function') return options.fetch(url, fetchOptions, fetches);
+    return jsonResponse(payload);
   };
 
   let tree;
@@ -279,6 +285,12 @@ async function renderBoard(payload) {
       assert.ok(element && typeof element.props.onClick === 'function', 'element has an onClick');
       element.props.onClick();
       return client.renderer.flush();
+    },
+    flush() {
+      return client.renderer.flush();
+    },
+    settle() {
+      return client.renderer.settle();
     },
     dispose() {
       client.renderer.unmount();
@@ -834,6 +846,207 @@ describe('node page detail as page text', () => {
       assert.equal(scrollers.length, 1, 'only one element scrolls vertically');
       assert.equal(scrollers[0], root, 'that element is the page root');
       assert.equal(detailBox(page, LONG_DETAIL).props.style.overflowY, undefined);
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('track-page card creation', () => {
+  /** The fixture with one node appended by the create route. */
+  function payloadWithNode(created) {
+    const payload = fixtureBoard();
+    payload.board.tracks[0].nodes.push(created);
+    return payload;
+  }
+
+  /** Open the Baseline track page from the overview. */
+  function openBaseline(board, prefix = 'Open track page — ') {
+    const openTrack = labelled(board.tree, `${prefix}Baseline`);
+    assert.equal(openTrack.length, 1);
+    return board.click(openTrack[0]);
+  }
+
+  /** Open the add-card form on a track page and return the flushed tree. */
+  function openAddForm(board, trackPage) {
+    const add = labelledStarting(trackPage, 'Add card to ');
+    assert.equal(add.length, 1, 'the track page has exactly one add-card button');
+    return { tree: board.click(add[0]), add: add[0] };
+  }
+
+  test('the overview no longer offers any create-card entry', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      assert.equal(
+        findAll(board.tree, (element) => element.props && element.props['data-add-card']).length,
+        0,
+        'no inline add-card form on the overview',
+      );
+      assert.equal(labelledStarting(board.tree, 'Add card to ').length, 0);
+      assert.equal(labelled(board.tree, 'Add a card').length, 0);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('track detail has a labelled add button and the form names its track', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = openBaseline(board);
+      const opened = openAddForm(board, trackPage);
+
+      assert.equal(opened.add.props['aria-expanded'], 'false');
+      assert.equal(opened.add.props['aria-label'], 'Add card to “Baseline”');
+      assert.match(textOf(opened.add), /Add a card/);
+
+      const button = labelledStarting(opened.tree, 'Add card to ')[0];
+      assert.equal(button.props['aria-expanded'], 'true');
+      const form = findAll(opened.tree, (element) => element.props && element.props['data-add-card']);
+      assert.equal(form.length, 1, 'the form is rendered above the dependency map');
+      assert.match(textOf(form[0]), /Track: Baseline/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('create posts the current track with no after, then marks the new card and says where it landed', async () => {
+    const created = node('t1-6', 'New card', 'active', { summary: 'Appended at the end' });
+    let reads = 0;
+    const board = await renderBoard(fixtureBoard(), {
+      fetch: async (url, options) => {
+        if (options && options.method === 'POST') {
+          return jsonResponse({ ok: true, track: 'track1', node: created });
+        }
+        reads += 1;
+        return jsonResponse(reads === 1 ? fixtureBoard() : payloadWithNode(created));
+      },
+    });
+    try {
+      const trackPage = openBaseline(board);
+      const opened = openAddForm(board, trackPage);
+      const title = findAll(
+        opened.tree,
+        (element) => element.props && element.props.placeholder === 'Card title',
+      )[0];
+      title.props.onChange({ target: { value: 'New card' } });
+      const filled = board.flush();
+      const create = findAll(
+        filled,
+        (element) => element.type === 'button' && textOf(element).trim() === 'Create',
+      )[0];
+      assert.ok(create, 'the form has a Create button');
+
+      board.click(create);
+      const settled = await board.settle();
+
+      const writes = board.fetches.filter((entry) => entry.options && entry.options.method === 'POST');
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].url, '/exp-board/node');
+      const body = JSON.parse(writes[0].options.body);
+      assert.equal(body.track, 'track1');
+      assert.equal(body.title, 'New card');
+      assert.equal(body.status, 'todo');
+      assert.equal(Object.prototype.hasOwnProperty.call(body, 'after'), false, 'the host appends by default');
+      assert.equal(Object.prototype.hasOwnProperty.call(body, 'summary'), false, 'a blank summary is omitted');
+
+      assert.equal(
+        findAll(settled, (element) => element.props && element.props['data-add-card']).length,
+        0,
+        'the form closes on success',
+      );
+      const confirmation = textOf(settled);
+      assert.match(confirmation, /Created t1-6/);
+      assert.match(confirmation, /last in this track/);
+      const added = findAll(
+        settled,
+        (element) => element.props && element.props['data-node-id'] === 't1-6',
+      );
+      assert.equal(added.length, 1, 'the refreshed board contains the new card');
+      assert.match(
+        String(added[0].props.style.outline),
+        /2px solid var\(--dsw-static-blue-600, #2563eb\)/,
+        'the new card carries the temporary outline',
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a rejected create keeps the form, the draft and the error', async () => {
+    const board = await renderBoard(fixtureBoard(), {
+      fetch: async (url, options) => {
+        if (options && options.method === 'POST') {
+          return jsonResponse({ ok: false, error: { message: 'title is too long' } }, 400);
+        }
+        return jsonResponse(fixtureBoard());
+      },
+    });
+    try {
+      const trackPage = openBaseline(board);
+      const opened = openAddForm(board, trackPage);
+      const title = findAll(
+        opened.tree,
+        (element) => element.props && element.props.placeholder === 'Card title',
+      )[0];
+      title.props.onChange({ target: { value: 'Keep the draft' } });
+      const filled = board.flush();
+      const create = findAll(
+        filled,
+        (element) => element.type === 'button' && textOf(element).trim() === 'Create',
+      )[0];
+
+      board.click(create);
+      const settled = await board.settle();
+
+      const form = findAll(settled, (element) => element.props && element.props['data-add-card']);
+      assert.equal(form.length, 1, 'the form stays open on failure');
+      const kept = findAll(
+        settled,
+        (element) => element.props && element.props.placeholder === 'Card title',
+      )[0];
+      assert.equal(kept.props.value, 'Keep the draft');
+      assert.match(textOf(settled), /Could not create the card: title is too long/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the Chinese locale names the track and says the card landed last', async () => {
+    const created = node('t1-3', '新卡片', 'active', { summary: '放在最後' });
+    let reads = 0;
+    const board = await renderBoard(fixtureBoard(), {
+      locale: 'zh',
+      fetch: async (url, options) => {
+        if (options && options.method === 'POST') {
+          return jsonResponse({ ok: true, track: 'track1', node: created });
+        }
+        reads += 1;
+        return jsonResponse(reads === 1 ? fixtureBoard() : payloadWithNode(created));
+      },
+    });
+    try {
+      const trackPage = openBaseline(board, '開啟 track 頁面 — ');
+      const add = labelledStarting(trackPage, '新增卡片到');
+      assert.equal(add.length, 1);
+      assert.equal(add[0].props['aria-label'], '新增卡片到「Baseline」');
+      const opened = board.click(add[0]);
+      assert.match(textOf(opened), /\+ 新增卡片/);
+      const form = findAll(opened, (element) => element.props && element.props['data-add-card'])[0];
+      assert.match(textOf(form), /Track: Baseline/);
+
+      const title = findAll(
+        opened,
+        (element) => element.props && element.props.placeholder === '卡片標題',
+      )[0];
+      title.props.onChange({ target: { value: '新卡片' } });
+      const filled = board.flush();
+      const create = findAll(
+        filled,
+        (element) => element.type === 'button' && textOf(element).trim() === '建立',
+      )[0];
+      board.click(create);
+      const settled = await board.settle();
+      assert.match(textOf(settled), /已建立 t1-3「新卡片」· 位置：本 track 最後/);
     } finally {
       board.dispose();
     }

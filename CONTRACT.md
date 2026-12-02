@@ -726,3 +726,56 @@ full width, grows with its content, and the whole page is the only thing that sc
   vertical scroller.
 - Visual evidence: `docs/evidence/node-detail-scroll-{before,after,after-bottom}.png`, rendered from the real
   `client.js` with React 19 in headless Chrome at 980×900 (light theme).
+
+## v1.18: create a card on the track page (2026-12-02)
+
+The overview no longer creates nodes. `TrackCard` has no `+` button and no `AddCardForm` render path;
+its header is back to the open-track title plus the existing collapse control. All creation now happens
+on the track detail page, where the landing track is visible before the write.
+
+**`TrackPage` header**
+
+- The title/goal block and a `+ 新增卡片` (`+ ${t('add_card')}`) button share one flex row; the button uses
+  `buttonStyle(false)` and an `aria-label` of `t('add_card_in')` with the track name
+  (en: `Add card to “Baseline”`, zh: `新增卡片到「Baseline」`). It toggles the form and mirrors its state
+  through `aria-expanded`.
+- The form opens above the node graph after the tally row, and its first line is always
+  `Track: <track name>` (`add_card_track` + the resolved track name). It reuses the existing
+  title/status/summary controls, Enter submit, Esc/Cancel close, the in-flight disabled Create and the
+  error row; those behaviors are unchanged.
+
+**Position and feedback**
+
+- The POST body is still `{ track, title, status, summary? }`; the client never sends `after`, so the host's
+  default append places the node last in that track.
+- Success closes the form and calls the panel's `refresh()`. The POST response's `node.id` is trusted
+  verbatim (no client-side numbering). Once the refreshed payload contains that id, the node gets a
+  2-second `outline: 2px solid var(--dsw-static-blue-600, #2563eb)` and `scrollIntoView({ block: 'center' })`.
+  Both the single-node `NodeRow` and the multi-node `TrackGraph` mini card honor the highlight.
+- A `role="status"` line shows `t('card_created')` — `Created t1-6 “New card” · position: last in this track`
+  / `已建立 t1-6「新卡片」· 位置：本 track 最後` — then fades out after five seconds. A failed POST keeps the
+  form, the typed draft and `create_failed` + the server's `error.message`.
+
+**Locale**: `add_card_in`, `add_card_track` and `card_created` were added to both in-module dictionaries
+with identical key sets; `add_card`, `add_card_title`, `add_card_summary`, `create`, `creating`,
+`create_failed` keep their existing strings.
+
+**Unchanged**: `index.js` (the merged `POST /exp-board/node`), routes, data shape, `board_view`, drag and
+sub-step UI. The overview card/graph layout is not reflowed.
+
+**Verification**: `node --check client.js`; `npm test` on Node v26.3.0 → **146/146 pass, 0 fail**
+(the rebased `origin/main` 7874650 suite was 141/141; all of those stay green and 5 cases are new). The new
+tests pin: no `data-add-card` or add button on the overview; one labelled button and a form containing the
+track name on the detail page; a POST to `/exp-board/node` with the current track id, no `after` and no
+blank `summary`; success closing the form, the confirmation text with the new id and "last in this track",
+and the temporary outline on the refreshed node; a 400 preserving the form, draft and error; and the
+Chinese locale strings `新增卡片到「Baseline」` / `已建立 t1-3「新卡片」· 位置：本 track 最後`.
+
+The captures in `docs/evidence/board-create-entry-{before,after}.png`,
+`docs/evidence/track-create-detail-before.png`, `docs/evidence/track-create-form-after.png` and
+`docs/evidence/track-create-created{,-scrolled}-after.png` render the real `client.js` with React 19 in
+headless Chrome at 980×1100 (light theme, 2× scale). They use the same fixture, revision pair
+(`origin/main` 7874650 vs this branch) and viewport. The created capture confirms the 29th card's
+2-second `rgb(37, 99, 235) solid 2px` outline, the five-second confirmation line, and a root `scrollTop`
+of 371 from `scrollIntoView({ block: 'center' })`. The DSH shell chrome is not part of the capture, and the
+running desktop app/installed plugin was not touched.
