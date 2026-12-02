@@ -10,27 +10,28 @@ import test from 'node:test';
 import { createSandbox } from './support/harness.js';
 import { assertSupportedJsonSchema } from './support/json-schema-subset.js';
 
-// The six tools this ticket covers. Later tickets may register more (the image
-// tools landed in #5); the schema gate below still checks every registered one.
-const REQUIRED_TOOL_NAMES = [
+// The eight tools the current host registers: the six text tools from #2 and
+// the two image tools from #5.
+const TOOL_NAMES = [
   'board_view',
   'board_update',
   'board_add_node',
   'board_add_track',
   'board_edit',
   'board_delete',
+  'board_attach_image',
+  'board_detach_image',
 ];
 
-test('registers all six board tools from this ticket', t => {
+test('exactly the eight board tools are registered', t => {
   const box = createSandbox(t);
-  for (const name of REQUIRED_TOOL_NAMES) {
-    assert.ok(box.tools.has(name), `${name} was not registered`);
-  }
+  assert.deepEqual([...box.tools.keys()].sort(), [...TOOL_NAMES].sort());
 });
 
 test('every registered tool declares a supported, closed object parameter schema', t => {
   const box = createSandbox(t);
-  for (const [name, definition] of box.tools) {
+  for (const name of TOOL_NAMES) {
+    const definition = box.tools.get(name);
     assert.equal(typeof definition.description, 'string', `${name} has no description`);
     assert.ok(definition.description.startsWith('Experiment board:'), `${name} description lacks the prefix`);
 
@@ -47,7 +48,8 @@ test('every registered tool declares a supported, closed object parameter schema
 
 test('every registered tool output schema is supported and renders one text block', t => {
   const box = createSandbox(t);
-  for (const [name, definition] of box.tools) {
+  for (const name of TOOL_NAMES) {
+    const definition = box.tools.get(name);
     assert.doesNotThrow(() => assertSupportedJsonSchema(definition.output.schema, 'output.schema'), `${name} output schema leaves the subset`);
     const blocks = definition.output.render({}, { content: 'rendered' });
     assert.deepEqual(blocks, [{ type: 'text', text: 'rendered' }]);

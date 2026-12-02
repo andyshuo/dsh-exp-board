@@ -1,7 +1,10 @@
-// Behavioural tests for the six host tools. Each test runs against a real board
-// file inside its own `.scratch/node-test-*` sandbox and drives the tools through
-// the same `apply(ctx)` registration the host uses.
+// Behavioural tests for the host tools: the six text tools from #2 and the two
+// image tools from #5. Each test runs against a real board file inside its own
+// `.scratch/node-test-*` sandbox and drives the tools through the same
+// `apply(ctx)` registration the host uses.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -568,4 +571,51 @@ test('board_delete removes an empty track without cascade', async t => {
   const result = await box.call('board_delete', { track: 'track3' });
   assert.match(result.content, /^Deleted track3 — Empty \(0 nodes\)$/m);
   assert.deepEqual(readBoard(box.stateFile).tracks.map(track => track.id), ['track1', 'track2']);
+});
+
+/* -------------------------------------------------------------------------- */
+/* image tools (from #5)                                                      */
+/* -------------------------------------------------------------------------- */
+
+// A real 1x1 PNG; the host checks magic bytes, size and the content hash.
+const PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+test('board_attach_image stores a content-addressed asset and board_detach_image drops the reference', async t => {
+  const box = setup(t);
+  const source = join(box.dir, 'pixel.png');
+  writeFileSync(source, PIXEL_PNG);
+
+  const attached = await box.call('board_attach_image', {
+    node: 't1-2',
+    path: source,
+    label: '  loss   curve  ',
+    alt: 'loss curve',
+  });
+  const match = attached.content.match(/^Attached ([0-9a-f]{16}) to track1\/t1-2 — "loss curve" \(1 image\)\.$/);
+  assert.ok(match, attached.content);
+  const id = match[1];
+
+  const node = nodeOf(readBoard(box.stateFile), 't1-2');
+  assert.equal(node.images.length, 1);
+  assert.deepEqual(Object.keys(node.images[0]).sort(), ['added_at', 'id', 'label']);
+  assert.equal(node.images[0].id, id);
+  assert.equal(node.images[0].label, 'loss curve');
+  assert.ok(Number.isFinite(Date.parse(node.images[0].added_at)));
+  assert.deepEqual(readFileSync(join(box.dir, 'assets', `${id}.png`)), PIXEL_PNG);
+
+  // Same bytes on the same node are a no-op, not a second reference.
+  const again = await box.call('board_attach_image', { node: 't1-2', path: source, label: 'other label' });
+  assert.match(again.content, new RegExp(`^Already attached ${id} to track1/t1-2 — "loss curve" \\(1 image\\)\\.$`));
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-2').images.length, 1);
+
+  const detached = await box.call('board_detach_image', { node: 't1-2', id });
+  assert.equal(detached.content, `Detached ${id} from track1/t1-2 (0 images).`);
+  assert.equal('images' in nodeOf(readBoard(box.stateFile), 't1-2'), false);
+  // Only the reference goes away; the asset file stays for other nodes.
+  assert.deepEqual(readFileSync(join(box.dir, 'assets', `${id}.png`)), PIXEL_PNG);
+
+  await assert.rejects(box.call('board_detach_image', { node: 't1-2', id: 'nope' }), /"id" must be 16 lowercase hex characters/);
 });
