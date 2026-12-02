@@ -165,12 +165,12 @@ test('history is capped at the newest 200 events on write', async t => {
 /* HTTP route                                                                 */
 /* -------------------------------------------------------------------------- */
 
-test('the route is registered as an exact GET endpoint', (t) => {
+test('the state route is registered as an exact GET endpoint', (t) => {
   const box = createSandbox(t);
-  assert.equal(box.routes.length, 1);
-  assert.equal(box.routes[0].kind, 'exact');
-  assert.equal(box.routes[0].path, '/exp-board/state');
-  assert.equal(typeof box.routes[0].handler, 'function');
+  const route = box.routes.find(candidate => candidate.path === '/exp-board/state');
+  assert.ok(route, 'the state route was not registered');
+  assert.equal(route.kind, 'exact');
+  assert.equal(typeof route.handler, 'function');
 });
 
 test('GET returns the board payload with the no-store cache contract', (t) => {

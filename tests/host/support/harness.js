@@ -201,7 +201,7 @@ export function makeResponse() {
 
 /** Invoke the registered state route and return the fake response. */
 export function requestState(box, request) {
-  const route = box.routes[0];
+  const route = box.routes.find(candidate => candidate.path === '/exp-board/state');
   if (route === undefined) throw new Error('the state route was not registered');
   const response = makeResponse();
   route.handler(request, response);
