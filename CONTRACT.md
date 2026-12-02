@@ -560,7 +560,7 @@ when to use it (one project with several tracks), the opt-in rendering and the u
   Ungrouped last), label + track counts, collapse hides only its own cards and flips `aria-expanded`,
   expand restores, all-grouped board has no Ungrouped, no-group board renders the old flat grid, a
   prototype-named group starts expanded, and en/zh dictionary parity.
-- `.scratch/flat-parity.mjs` 6/6: the same no-group payload rendered through `git show HEAD:client.js`
+- `.scratch/flat-parity.mjs` 6/6: the same no-group payload rendered through `git show 8603562:client.js`
   (written to `.scratch/client-baseline.js`) and the working-tree client produces an identical track-grid
   subtree; neither has a project section.
 - `.scratch/locale-parity.mjs` 2/2: the two metadata JSON files and the two 88-key UI dictionaries match.
