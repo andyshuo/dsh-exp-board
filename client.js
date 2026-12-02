@@ -145,6 +145,13 @@ window.__ModuleLoader__.load({
         board_title_default: 'Research Tracks',
         node_one: '{n} node',
         node_count: '{n} nodes',
+        sub_steps: 'Sub-steps ({n})',
+        sub_steps_one: '+1 sub-step',
+        sub_steps_count: '+{n} sub-steps',
+        parent_of: 'Parent: {title}',
+        parent_missing: 'Parent: {id} (no longer on the board)',
+        expand_sub_steps: 'Expand sub-steps — {title}',
+        collapse_sub_steps: 'Collapse sub-steps — {title}',
         empty_title: 'No tracks on the board yet',
         empty_body:
           'The agent adds tracks and nodes while it works; this panel only renders what the board file contains.',
@@ -266,6 +273,13 @@ window.__ModuleLoader__.load({
         board_title_default: '研究進度',
         node_one: '{n} 個節點',
         node_count: '{n} 個節點',
+        sub_steps: '子步驟 ({n})',
+        sub_steps_one: '+1 子步驟',
+        sub_steps_count: '+{n} 子步驟',
+        parent_of: '承接自:{title}',
+        parent_missing: '承接自:{id}(已不在看板)',
+        expand_sub_steps: '展開子步驟 — {title}',
+        collapse_sub_steps: '收合子步驟 — {title}',
         empty_title: '看板目前沒有任何 track',
         empty_body: 'Agent 會在推進工作時新增 track 與節點；這個面板只渲染看板檔案裡的內容。',
         empty_track: '這個 track 尚無節點',
@@ -610,6 +624,37 @@ window.__ModuleLoader__.load({
         const previous = index > 0 ? text(nodes[index - 1].id) : '';
         return previous && previous !== text(node.id) ? [previous] : [];
       });
+    }
+
+    /**
+     * The nodes a track graph draws: a sub-step is listed on its parent's card
+     * instead of taking a level column of its own. A `parent` that names no
+     * node of the same track, a self reference or a second level is ignored
+     * here (the Host rejects those writes), so a hand-edited board never loses
+     * a card.
+     */
+    function topLevelOf(nodes) {
+      const byId = Object.create(null);
+      nodes.forEach((node) => {
+        const id = text(node.id);
+        if (id && !(id in byId)) byId[id] = node;
+      });
+      return nodes.filter((node) => {
+        const parentId = text(node.parent);
+        if (!parentId || parentId === text(node.id)) return true;
+        const parent = byId[parentId];
+        if (!parent) return true;
+        return Boolean(text(parent.parent));
+      });
+    }
+
+    /** The sub-step cards of one parent, in board order; one level only. */
+    function subStepsOf(nodes, parentId) {
+      const wanted = text(parentId);
+      if (!wanted) return [];
+      const parent = nodes.filter((node) => text(node.id) === wanted)[0];
+      if (!parent || text(parent.parent)) return [];
+      return nodes.filter((node) => text(node.parent) === wanted && text(node.id) !== wanted);
     }
 
     /**
@@ -1046,6 +1091,8 @@ window.__ModuleLoader__.load({
       const expanded = Boolean(props.expanded);
       const solid = status !== 'todo';
       const soft = solid ? T.onSolid : T.text2;
+      const childCount = numOr(props.childCount, 0);
+      const childrenOpen = Boolean(props.childrenOpen);
       const ellipsis = {
         whiteSpace: 'nowrap',
         overflow: 'hidden',
@@ -1057,7 +1104,7 @@ window.__ModuleLoader__.load({
         props.onToggle();
       };
 
-      return h(
+      const tile = h(
         'div',
         {
           ref: props.nodeRef,
@@ -1087,7 +1134,7 @@ window.__ModuleLoader__.load({
             width: '100%',
             minWidth: 0,
             textAlign: 'left',
-            padding: '7px 10px 8px',
+            padding: childCount > 0 ? '7px 10px 25px' : '7px 10px 8px',
             borderRadius: 7,
             border: `${expanded ? 2 : 1}px solid ${expanded ? soft : style.borderColor}`,
             background: style.background,
@@ -1144,6 +1191,59 @@ window.__ModuleLoader__.load({
               body,
             )
           : null,
+        childCount > 0
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', marginTop: 5, paddingRight: 24 } },
+              h(
+                'span',
+                { style: { fontSize: fs('meta'), fontWeight: 600, color: soft, opacity: 0.92, ...NUM } },
+                tpl(t(childCount === 1 ? 'sub_steps_one' : 'sub_steps_count'), { n: childCount }),
+              ),
+            )
+          : null,
+      );
+
+      if (childCount === 0) return tile;
+
+      // The caret sits outside the clickable tile, so opening the list never
+      // also opens the read panel; the explicit stopPropagation keeps that
+      // true for any future clickable ancestor.
+      return h(
+        'div',
+        { style: { position: 'relative' } },
+        tile,
+        h(
+          'button',
+          {
+            type: 'button',
+            onClick: (event) => {
+              if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+              if (typeof props.onToggleChildren === 'function') props.onToggleChildren();
+            },
+            title: tpl(t(childrenOpen ? 'collapse_sub_steps' : 'expand_sub_steps'), { title }),
+            'aria-label': tpl(t(childrenOpen ? 'collapse_sub_steps' : 'expand_sub_steps'), { title }),
+            'aria-expanded': childrenOpen ? 'true' : 'false',
+            'aria-controls': `substeps-${nodeId}`,
+            'data-substeps-toggle': nodeId,
+            style: {
+              position: 'absolute',
+              right: 8,
+              bottom: 5,
+              font: 'inherit',
+              fontSize: fs('meta'),
+              lineHeight: '14px',
+              minWidth: 18,
+              padding: '0 3px',
+              background: 'transparent',
+              color: solid ? T.onSolid : T.text2,
+              border: '1px solid currentColor',
+              borderRadius: 5,
+              cursor: 'pointer',
+            },
+          },
+          childrenOpen ? '\u25b4' : '\u25be',
+        ),
       );
     }
 
@@ -1266,6 +1366,240 @@ window.__ModuleLoader__.load({
           text(node.updated_at)
             ? h('span', { style: { fontSize: fs('meta'), color: T.text3 } }, ageText(ageOf(node.updated_at, Date.now()), t))
             : null,
+        ),
+      );
+    }
+
+    /**
+     * One row of a parent's sub-step list: status dot, id, title, one-line
+     * summary and relative time. The whole row opens that sub-step's page.
+     */
+    function SubStepRow(props) {
+      const t = props.t;
+      const node = props.node;
+      const nodeId = text(node.id);
+      const title = text(node.title) || nodeId || t('untitled_node');
+      const summary = text(node.summary);
+      const status = normalizeStatus(node.status);
+      const age = ageText(numOr(ageOf(node.updated_at, props.now), null), t);
+      return h(
+        'button',
+        {
+          type: 'button',
+          'data-substep-row': nodeId,
+          onClick: () => props.onOpen(nodeId),
+          title: tpl(t('open_node'), { title }),
+          'aria-label': tpl(t('open_node'), { title }),
+          className: `${PREFIX}-link`,
+          style: {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 8,
+            width: '100%',
+            boxSizing: 'border-box',
+            font: 'inherit',
+            textAlign: 'left',
+            background: T.bg,
+            border: `1px solid ${T.border}`,
+            borderRadius: 6,
+            padding: '6px 9px',
+            marginTop: 5,
+            cursor: 'pointer',
+          },
+        },
+        h('span', {
+          role: 'img',
+          'aria-label': statusWord(t, status),
+          style: { ...dotStyle(statusColor(status)), marginTop: 4 },
+        }),
+        h(
+          'div',
+          { style: { minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 1 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 } },
+            nodeId
+              ? h(
+                  'span',
+                  { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, flexShrink: 0 } },
+                  nodeId,
+                )
+              : null,
+            h(
+              'span',
+              {
+                className: `${PREFIX}-wrap`,
+                style: {
+                  fontSize: fs('body'),
+                  fontWeight: 600,
+                  color: T.text,
+                  flex: 1,
+                  minWidth: 0,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                },
+              },
+              title,
+            ),
+          ),
+          h(
+            'div',
+            {
+              className: `${PREFIX}-wrap`,
+              style: {
+                fontSize: fs('body'),
+                color: summary ? T.text2 : T.text3,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                lineHeight: 1.35,
+              },
+            },
+            summary || t('no_summary'),
+          ),
+        ),
+        age
+          ? h('span', { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM, marginTop: 1 } }, age)
+          : null,
+      );
+    }
+
+    /**
+     * The list a parent card's caret opens, styled like NodePeek: one row per
+     * sub-step, each opening that sub-step's page. Collapsed by default.
+     */
+    function SubStepPanel(props) {
+      const t = props.t;
+      const parent = record(props.parent) || {};
+      const children = list(props.children).filter(record);
+      if (children.length === 0) return null;
+      return h(
+        'section',
+        {
+          id: `substeps-${text(parent.id)}`,
+          'data-substeps': text(parent.id),
+          'aria-label': tpl(t('sub_steps'), { n: children.length }),
+          style: {
+            position: 'relative',
+            zIndex: 2,
+            marginTop: 9,
+            padding: '9px 11px 11px',
+            borderRadius: 8,
+            border: `1px solid ${T.border}`,
+            background: T.sunken,
+            boxShadow: '0 6px 18px rgba(0, 0, 0, 0.12)',
+          },
+        },
+        h(
+          'div',
+          { style: { ...metaLabelStyle(), marginBottom: 2 } },
+          tpl(t('sub_steps'), { n: children.length }),
+        ),
+        children.map((child) =>
+          h(SubStepRow, {
+            key: `substep-${text(child.id)}`,
+            t,
+            now: props.now,
+            node: child,
+            onOpen: props.onOpenNode,
+          }),
+        ),
+      );
+    }
+
+    /**
+     * One sub-step row on the node page: the full one-line summary plus the
+     * explicit link to that sub-step's own page.
+     */
+    function SubStepArticle(props) {
+      const t = props.t;
+      const node = props.node;
+      const nodeId = text(node.id);
+      const title = text(node.title) || nodeId || t('untitled_node');
+      const summary = text(node.summary);
+      const status = normalizeStatus(node.status);
+      const age = ageText(numOr(ageOf(node.updated_at, props.now), null), t);
+      return h(
+        'div',
+        {
+          'data-substep-row': nodeId,
+          style: {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 8,
+            border: `1px solid ${T.border}`,
+            borderRadius: 6,
+            background: T.bg,
+            padding: '7px 9px',
+            marginTop: 5,
+          },
+        },
+        h('span', {
+          role: 'img',
+          'aria-label': statusWord(t, status),
+          style: { ...dotStyle(statusColor(status)), marginTop: 4 },
+        }),
+        h(
+          'div',
+          { style: { minWidth: 0, flex: 1 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } },
+            nodeId
+              ? h(
+                  'span',
+                  { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, flexShrink: 0 } },
+                  nodeId,
+                )
+              : null,
+            h(
+              'span',
+              { className: `${PREFIX}-wrap`, style: { fontSize: fs('body'), fontWeight: 600, color: T.text } },
+              title,
+            ),
+          ),
+          h(
+            'div',
+            {
+              className: `${PREFIX}-wrap`,
+              style: {
+                fontSize: fs('meta'),
+                lineHeight: 1.5,
+                color: summary ? T.text2 : T.text3,
+                marginTop: 2,
+              },
+            },
+            summary || t('no_summary'),
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, flexShrink: 0 } },
+          age
+            ? h('span', { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM } }, age)
+            : null,
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => props.onOpen(nodeId),
+              title: tpl(t('open_node'), { title }),
+              'aria-label': tpl(t('open_node'), { title }),
+              className: `${PREFIX}-link`,
+              style: {
+                font: 'inherit',
+                fontSize: fs('meta'),
+                color: T.text2,
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              },
+            },
+            `${t('open_detail')} \u2192`,
+          ),
         ),
       );
     }
@@ -1474,11 +1808,14 @@ window.__ModuleLoader__.load({
       const px = (value) => Math.round(value * scale * 10) / 10;
       const track = props.track;
       const nodes = nodesOf(track);
-      const edges = edgesOf(nodes);
-      const graph = graphOf(nodes, edges);
+      // Sub-steps are listed on their parent's card; the map draws the top
+      // level only. Counts and tallies below still cover every node.
+      const shown = topLevelOf(nodes);
+      const edges = edgesOf(shown);
+      const graph = graphOf(shown, edges);
       // Keyed by node id because arrows are measured by id (frames re-index).
       const statusOf = {};
-      nodes.forEach((node) => {
+      shown.forEach((node) => {
         const statusId = text(node.id);
         if (statusId) statusOf[statusId] = normalizeStatus(node.status);
       });
@@ -1488,8 +1825,9 @@ window.__ModuleLoader__.load({
 
       const wrapRef = React.useRef(null);
       const tileRefs = React.useRef(Object.create(null));
-      const keys = nodes.map((node, index) => text(node.id) || `node-${index}`);
+      const keys = shown.map((node, index) => text(node.id) || `node-${index}`);
       const [expandedId, setExpandedId] = React.useState(null);
+      const [expandedSubSteps, setExpandedSubSteps] = React.useState(null);
       const collapsed = props.collapsed === true;
       const tally = STATUSES.map((status) => ({
         id: status,
@@ -1498,10 +1836,14 @@ window.__ModuleLoader__.load({
       // A node that left the board (or moved track) simply loses its expansion.
       const expanded = nodes.some((node) => text(node.id) === expandedId) ? expandedId : null;
       const expandedNode = expanded ? nodes.find((node) => text(node.id) === expanded) : null;
+      const subStepsParent = expandedSubSteps
+        ? shown.filter((node) => text(node.id) === expandedSubSteps)[0] || null
+        : null;
+      const subSteps = subStepsParent ? subStepsOf(nodes, text(subStepsParent.id)) : [];
       // Arrows are measured by node id, not by array position: a grouped track
       // re-indexes every frame's nodes, so positions are not comparable.
       const idPairs = [];
-      edgesOf(nodes).forEach((deps, index) => {
+      edges.forEach((deps, index) => {
         deps.forEach((dep) => idPairs.push([text(dep), keys[index]]));
       });
       const [collapsedGroups, setCollapsedGroups] = React.useState({});
@@ -1512,7 +1854,7 @@ window.__ModuleLoader__.load({
         idPairs.map((pair) => `${pair[0]}>${pair[1]}`).join(','),
         expanded || '',
         JSON.stringify(collapsedGroups),
-        String(nodes.length),
+        String(shown.length),
         showAll ? 'all' : 'focus',
       ].join('|');
       const paths = useEdgePaths(wrapRef, tileRefs, idPairs, signature);
@@ -1544,9 +1886,11 @@ window.__ModuleLoader__.load({
       // Grouped cards: nodes sharing a `group` label are drawn inside one frame
       // with its own header; nodes without a label fall into a trailing
       // "Ungrouped" frame. Frames are per track and each gets its own DAG
-      // layout, so a group reads as one module of the track.
+      // layout, so a group reads as one module of the track. A sub-step is
+      // listed on its parent's card, so frames are built from the top level
+      // the graph actually draws.
       const groupNames = [];
-      nodes.forEach((node) => {
+      shown.forEach((node) => {
         const groupName = text(node.group);
         if (groupName && groupNames.indexOf(groupName) < 0) groupNames.push(groupName);
       });
@@ -1556,20 +1900,20 @@ window.__ModuleLoader__.load({
             .map((groupName) => ({
               key: groupName,
               label: groupName,
-              nodes: nodes.filter((node) => text(node.group) === groupName),
+              nodes: shown.filter((node) => text(node.group) === groupName),
             }))
             .concat(
-              nodes.some((node) => !text(node.group))
+              shown.some((node) => !text(node.group))
                 ? [
                     {
                       key: '',
                       label: t('ungrouped'),
-                      nodes: nodes.filter((node) => !text(node.group)),
+                      nodes: shown.filter((node) => !text(node.group)),
                     },
                   ]
                 : [],
             )
-        : [{ key: '', label: null, nodes }];
+        : [{ key: '', label: null, nodes: shown }];
 
       const frameTally = (frameNodes) =>
         STATUSES.map((status) => ({
@@ -1601,13 +1945,18 @@ window.__ModuleLoader__.load({
               const node = frameNodes[index];
               // The arrow layer is keyed by the track-wide tile key, so a nameless
               // node keeps the same `node-N` fallback here and in `idPairs`.
-              const tileId = keys[nodes.indexOf(node)] || text(node.id);
+              const tileId = keys[shown.indexOf(node)] || text(node.id);
               const nodeId = text(node.id);
+              const childCount = subStepsOf(nodes, nodeId).length;
               return h(NodePill, {
                 key: `tile-${tileId}`,
                 t,
                 scale,
                 node,
+                childCount,
+                childrenOpen: Boolean(subStepsParent) && text(subStepsParent.id) === nodeId,
+                onToggleChildren: () =>
+                  setExpandedSubSteps((current) => (current === nodeId ? null : nodeId)),
                 nodeRef: (element) => {
                   if (element) tileRefs.current[tileId] = element;
                   else delete tileRefs.current[tileId];
@@ -1725,15 +2074,15 @@ window.__ModuleLoader__.load({
       // whatever is being worked on now, so the overview stays two layers deep.
       let lastDone = null;
       let current = null;
-      nodes.forEach((node) => {
+      shown.forEach((node) => {
         if (normalizeStatus(node.status) === 'done') lastDone = node;
       });
-      nodes.forEach((node) => {
+      shown.forEach((node) => {
         if (current) return;
         if (normalizeStatus(node.status) === 'active') current = node;
       });
       if (!current) {
-        nodes.forEach((node) => {
+        shown.forEach((node) => {
           if (current) return;
           if (normalizeStatus(node.status) === 'todo') current = node;
         });
@@ -1742,7 +2091,7 @@ window.__ModuleLoader__.load({
       [lastDone, current].forEach((node) => {
         if (node && focused.indexOf(node) < 0) focused.push(node);
       });
-      const focusMode = !showAll && !hasGroups && nodes.length > 2 && focused.length > 0 && focused.length < nodes.length;
+      const focusMode = !showAll && !hasGroups && shown.length > 2 && focused.length > 0 && focused.length < shown.length;
       const focusButton = {
         font: 'inherit',
         fontSize: fs('meta'),
@@ -1765,10 +2114,10 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 onClick: () => setShowAll(true),
-                'aria-label': tpl(t('show_all_nodes'), { n: nodes.length }),
+                'aria-label': tpl(t('show_all_nodes'), { n: shown.length }),
                 style: focusButton,
               },
-              tpl(t('show_all_nodes'), { n: nodes.length }),
+              tpl(t('show_all_nodes'), { n: shown.length }),
             ),
           )
         : hasGroups
@@ -1783,8 +2132,8 @@ window.__ModuleLoader__.load({
         : h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-            frameBody(nodes),
-            nodes.length > 2
+            frameBody(shown),
+            shown.length > 2
               ? h(
                   'button',
                   {
@@ -1935,6 +2284,17 @@ window.__ModuleLoader__.load({
               ),
             )
           : h('div', { style: { fontSize: fs('body'), color: T.text3 } }, t('empty_track')),
+        collapsed || !subStepsParent || subSteps.length === 0
+          ? null
+          : h(SubStepPanel, {
+              key: `substeps-${text(subStepsParent.id)}`,
+              t,
+              scale,
+              now: Date.now(),
+              parent: subStepsParent,
+              children: subSteps,
+              onOpenNode: props.onOpenNode,
+            }),
         collapsed || !expandedNode
           ? null
           : h(NodePeek, {
@@ -2279,10 +2639,14 @@ window.__ModuleLoader__.load({
       const t = props.t;
       const now = props.now;
       const nodes = props.nodes;
+      // The mini map draws the top level only; a sub-step is named on its
+      // parent's mini card instead of taking a row of its own.
+      const shown = topLevelOf(nodes);
       const tileRefs = React.useRef({});
       const wrapRef = React.useRef(null);
-      const graph = graphOf(nodes, edgesOf(nodes));
-      const keys = nodes.map((node, index) => text(node.id) || `node-${index}`);
+      const edges = edgesOf(shown);
+      const graph = graphOf(shown, edges);
+      const keys = shown.map((node, index) => text(node.id) || `node-${index}`);
       const chunks = foldChunks(graph.columns);
       const folding = graph.columns.length > MAP_FOLD_THRESHOLD;
       const [foldOpen, setFoldOpen] = React.useState({});
@@ -2308,13 +2672,13 @@ window.__ModuleLoader__.load({
         })
         .map((pair) => [keys[pair[0]], keys[pair[1]]]);
       const signature = [
-        nodes.map((node) => text(node.id)).join('|'),
+        shown.map((node) => text(node.id)).join('|'),
         String(visiblePairs.length),
         folding ? chunks.map((chunk) => (isChunkOpen(chunk) ? '1' : '0')).join('') : '',
       ].join(';');
       const paths = useEdgePaths(wrapRef, tileRefs, visiblePairs, signature, true);
       const statusOf = {};
-      nodes.forEach((node, index) => {
+      shown.forEach((node, index) => {
         const key = keys[index] || text(node.id) || `node-${index}`;
         statusOf[key] = normalizeStatus(node.status);
       });
@@ -2343,11 +2707,12 @@ window.__ModuleLoader__.load({
             },
           },
           column.items.map((offset) => {
-                const node = nodes[offset];
-                const nodeId = text(node.id);
-                const tileKey = keys[offset] || nodeId || `node-${offset}`;
-                const status = normalizeStatus(node.status);
-                const title = text(node.title) || nodeId || t('untitled_node');
+            const node = shown[offset];
+            const nodeId = text(node.id);
+            const tileKey = keys[offset] || nodeId || `node-${offset}`;
+            const status = normalizeStatus(node.status);
+            const title = text(node.title) || nodeId || t('untitled_node');
+            const childCount = subStepsOf(nodes, nodeId).length;
                 const age = ageText(numOr(ageOf(node.updated_at, now), null), t);
                 const highlighted = text(props.highlightId) !== '' && text(props.highlightId) === nodeId;
                 return h(
@@ -2431,6 +2796,17 @@ window.__ModuleLoader__.load({
                     },
                     h('span', { style: { fontFamily: MONO, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis' } }, text(node.id)),
                     h('span', { style: { color: statusColor(status), fontWeight: 600 } }, t(status)),
+                    childCount > 0
+                      ? h(
+                          'span',
+                          {
+                            'data-substeps-count': text(node.id),
+                            title: tpl(t('sub_steps'), { n: childCount }),
+                            style: { fontWeight: 600, color: T.text2 },
+                          },
+                          `+${childCount}`,
+                        )
+                      : null,
                     age
                       ? h('span', { style: { marginLeft: 'auto', opacity: 0.9 } }, age)
                       : null,
@@ -2442,7 +2818,7 @@ window.__ModuleLoader__.load({
         const tally = { done: 0, active: 0, blocked: 0, todo: 0 };
         chunk.columns.forEach((column) => {
           column.items.forEach((offset) => {
-            tally[normalizeStatus(nodes[offset].status)] += 1;
+            tally[normalizeStatus(shown[offset].status)] += 1;
           });
         });
         const total = chunk.columns.reduce((sum, column) => sum + column.items.length, 0);
@@ -2961,6 +3337,17 @@ window.__ModuleLoader__.load({
         .map((id) => byId[id]);
       const blocks = entries.filter((entry) => list(entry.node.depends_on).indexOf(nodeId) >= 0);
       const trackId = text(track.id);
+      // One level: the cards that name this node as their parent. A same-track
+      // parent that is still in the payload gets a link; a dangling id is
+      // named as plain text instead of drawing a dead link.
+      const trackNodes = nodesOf(track);
+      const subSteps = subStepsOf(trackNodes, nodeId);
+      const parentId = text(node.parent);
+      const parentNode =
+        parentId && parentId !== nodeId
+          ? trackNodes.filter((each) => text(each.id) === parentId)[0] || null
+          : null;
+      const parentTitle = parentNode ? text(parentNode.title) || parentId : '';
 
       const link = (entry, key) => {
         const entryId = text(entry.node.id);
@@ -3134,6 +3521,68 @@ window.__ModuleLoader__.load({
           },
           summary || t('no_summary'),
         ),
+        parentId
+          ? h(
+              'div',
+              {
+                'data-node-parent-row': parentId,
+                style: {
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  fontSize: fs('meta'),
+                  color: T.text3,
+                  marginBottom: 11,
+                },
+              },
+              parentNode
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      'data-node-parent': parentId,
+                      onClick: () => props.onOpenNode(parentId),
+                      title: tpl(t('open_node'), { title: parentTitle }),
+                      'aria-label': tpl(t('open_node'), { title: parentTitle }),
+                      className: `${PREFIX}-link`,
+                      style: {
+                        font: 'inherit',
+                        fontSize: fs('meta'),
+                        color: T.text2,
+                        background: 'transparent',
+                        border: 'none',
+                        padding: 0,
+                        cursor: 'pointer',
+                      },
+                    },
+                    `${tpl(t('parent_of'), { title: parentTitle })} (`,
+                    h('span', { style: { fontFamily: MONO, color: T.text3 } }, parentId),
+                    ') \u2192',
+                  )
+                : h('span', {}, tpl(t('parent_missing'), { id: parentId })),
+            )
+          : null,
+        subSteps.length
+          ? h(
+              'div',
+              { 'data-node-substeps': nodeId, style: { marginBottom: 12 } },
+              h(
+                'div',
+                { style: { ...metaLabelStyle(), marginBottom: 2 } },
+                tpl(t('sub_steps'), { n: subSteps.length }),
+              ),
+              subSteps.map((child) =>
+                h(SubStepArticle, {
+                  key: `substep-${text(child.id)}`,
+                  t,
+                  now,
+                  node: child,
+                  onOpen: props.onOpenNode,
+                }),
+              ),
+            )
+          : null,
         h(
           'div',
           { style: { marginBottom: 12 } },

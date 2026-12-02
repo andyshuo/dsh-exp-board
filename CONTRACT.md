@@ -938,3 +938,49 @@ The read-only detail keeps the unframed page-text container above, but its text 
   returned to green.
 - Visual evidence: `docs/evidence/node-detail-codeblock-{before,after}.png`, real `client.js` with React 19 in
   headless Chrome, 980×900 @2×, light theme, a 3062-character / 50-line fixture on node `t1-2`.
+
+## Client: nodes' sub-steps outside the graph (2026-12-02)
+
+The client renders the Host's one-level `parent` from #21 without validating it; the Host owns every rule.
+
+**Graphs**
+
+- `topLevelOf(nodes)` is the set both the board track card and the track-page mini map draw. A node is
+  hidden only when its `parent` names a top-level node of the same track; a missing parent, a self
+  reference or a second level leaves the card as a top-level node, so a hand-edited board never loses a
+  card and never draws two levels. Counts and status tallies still include every node.
+- `subStepsOf(nodes, parentId)` returns the children in board order (one level only).
+- Edges are built from the top-level cards, so a `depends_on` that names a sub-step draws no edge (pinned
+  by the `data-edges` assertion).
+
+**Cards and pages**
+
+- A card with children shows `+N sub-steps` (`sub_steps_one` / `sub_steps_count`, `fs('meta')`) and a
+  bottom-right caret (`aria-expanded` plus `aria-controls="substeps-<id>"`). The caret is a sibling of the
+  clickable tile; it opens `SubStepRow` rows (status dot with `role="img"` and its localized status label,
+  id, title, one-line summary, age), each opening the child page. `TrackCard.expandedSubSteps` defaults to
+  `null` (collapsed).
+- The track-page mini map puts a compact `+N` on the parent mini card.
+- `NodePage` renders `Sub-steps (N)` above Detail (summary plus open link per row) and, for a node with
+  `parent`, one line above it: the link `Parent: <title> (<id>) →` when that parent is in the same track
+  and in the payload, otherwise the plain text `Parent: <id> (no longer on the board)`. A dead link is
+  never drawn. Locale keys `sub_steps`, `sub_steps_one`, `sub_steps_count`, `parent_of`, `parent_missing`,
+  `expand_sub_steps`, `collapse_sub_steps` are in both in-module dictionaries; the JSON pair stays
+  meta-only.
+
+**Deleted or moved parent**
+
+- The child never moves itself: the Host either clears the children's `parent` when the parent goes away
+  or refuses the move. For a payload that still carries a dangling `parent`, the client keeps the child in
+  its own track and promotes it to a top-level card (see `topLevelOf`); the node page names the missing id
+  as text. Tests pin the caret list closing and the promotion after a poll that removes or moves the
+  parent, plus the dangling-parent page text.
+
+**Verification**
+
+- `node --check client.js`; `npm test` (Node v26.3.0, `node --test`): **161/161 pass** (`origin/main`
+  156 + 5 new client tests).
+- Tests in `tests/client/contract.test.js`: fixture parent with two sub-steps; graph card count, badge,
+  caret list (summary, status label, `aria-controls`), stay-on-board, child page navigation, parent link
+  navigation, dangling-parent text, delete/move promotion, mini-map `+N`, and no child-only edge.
+- Visual evidence: `docs/evidence/client-substeps-{board,track,node,node-child}-{before,after}.png`.
