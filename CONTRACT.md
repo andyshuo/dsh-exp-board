@@ -1533,3 +1533,31 @@ The track page's `+ Add a card` / `+ 新增卡片` button announced `Add card to
   `Accessibility.getFullAXTree` in `docs/evidence/label-in-name-ax.txt`: the track-page button changes from
   `Add card to “Baseline”` to `Add a card — Baseline` (zh: `新增卡片到「Baseline」` →
   `新增卡片 — 「Baseline」`) and every other button name is unchanged.
+
+## v1.18: a create-card refresh waits for the in-flight poll (2026-12-03)
+
+Issue #51. `TrackPage`'s success path calls the panel's `refresh()`, but `load()` dropped every call made while a
+state request was in flight (`if (disposed || busy) return`). With a 3 s poll, a create that succeeded during a poll
+left the confirmation and its 2 s highlight running while the new card stayed absent until the next payload.
+
+**Client** — `load()` now records `pendingRefresh` instead of dropping a request made while `busy`; the request that
+is in flight finishes first, and its `finally` runs the held `load()` before scheduling the next poll. It still never
+sends two state requests at once, and `dispose()` clears the hold with the effect. No host change, no new dependency;
+the create callback keeps calling `onRefresh()` unchanged. A refresh from the header control, a visibility change or
+a detail/comment save gets the same queueing.
+
+**Tests** — `tests/client/contract.test.js` gains 2 cases in `track-page card creation`: a create whose success lands
+while a poll is in flight is not sent while that poll is outstanding, then runs as soon as it settles (state requests
+1 → 2 → 3, peak in flight 1, the new card and its blue outline present); a second refresh requested on that same
+in-flight poll (the header control) coalesces with the create's, so there is still one follow-up request rather than
+two; and a page disposed with a held refresh sends no request when the in-flight poll settles. Removing the
+queueing makes the first case fail on `2 !== 3`; restoring it passes all of them.
+
+**Visual evidence** — `docs/evidence/create-refresh-inflight-{before,after}.png`: the real `client.js` with the
+committed stub React into static HTML, same fixture and race (3 s poll already on the wire, create succeeds while it
+is outstanding), 980×1100 at 2× (light theme). Before is `origin/main` 3f97cfa; after is this branch. In both,
+`role="status"` says `已建立 t1-6「New card」· 位置：本 track 最後`; before shows `3 個節點` with no t1-6 card, after
+shows `4 個節點` with t1-6 at y 291 carrying `rgb(37, 99, 235) solid 2px`. No horizontal overflow in either.
+
+**Verification** — `node --check client.js`; `node --test` on Node v26.3.0 from `3f97cfa`: **298 pass, 0 fail**
+(296 on `main` + 2 new client cases).

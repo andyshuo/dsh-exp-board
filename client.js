@@ -4948,6 +4948,7 @@ window.__ModuleLoader__.load({
         let disposed = false;
         let timer = 0;
         let busy = false;
+        let pendingRefresh = false;
         let controller = null;
 
         const hidden = () => typeof document !== 'undefined' && document.visibilityState !== 'visible';
@@ -4963,7 +4964,15 @@ window.__ModuleLoader__.load({
         };
 
         const load = async () => {
-          if (disposed || busy) return;
+          if (disposed) return;
+          if (busy) {
+            // A create/save asked for fresh data while a poll was in flight.
+            // Dropping it leaves the new card waiting for the next 3 s poll,
+            // even though the confirmation already says it is there, so hold
+            // the request and run it as soon as the poll settles.
+            pendingRefresh = true;
+            return;
+          }
           busy = true;
           setFetching(true);
           if (timer) {
@@ -4997,7 +5006,12 @@ window.__ModuleLoader__.load({
             busy = false;
             if (!disposed) {
               setFetching(false);
-              schedule();
+              if (pendingRefresh) {
+                pendingRefresh = false;
+                void load();
+              } else {
+                schedule();
+              }
             }
           }
         };

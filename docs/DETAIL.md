@@ -105,8 +105,10 @@ Four `POST` routes share one handler builder, one error envelope and the same va
   (unknown track/node), `405`/`413`/`415` as above; the connection gate's own status is passed through. Comments
   written this way are `kind:"human"` and default to `author:"you"`.
 - No optimistic update: a successful POST triggers the panel's existing refresh/poll; the response is never
-  merged into client state. The notify picker follows the same rule: the POST's reply is applied to the local
-  payload when it resolves, so the header updates immediately, and the next 3-second poll confirms it.
+  merged into client state. A refresh asked for while a poll is already in flight is queued and runs once that
+  poll settles, rather than being dropped and waiting for the next 3-second tick (issue #51). The notify picker
+  follows the same rule: the POST's reply is applied to the local payload when it resolves, so the header updates
+  immediately, and the next 3-second poll confirms it.
 
 ## `@agent` push: notify target and the wake-up (#39, #40)
 
@@ -341,10 +343,12 @@ mutation paths, and a hand-edited file is normalized on read.
   `Esc`/Cancel closes, and the submit button is disabled while the title is blank or the POST is in flight. It
   `POST`s `/exp-board/node` with `{ track, title, status }` plus `summary` only when non-empty (the host rejects
   an empty string rather than treating it as absent) and never sends `after`, so the host appends the node last.
-  Success closes the form and refreshes the panel; once the refreshed payload contains the returned `node.id`,
-  that card gets a 2-second blue outline and `scrollIntoView({ block: 'center' })`, and a `role="status"` line
-  reports the new id and "last in this track" for five seconds. A failure keeps the form, the draft and the
-  localized `create_failed` error. The overview cards have no add control, and the form has no detail field.
+  Success closes the form and refreshes the panel; if a poll is already in flight the refresh is held until that
+  poll settles, so the card does not trail the confirmation by up to one poll. Once the refreshed payload contains
+  the returned `node.id`, that card gets a 2-second blue outline and `scrollIntoView({ block: 'center' })`, and a
+  `role="status"` line reports the new id and "last in this track" for five seconds. A failure keeps the form, the
+  draft and the localized `create_failed` error. The overview cards have no add control, and the form has no detail
+  field.
 - **Edit detail (node page, v1.18)**: an `Edit` control replaces the rendered detail block with a textarea
   (`maxLength` 4000, prefilled with the current detail, `minHeight` 140, vertical resize). `Save` (`POST
   /exp-board/detail` with `{ node, detail }`), `Cancel`, `Esc`, and `Cmd/Ctrl+Enter` are wired; the hint states the
@@ -460,8 +464,9 @@ part of the Host or Client module — it adds no runtime code.
 - Image assets are never deleted: `board_detach_image` drops only the reference, there is no orphan cleanup or
   GC route, so removed bytes stay in `assets/`.
 - The panel has no optimistic update: after an agent write or a browser POST, the next poll (≤3 s) repaints
-  it (a successful POST also asks the panel to refresh immediately). The notify picker applies the POST reply
-  immediately and the next poll confirms it.
+  it (a successful POST also asks the panel to refresh immediately, and a refresh asked for while a poll is in
+  flight is held for that poll and runs when it settles). The notify picker applies the POST reply immediately and
+  the next poll confirms it.
 - Node ids are immutable: `board_edit` cannot renumber a node, so deleting and re-adding is the only way
   to change an id, and that loses the node's events.
 
