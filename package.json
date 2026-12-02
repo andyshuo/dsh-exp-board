@@ -4,6 +4,9 @@
   "private": true,
   "description": "Agent-maintained experiment board: tracks, stage nodes with status/summary/next step/deep notes, grouped drill-down cards in the left sidebar.",
   "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
