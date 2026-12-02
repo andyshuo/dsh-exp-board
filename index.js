@@ -544,6 +544,87 @@ function tallyText(tracks) {
 }
 
 /**
+ * Content lint over a normalized board (`{ title, tracks }`). Read-only and
+ * deterministic: walks tracks and nodes in board order and applies exactly five
+ * rules, returning one `{ level, code, track, node, message }` per problem.
+ *
+ * - `kind_missing`: the track already uses `kind`, but this node has none.
+ *   A track where no node carries a kind is not flagged.
+ * - `summary_no_number`: a kind whose card answers a result question (run,
+ *   eval, sweep, comparison, incident, decision) has no digit in its summary.
+ * - `comparison_thin`: a comparison card has fewer than two `depends_on`.
+ * - `next_empty`: an active or blocked card has an empty `next`.
+ * - `sweep_no_table`: a sweep card's detail has no `|` (table heuristic).
+ *
+ * Ordering is board → track → node, and within one node the rule order above,
+ * so the same input always yields the same list.
+ */
+export function checkBoard(board) {
+  /** Kinds whose summary is expected to carry a verifiable number. */
+  const summaryKinds = ['run', 'eval', 'sweep', 'comparison', 'incident', 'decision'];
+  const problems = [];
+  const tracks = Array.isArray(board?.tracks) ? board.tracks : [];
+  for (const track of tracks) {
+    const nodes = Array.isArray(track.nodes) ? track.nodes : [];
+    const trackHasKind = nodes.some(node => typeof node.kind === 'string' && node.kind !== '');
+    for (const node of nodes) {
+      const kind = typeof node.kind === 'string' ? node.kind : '';
+      const summary = typeof node.summary === 'string' ? node.summary : '';
+      const next = typeof node.next === 'string' ? node.next : '';
+      const detail = typeof node.detail === 'string' ? node.detail : '';
+      const dependsOn = Array.isArray(node.depends_on) ? node.depends_on.length : 0;
+      const status = typeof node.status === 'string' ? node.status : '';
+      if (trackHasKind && kind === '') {
+        problems.push({
+          level: 'warn',
+          code: 'kind_missing',
+          track: track.id,
+          node: node.id,
+          message: '同一 track 內已有卡片帶 kind，這張沒有',
+        });
+      }
+      if (summaryKinds.includes(kind) && !/[0-9]/u.test(summary)) {
+        problems.push({
+          level: 'warn',
+          code: 'summary_no_number',
+          track: track.id,
+          node: node.id,
+          message: `${kind} 卡的 summary 沒有任何數字，要寫出可驗證的結果`,
+        });
+      }
+      if (kind === 'comparison' && dependsOn < 2) {
+        problems.push({
+          level: 'warn',
+          code: 'comparison_thin',
+          track: track.id,
+          node: node.id,
+          message: `只有 ${dependsOn} 個 depends_on，比較卡至少要有 2 個依據`,
+        });
+      }
+      if ((status === 'active' || status === 'blocked') && next === '') {
+        problems.push({
+          level: 'warn',
+          code: 'next_empty',
+          track: track.id,
+          node: node.id,
+          message: `status 是 ${status}，但 next 是空的`,
+        });
+      }
+      if (kind === 'sweep' && !detail.includes('|')) {
+        problems.push({
+          level: 'warn',
+          code: 'sweep_no_table',
+          track: track.id,
+          node: node.id,
+          message: 'detail 沒有表格，掃描卡應該帶取值×指標的行',
+        });
+      }
+    }
+  }
+  return problems;
+}
+
+/**
  * A lookup failure for a track or node named in a request. The message is the
  * tool-facing text; the HTTP layer maps this type to 404 `not_found`.
  */
@@ -1035,6 +1116,63 @@ function boardViewTool() {
       const board = state.board;
       const filter = supplied(input, 'track') ? findTrack(board, input.track) : null;
       return { content: formatView(board, filter, input.full === true) };
+    },
+  };
+}
+
+/** `board_check` — read-only content lint over the live board. */
+function boardCheckTool() {
+  return {
+    name: 'board_check',
+    description:
+      'Experiment board: check the live board for missing or thin card content without changing anything. Returns one line per warning — kind_missing, summary_no_number, comparison_thin, next_empty or sweep_no_table — then a "Checked: …" summary line. Pass "track" to check one track (id or exact name), or "node" to check one node.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        track: {
+          type: 'string',
+          description: 'Optional track id (e.g. "track2") or exact track name. Omit for the whole board.',
+        },
+        node: {
+          type: 'string',
+          description: 'Optional node id; check only that node.',
+        },
+      },
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const state = readBoardOrFail();
+      const board = state.board;
+      const trackFilter = supplied(input, 'track') ? findTrack(board, input.track) : null;
+      const found = supplied(input, 'node') ? findNode(board, input.node) : null;
+      if (trackFilter !== null && found !== null && found.track.id !== trackFilter.id) {
+        throw new BoardTargetError(`Node "${found.node.id}" is not in track "${trackFilter.id}".`);
+      }
+      const tracks = trackFilter === null ? board.tracks : [trackFilter];
+      const problems = checkBoard({ tracks }).filter(
+        problem => found === null || problem.node === found.node.id,
+      );
+      const kinds = new Map();
+      for (const track of tracks) {
+        for (const node of track.nodes) {
+          kinds.set(node.id, typeof node.kind === 'string' ? node.kind : '');
+        }
+      }
+      const nodeCount = found === null ? tracks.reduce((sum, track) => sum + track.nodes.length, 0) : 1;
+      const trackCount = found === null ? tracks.length : 1;
+      const lines = problems.map(problem => {
+        const kind = kinds.get(problem.node) ?? '';
+        const kindSuffix = kind === '' ? '' : ` [${kind}]`;
+        return `- ${problem.level.padEnd(6)}${problem.node}${kindSuffix} ${problem.code}: ${problem.message}`;
+      });
+      const outcome =
+        problems.length === 0 ? 'no problems' : `${problems.length} warning${problems.length === 1 ? '' : 's'}`;
+      lines.push(
+        `Checked: ${nodeCount} node${nodeCount === 1 ? '' : 's'} in ${trackCount} track${trackCount === 1 ? '' : 's'} → ${outcome}`,
+      );
+      return { content: lines.join('\n') };
     },
   };
 }
@@ -2394,6 +2532,7 @@ export function apply(ctx) {
 
   const tools = [
     [boardViewTool(), 'exp-board: board_view tool'],
+    [boardCheckTool(), 'exp-board: board_check tool'],
     [boardUpdateTool(), 'exp-board: board_update tool'],
     [boardAddNodeTool(), 'exp-board: board_add_node tool'],
     [boardAddTrackTool(), 'exp-board: board_add_track tool'],
