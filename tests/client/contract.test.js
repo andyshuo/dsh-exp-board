@@ -1530,6 +1530,132 @@ describe('track-page card creation', () => {
     }
   });
 
+  test('a refresh asked for during an in-flight poll runs once that poll settles', async () => {
+    const created = node('t1-6', 'New card', 'active', { summary: 'Appended at the end' });
+    let reads = 0;
+    let releasePoll = null;
+    let stateInFlight = 0;
+    let peakStateInFlight = 0;
+    /** Count a state request as in flight until its response is handed back. */
+    const stateRequest = (work) => {
+      stateInFlight += 1;
+      peakStateInFlight = Math.max(peakStateInFlight, stateInFlight);
+      const done = () => {
+        stateInFlight -= 1;
+      };
+      return work().then(
+        (value) => {
+          done();
+          return value;
+        },
+        (error) => {
+          done();
+          throw error;
+        },
+      );
+    };
+
+    const board = await renderBoard(fixtureBoard(), {
+      fetch: (url, options) => {
+        if (options && options.method === 'POST') {
+          return Promise.resolve(jsonResponse({ ok: true, track: 'track1', node: created }));
+        }
+        reads += 1;
+        if (reads === 1) return stateRequest(async () => jsonResponse(fixtureBoard()));
+        // The stand-in for a 3 s poll that is already on the wire.
+        if (reads === 2) {
+          return stateRequest(
+            () =>
+              new Promise((resolve) => {
+                releasePoll = () => resolve(jsonResponse(fixtureBoard()));
+              }),
+          );
+        }
+        return stateRequest(async () => jsonResponse(payloadWithNode(created)));
+      },
+    });
+    try {
+      // Leave one state request in flight before the create response arrives.
+      const overview = await board.refresh();
+      assert.equal(reads, 2, 'the second state request is the one in flight');
+
+      // A second refresh on the same in-flight poll (this one from the header
+      // control, the later one from the create callback) must coalesce with
+      // the create's request: two refreshes, one follow-up request.
+      const queued = await board.refresh();
+      assert.equal(reads, 2, 'a queued refresh does not start a request');
+
+      const openTrack = labelled(queued, 'Open track page — Baseline');
+      assert.equal(openTrack.length, 1);
+      const trackPage = board.click(openTrack[0]);
+      const opened = openAddForm(board, trackPage);
+      const title = findAll(
+        opened.tree,
+        (element) => element.props && element.props.placeholder === 'Card title',
+      )[0];
+      title.props.onChange({ target: { value: 'New card' } });
+      const filled = board.flush();
+      const create = findAll(
+        filled,
+        (element) => element.type === 'button' && textOf(element).trim() === 'Create',
+      )[0];
+      board.click(create);
+      const settled = await board.settle();
+
+      // The create callback asked for a refresh; it must wait for the poll
+      // instead of starting a second request or being dropped.
+      assert.equal(reads, 2, 'no second state request while one is in flight');
+      assert.match(textOf(settled), /Created t1-6/);
+      assert.equal(
+        findAll(settled, (element) => element.props && element.props['data-node-id'] === 't1-6').length,
+        0,
+        'the confirmation is up before the new card is in the payload',
+      );
+
+      releasePoll();
+      const refreshed = await board.settle();
+
+      assert.equal(reads, 3, 'the two held refreshes coalesce into one follow-up request');
+      assert.equal(peakStateInFlight, 1, 'state requests never overlap');
+      assert.equal(
+        findAll(refreshed, (element) => element.props && element.props['data-node-id'] === 't1-6').length,
+        1,
+        'the new card lands with the held refresh',
+      );
+    } finally {
+      board.dispose();
+      if (releasePoll) releasePoll();
+    }
+  });
+
+  test('dispose drops a refresh that was waiting on an in-flight poll', async () => {
+    let reads = 0;
+    let releasePoll = null;
+    const board = await renderBoard(fixtureBoard(), {
+      fetch: () => {
+        reads += 1;
+        if (reads === 1) return jsonResponse(fixtureBoard());
+        return new Promise((resolve) => {
+          releasePoll = () => resolve(jsonResponse(fixtureBoard()));
+        });
+      },
+    });
+    try {
+      await board.refresh();
+      await board.refresh();
+      assert.equal(reads, 2, 'the second state request is still the only one in flight');
+
+      board.dispose();
+      releasePoll();
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(reads, 2, 'a disposed page never sends the held refresh');
+    } finally {
+      board.dispose();
+      if (releasePoll) releasePoll();
+    }
+  });
+
   test('a rejected create keeps the form, the draft and the error', async () => {
     const board = await renderBoard(fixtureBoard(), {
       fetch: async (url, options) => {
