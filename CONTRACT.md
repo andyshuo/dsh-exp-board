@@ -224,6 +224,23 @@ hint. `track` filters to one track (error on unknown id).
    id; removing the last reference drops `node.images`. Content: `Detached <id> from <track>/<node> (N images).`
    Errors: unknown node, malformed id, or an id the node does not reference (the error lists the node's known ids).
 
+12. `board_check` — params `{ track?: string, node?: string }`. **Read-only**: it reads the board and never writes
+   `state.json`. `track` (id or exact name) limits the check to one track, `node` to one node; both omitted checks
+   the whole board. It applies exactly five content rules and returns one line per warning in the form
+   `- warn  t18-5 [comparison] comparison_thin: 只有 1 個 depends_on，比較卡至少要有 2 個依據`, then a final
+   `Checked: N nodes in M tracks → W warnings` line (`→ no problems` when clean). The rules:
+
+   | code | condition |
+   | --- | --- |
+   | `kind_missing` | the track already has a node with `kind`, but this node has none |
+   | `summary_no_number` | `kind` ∈ `run`, `eval`, `sweep`, `comparison`, `incident`, `decision` and the summary has no digit (`/[0-9]/u`) |
+   | `comparison_thin` | `kind` = `comparison` and `depends_on` has fewer than 2 entries |
+   | `next_empty` | `status` ∈ `active`, `blocked` and `next` is empty |
+   | `sweep_no_table` | `kind` = `sweep` and `detail` contains no `|` (a heuristic: the card should show values × metrics) |
+
+   The pure `checkBoard(board)` function (exported from `index.js`) returns `{ level, code, track, node, message }`
+   objects instead of text, ordered board → track → node, and is deterministic for the same input.
+
 Tool names are global; prefix descriptions with "Experiment board:" and tell the model: keep `summary` to one
 sentence, never paste logs, mark `blocked` only with a concrete blocker in `next`, mark `active` when work is
 actually in flight, update the existing node instead of adding a duplicate.

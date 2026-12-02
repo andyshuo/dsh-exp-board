@@ -11,7 +11,7 @@ user-invocable: true
 
 左側欄(工作區清單上方)的看板圖示，點開是整頁，三層：**看板頁**(全部 track 鳥瞰；每條線預設只顯示「最近完成 → 目前進行」兩張卡，點「顯示全部」才展開整條) → **track 頁**(點 track 標題：目標、這條線的依賴關係圖（由上往下堆疊，不用左右滾）——圖下不再重複節點列，點卡片就是節點頁——加上狀態歷史) → **節點頁**(點節點：summary、多行 detail、下一步/blocker、依賴與被依賴、狀態時間軸)。
 
-單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面十一個工具改它；使用者則是從頁面寫入（新增卡片、改 detail、留言），不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
+單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面十二個工具讀寫它；使用者則是從頁面寫入（新增卡片、改 detail、留言），不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
 
 ## 什麼時候一定要用
 
@@ -33,11 +33,12 @@ user-invocable: true
 - **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
 - 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
 
-## 工具（九個文字工具 + 兩個圖片工具）
+## 工具（十個文字工具 + 兩個圖片工具）
 
 | 工具 | 參數 | 用途 |
 | --- | --- | --- |
 | `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；有 `kind` 時 id 後印 `[kind]`；`full: true` 才多印 `group`、`depends_on`、`kind`、`images`、`comments` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
+| `board_check` | `{ track?, node? }` | **唯讀**內容檢查，不寫 state.json。回傳五條規則的警告清單（缺 `kind`、summary 沒數字、比較依據 <2、active/blocked 的 next 空、sweep detail 沒有表），最後一行是檢查範圍統計；可只檢查一個 track 或一個節點 |
 | `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組。`kind` 不在這裡改，用 `board_edit` |
 | `board_add_node` | `{ track, title, id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`kind`、`depends_on`、`detail`、`group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
 | `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group` |
@@ -48,6 +49,12 @@ user-invocable: true
 | `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`） |
 | `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
+
+### 內容檢查：`board_check`（唯讀）
+
+- 五條規則，只警告、不改卡：`kind_missing`（同一 track 已有卡帶 `kind`，這張沒有）、`summary_no_number`（run/eval/sweep/comparison/incident/decision 的 summary 沒有數字）、`comparison_thin`（比較卡 `depends_on` < 2）、`next_empty`（active/blocked 但 `next` 空）、`sweep_no_table`（sweep 的 `detail` 沒有 `|` 表格）。
+- 什麼時候跑：寫完幾張卡、回報進度前，或懷疑某張卡太空。`board_check { track: "track3" }` / `board_check { node: "t3-2" }` 可縮小範圍。
+- 輸出：一條 warning 一行（例 `- warn  t3-2 [run] next_empty: status 是 blocked，但 next 是空的`），最後 `Checked: 8 nodes in 3 tracks → 2 warnings` 或 `→ no problems`。warning 不會擋寫入，自己判斷要不要補。
 
 ### 圖片工具的回傳與存放（plugin ≥ 1.15）
 

@@ -10,10 +10,12 @@ import test from 'node:test';
 import { createSandbox } from './support/harness.js';
 import { assertSupportedJsonSchema } from './support/json-schema-subset.js';
 
-// The eleven tools the current host registers: the six text tools from #2, the
-// two image tools from #5 and the three comment tools from #14.
+// The twelve tools the current host registers: the six text tools from #2, the
+// two image tools from #5, the three comment tools from #14 and the content lint
+// from #38.
 const TOOL_NAMES = [
   'board_view',
+  'board_check',
   'board_update',
   'board_add_node',
   'board_add_track',
@@ -26,7 +28,7 @@ const TOOL_NAMES = [
   'board_detach_image',
 ];
 
-test('exactly the eleven board tools are registered', t => {
+test('exactly the twelve board tools are registered', t => {
   const box = createSandbox(t);
   assert.deepEqual([...box.tools.keys()].sort(), [...TOOL_NAMES].sort());
 });
