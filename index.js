@@ -457,8 +457,9 @@ function parseDetail(value, label, field = 'detail') {
 }
 
 /**
- * Short group label for a node: one collapsed line, at most 40 characters.
- * Cards sharing a group are framed together in the UI. An empty string clears it.
+ * Short group label: one collapsed line, at most 40 characters. Node groups
+ * frame their cards together; a track group collects tracks under one
+ * collapsible heading on the board. An empty string clears the label.
  */
 function parseGroup(value, label, field = 'group') {
   if (typeof value !== 'string') throw new Error(`${label} "${field}" must be a string.`);
@@ -879,7 +880,7 @@ function boardAddTrackTool() {
   return {
     name: 'board_add_track',
     description:
-      'Experiment board: create a track — one research thread with a short name and a one-line goal. Create one per experiment line, then fill it with nodes via board_add_node and keep them current with board_update.',
+      'Experiment board: create a track — one research thread with a short name and a one-line goal. A track may also carry a project group label so tracks that belong together share one collapsible heading on the board. Create one per experiment line, then fill it with nodes via board_add_node and keep them current with board_update.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -960,7 +961,7 @@ function boardEditTool() {
         group: {
           type: 'string',
           description:
-            'target=node: short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty string clears it.',
+            'target=track: project group label — tracks sharing a group are collected under one collapsible heading on the board (max 40 characters, e.g. "C1"). target=node: short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty string clears it.',
         },
       },
       required: ['target'],

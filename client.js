@@ -112,6 +112,8 @@ window.__ModuleLoader__.load({
         collapse_track: 'Collapse this track',
         collapse_group: 'Collapse group',
         expand_group: 'Expand group',
+        collapse_project: 'Collapse {group}',
+        expand_project: 'Expand {group}',
         ungrouped: 'Ungrouped',
         expand_track: 'Expand this track',
         collapsed_groups: '{n} nodes hidden',
@@ -202,6 +204,8 @@ window.__ModuleLoader__.load({
         collapse_track: '收合這條 track',
         collapse_group: '收合分組',
         expand_group: '展開分組',
+        collapse_project: '收合 {group}',
+        expand_project: '展開 {group}',
         ungrouped: '未分組',
         expand_track: '展開這條 track',
         collapsed_groups: '收合中，共 {n} 個節點',
@@ -1121,7 +1125,6 @@ window.__ModuleLoader__.load({
         deps.forEach((dep) => idPairs.push([text(dep), keys[index]]));
       });
       const [collapsedGroups, setCollapsedGroups] = React.useState({});
-      const [collapsedProjects, setCollapsedProjects] = React.useState({});
       const [showAll, setShowAll] = React.useState(false);
       const signature = [
         updatedAt,
@@ -2445,6 +2448,9 @@ window.__ModuleLoader__.load({
       };
       const [collapsedAll, setCollapsedAll] = React.useState(false);
       const [collapsedMap, setCollapsedMap] = React.useState({});
+      // Project headings are folded independently of the track cards inside
+      // them; the state is keyed by the group label ('' is "Ungrouped").
+      const [collapsedProjects, setCollapsedProjects] = React.useState({});
       const autoCollapsed = React.useRef(false);
 
       // A big board should fit one screen without shrinking the type: on the
@@ -2694,30 +2700,43 @@ window.__ModuleLoader__.load({
           });
         };
 
+        // Project grouping is opt-in: tracks sharing a group label are
+        // collected under one collapsible heading, in first-appearance order.
+        // Tracks without a label collect in a trailing "Ungrouped" section;
+        // when no track carries a label the board stays the old flat grid.
         const projects = [];
         const projectIndex = Object.create(null);
+        let ungroupedProject = null;
         tracks.forEach((track, index) => {
-          const label = text(track.group);
-          const key = label || '';
-          if (!Object.prototype.hasOwnProperty.call(projectIndex, key)) {
-            projectIndex[key] = projects.length;
-            projects.push({ key, label, items: [] });
+          const label = text(track.group).trim();
+          if (label === '') {
+            if (ungroupedProject === null) ungroupedProject = { key: '', label: '', items: [] };
+            ungroupedProject.items.push({ track, index });
+            return;
           }
-          projects[projectIndex[key]].items.push({ track, index });
+          if (!Object.prototype.hasOwnProperty.call(projectIndex, label)) {
+            projectIndex[label] = projects.length;
+            projects.push({ key: label, label, items: [] });
+          }
+          projects[projectIndex[label]].items.push({ track, index });
         });
-        const grouped = projects.some((project) => project.key !== '');
+        const grouped = projects.length > 0;
+        if (grouped && ungroupedProject !== null) projects.push(ungroupedProject);
 
         if (!grouped) {
           body.push(h('div', { key: 'tracks', style: gridStyle }, tracks.map(renderCard)));
         } else {
           const projectNodes = [];
           projects.forEach((project) => {
-            const collapsed = Boolean(collapsedProjects[project.key]);
+            const collapsed = Object.prototype.hasOwnProperty.call(collapsedProjects, project.key)
+              ? collapsedProjects[project.key] === true
+              : false;
             const label = project.label || t('ungrouped');
+            const projectKey = project.key === '' ? 'ungrouped' : `group-${project.key}`;
             const heading = h(
               'div',
               {
-                key: `project-${project.key || 'none'}-head`,
+                key: `project-${projectKey}-head`,
                 className: `${PREFIX}-project-head`,
                 style: {
                   display: 'flex',
@@ -2736,8 +2755,8 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button',
                   'aria-expanded': collapsed ? 'false' : 'true',
-                  'aria-label': tpl(t(collapsed ? 'expand_group' : 'collapse_group'), { group: label }),
-                  title: tpl(t(collapsed ? 'expand_group' : 'collapse_group'), { group: label }),
+                  'aria-label': tpl(t(collapsed ? 'expand_project' : 'collapse_project'), { group: label }),
+                  title: tpl(t(collapsed ? 'expand_project' : 'collapse_project'), { group: label }),
                   onClick: () =>
                     setCollapsedProjects((current) => ({ ...current, [project.key]: !collapsed })),
                   style: {
@@ -2764,8 +2783,9 @@ window.__ModuleLoader__.load({
               h(
                 'section',
                 {
-                  key: `project-${project.key || 'none'}`,
+                  key: `project-${projectKey}`,
                   className: `${PREFIX}-project`,
+                  role: 'group',
                   'aria-label': label,
                   'aria-expanded': collapsed ? 'false' : 'true',
                   style: { marginBottom: 12 },
