@@ -182,6 +182,9 @@ window.__ModuleLoader__.load({
         depends_none: 'Nothing — this node starts from scratch.',
         blocks_none: 'Nothing yet.',
         node_meta: '{id} · {updated}',
+        images: 'Images',
+        image_one: '{n} image',
+        image_count: '{n} images',
       },
       zh: {
         'meta.title': '實驗看板',
@@ -273,6 +276,9 @@ window.__ModuleLoader__.load({
         depends_none: '沒有依賴 — 從頭開始。',
         blocks_none: '目前沒有。',
         node_meta: '{id} · {updated}',
+        images: '圖片',
+        image_one: '{n} 張圖',
+        image_count: '{n} 張圖',
       },
     };
 
@@ -2144,6 +2150,9 @@ window.__ModuleLoader__.load({
       const summary = text(node.summary);
       const next = text(node.next);
       const detail = text(node.detail);
+      const images = list(node.images)
+        .filter(record)
+        .filter((image) => /^[0-9a-f]{16}$/.test(text(image.id)));
       const created = ageText(numOr(ageOf(node.created_at, now), null), t);
       const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
       const trackName = text(track.name) || text(track.id) || t('untitled_track');
@@ -2304,6 +2313,72 @@ window.__ModuleLoader__.load({
             detail || t('detail_empty'),
           ),
         ),
+        images.length
+          ? h(
+              'div',
+              { style: { marginBottom: 12 } },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 } },
+                h('span', { style: metaLabelStyle() }, t('images')),
+                h(
+                  'span',
+                  { style: { fontSize: fs('meta'), color: T.text3, ...NUM } },
+                  tpl(t(images.length === 1 ? 'image_one' : 'image_count'), { n: images.length }),
+                ),
+              ),
+              images.map((image, index) => {
+                const label = text(image.label) || text(image.id);
+                const alt = text(image.alt) || label;
+                const added = ageText(numOr(ageOf(image.added_at, now), null), t);
+                return h(
+                  'figure',
+                  {
+                    key: `image-${index}-${text(image.id)}`,
+                    style: { margin: 0, marginBottom: index === images.length - 1 ? 0 : 10 },
+                  },
+                  h('img', {
+                    src: `/exp-board/asset?id=${text(image.id)}`,
+                    alt,
+                    loading: 'lazy',
+                    style: {
+                      display: 'block',
+                      maxWidth: '100%',
+                      maxHeight: 320,
+                      objectFit: 'contain',
+                      background: T.sunken,
+                      border: `1px solid ${T.border}`,
+                      borderRadius: 6,
+                    },
+                  }),
+                  h(
+                    'figcaption',
+                    {
+                      style: {
+                        display: 'flex',
+                        alignItems: 'baseline',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        marginTop: 3,
+                      },
+                    },
+                    h(
+                      'span',
+                      { style: { fontSize: fs('meta'), color: T.text2, minWidth: 0, overflowWrap: 'anywhere' } },
+                      label,
+                    ),
+                    added
+                      ? h(
+                          'span',
+                          { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM } },
+                          added,
+                        )
+                      : null,
+                  ),
+                );
+              }),
+            )
+          : null,
         h(
           'div',
           { style: { marginBottom: 12 } },
