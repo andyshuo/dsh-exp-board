@@ -359,6 +359,71 @@ test('board_add_track rejects a name that already exists, naming the existing tr
   assert.equal(readBoard(box.stateFile).tracks.at(-1).id, 'track3');
 });
 
+test('a padded stored name is the same identity as its unpadded form', async t => {
+  // A hand-edited file may carry the whitespace requireText would have collapsed.
+  const board = sampleBoard();
+  board.tracks[0].name = '  Track 1:  Dataset A  ';
+  const box = setup(t, board);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(
+    box.call('board_add_track', { name: 'Track 1: Dataset A' }),
+    /Track name "Track 1: Dataset A" already exists as track1; pick another name or edit that track\./,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+
+  // The padded name still resolves to its own track, also from padded input.
+  for (const reference of ['Track 1: Dataset A', ' track 1: dataset a ']) {
+    const { content } = await box.call('board_view', { track: reference });
+    assert.match(content, /t1-1 Data Prep/m);
+    assert.doesNotMatch(content, /Dataset B/);
+  }
+});
+
+test('hand-edited names that differ only by padding are ambiguous, not shadowing', async t => {
+  const board = sampleBoard();
+  board.tracks[1].name = ' Track 1: Dataset A ';
+  const box = setup(t, board);
+
+  // The message quotes the reference as typed, so a padded or re-cased caller
+  // can still recognise its own input against the stored spelling.
+  const ambiguous = name => new RegExp(`Track name "${name}" matches 2 tracks \\(track1, track2\\); use the track id instead\\.`);
+  await assert.rejects(box.call('board_view', { track: 'Track 1: Dataset A' }), ambiguous('Track 1: Dataset A'));
+  await assert.rejects(box.call('board_view', { track: 'track 1: dataset a ' }), ambiguous('track 1: dataset a'));
+  // Writing by that name would land on the wrong track, so it is refused too.
+  await assert.rejects(box.call('board_add_node', { track: ' Track 1: Dataset A ', title: 'X' }), ambiguous('Track 1: Dataset A'));
+});
+
+test('board_add_track rejects a name that is another track id', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(
+    box.call('board_add_track', { name: 'track2' }),
+    /Track name "track2" is another track's id; ids are looked up before names, so it would be unreachable — pick another name\./,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+
+  // A track may carry a name equal to its own id: both resolve to the same track.
+  await box.call('board_add_track', { name: 'track3', id: 'track3' });
+  assert.match((await box.call('board_view', { track: 'track3' })).content, /^# track3/m);
+});
+
+test('board_edit target=track rejects renaming a track onto another track id', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(
+    box.call('board_edit', { target: 'track', track: 'track1', name: 'track2' }),
+    /Track name "track2" is another track's id;/,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+
+  // Its own id is fine on rename too: name and id then resolve to the same track.
+  await box.call('board_edit', { target: 'track', track: 'track1', name: 'track1' });
+  assert.match((await box.call('board_view', { track: 'track1' })).content, /^# track1 — baseline$/m);
+});
+
 test('a hand-edited duplicate name is ambiguous by name and still reachable by id', async t => {
   const board = sampleBoard();
   board.tracks[1].name = 'track 1: dataset a';

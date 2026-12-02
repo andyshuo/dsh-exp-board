@@ -223,6 +223,30 @@ test('an unknown track or node answers 404 not_found and writes nothing', async 
   assert.deepEqual(readBytes(box.stateFile), before);
 });
 
+test('an ambiguous track name answers 404 not_found and writes nothing', async t => {
+  // board_add_track cannot create this; a hand-edited file can.
+  const board = sampleBoard();
+  board.tracks[1].name = 'track 1: dataset a';
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, board);
+  const before = readBytes(box.stateFile);
+
+  const response = await post(box, NODE, { track: 'Track 1: Dataset A', title: 'Ambiguous' });
+
+  assert.equal(response.statusCode, 404);
+  assert.equal(response.headers['content-type'], 'application/json; charset=utf-8');
+  assert.equal(errorOf(response).code, 'not_found');
+  assert.equal(
+    errorOf(response).message,
+    'Track name "Track 1: Dataset A" matches 2 tracks (track1, track2); use the track id instead.',
+  );
+  assert.deepEqual(readBytes(box.stateFile), before);
+
+  // The id still works on the same route, so the caller has an answer.
+  const byId = await post(box, NODE, { track: 'track1', title: 'By id' });
+  assert.equal(byId.statusCode, 200);
+});
+
 test('non-POST methods answer 405 with allow: POST and no body', async t => {
   const box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());

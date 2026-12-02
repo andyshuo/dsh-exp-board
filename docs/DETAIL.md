@@ -43,12 +43,14 @@ Track ids are `track<N>` by default (`board_add_track`), node ids `<tN>-<M>` (`t
 Both are suggested automatically and may be supplied explicitly; explicit ids must match
 `^[A-Za-z0-9][A-Za-z0-9._-]*$` and be unique in their scope (node ids are unique board-wide).
 
-Track names are unique case-insensitively: `board_add_track` and a `board_edit` rename reject a name another
-track already holds with `Track name "<name>" already exists as <id>; pick another name or edit that track.`,
-before anything is written. A track reference resolves by id first, then by exact case-insensitive name; when a
-hand-edited file holds the same name twice, the name is ambiguous and the tool errors
-(`Track name "<name>" matches 2 tracks (track7, track9); use the track id instead.`) instead of picking the first.
-The id remains unambiguous, so `board_edit` can rename the duplicate away.
+Track names are unique case-insensitively, after whitespace collapsing: `board_add_track` and a `board_edit`
+rename reject a name another track already holds with
+`Track name "<name>" already exists as <id>; pick another name or edit that track.`, before anything is written.
+A name equal to another track's id is rejected for the same reason (id-first lookup would shadow it); a track
+may take its own id as its name. A track reference resolves by id first (raw), then by collapsed
+case-insensitive name; when a hand-edited file holds the same name twice, the name is ambiguous and the tool
+errors (`Track name "<name>" matches 2 tracks (track7, track9); use the track id instead.`) instead of picking
+the first. The id remains unambiguous, so `board_edit` can rename the duplicate away.
 
 ## HTTP route
 

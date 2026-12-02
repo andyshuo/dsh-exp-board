@@ -694,11 +694,18 @@ class BoardTargetError extends Error {
  * Tracks whose name equals `name` case-insensitively, ignoring `exceptId`.
  * A stored file may already hold a duplicate name, so this returns every
  * match instead of the first: the caller decides whether that is a clash.
+ *
+ * Both sides run through `collapse`, the same normalization `requireText`
+ * applies on write: a hand-edited `" Track 1 "` must stay the same identity
+ * as `"Track 1"`, or the pair would slip past the uniqueness check and then
+ * render as two identically named tracks.
  */
 function tracksNamed(board, name, exceptId) {
-  const lower = name.trim().toLowerCase();
-  if (lower === '') return [];
-  return board.tracks.filter(track => track.id !== exceptId && track.name.toLowerCase() === lower);
+  const wanted = collapse(text(name)).toLowerCase();
+  if (wanted === '') return [];
+  return board.tracks.filter(
+    track => track.id !== exceptId && collapse(text(track.name)).toLowerCase() === wanted,
+  );
 }
 
 /** `Track name "<name>" already exists as <id>; pick another name or edit that track.` */
@@ -707,20 +714,44 @@ function duplicateTrackNameError(name, id) {
 }
 
 /**
+ * Ids win over names in `findTrack`, so a track named `track2` is unreachable
+ * by name while the tool keeps reporting success. Reject the name at write
+ * time; it is never rewritten. The track's own id is exempt: name and id then
+ * resolve to the same track, so nothing is shadowed.
+ */
+function assertTrackNameNotAnId(board, name, ownId) {
+  const wanted = collapse(text(name));
+  const clash = board.tracks.some(track => track.id === wanted && track.id !== ownId);
+  if (clash) {
+    throw new Error(
+      `Track name "${wanted}" is another track's id; ids are looked up before names, so it would be unreachable — pick another name.`,
+    );
+  }
+}
+
+/**
  * Resolve a track by id, then by exact (case-insensitive) name. A name that
  * two tracks share is ambiguous — a hand-edited file can hold one — so it
  * errors and lists every colliding id instead of silently picking the first.
+ *
+ * Ids are matched on the raw reference (an id never carries padding), while
+ * the name comparison `collapse`s both sides, like `requireText` does on
+ * write, so a padded hand-edited name is not a second identity.
+ *
+ * The error echoes the caller's reference as typed: the board may store the
+ * padded spelling, and a normalized quote would not match what the file holds.
  */
 function findTrack(board, reference) {
-  const wanted = typeof reference === 'string' ? reference.trim() : '';
+  const typed = typeof reference === 'string' ? reference.trim() : '';
+  const wanted = collapse(typed);
   if (wanted === '') throw new Error('A non-empty "track" id is required.');
-  const byId = board.tracks.find(track => track.id === wanted);
+  const byId = board.tracks.find(track => track.id === typed);
   if (byId !== undefined) return byId;
   const byName = tracksNamed(board, wanted);
   if (byName.length === 1) return byName[0];
   if (byName.length > 1) {
     throw new BoardTargetError(
-      `Track name "${wanted}" matches ${byName.length} tracks (${byName.map(track => track.id).join(', ')}); use the track id instead.`,
+      `Track name "${typed}" matches ${byName.length} tracks (${byName.map(track => track.id).join(', ')}); use the track id instead.`,
     );
   }
   const known = board.tracks.map(track => `${track.id} (${track.name})`);
@@ -1750,6 +1781,7 @@ function boardAddTrackTool() {
         id = parseTrackId(input.id);
         if (board.tracks.some(track => track.id === id)) throw new Error(`Track id "${id}" already exists on the board.`);
       }
+      assertTrackNameNotAnId(board, trackName, id);
       board.tracks.push({ id, name: trackName, goal, ...(group === '' ? {} : { group }), nodes: [] });
       writeState(board);
 
@@ -1850,6 +1882,7 @@ function boardEditTool() {
           const trackName = requireText(input, 'name', label, MAX_TITLE);
           const clash = tracksNamed(board, trackName, track.id)[0];
           if (clash !== undefined) throw duplicateTrackNameError(trackName, clash.id);
+          assertTrackNameNotAnId(board, trackName, track.id);
           track.name = trackName;
         }
         if (supplied(input, 'goal')) track.goal = optionalText(input, 'goal', label, MAX_GOAL) ?? '';
