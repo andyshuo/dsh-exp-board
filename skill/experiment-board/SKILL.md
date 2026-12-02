@@ -7,11 +7,11 @@ user-invocable: true
 
 # 實驗看板(Experiment Board)
 
-> skill v1.14.3 · plugin `@local/dsh-exp-board` 1.14.3 · 資料檔 `~/.dsh/experiment-board/state.json`
+> skill v1.15 · plugin `@local/dsh-exp-board` ≥ 1.15（圖片工具自 1.15 起；1.14.3 及以前只有文字）· 資料檔 `~/.dsh/experiment-board/state.json`
 
 左側欄(工作區清單上方)的看板圖示，點開是整頁，三層：**看板頁**(全部 track 鳥瞰；每條線預設只顯示「最近完成 → 目前進行」兩張卡，點「顯示全部」才展開整條) → **track 頁**(點 track 標題：目標、這條線的依賴關係圖（由上往下堆疊，不用左右滾）——圖下不再重複節點列，點卡片就是節點頁——加上狀態歷史) → **節點頁**(點節點：summary、多行 detail、下一步/blocker、依賴與被依賴、狀態時間軸)。
 
-單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面六個工具改它，不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
+單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面八個工具改它，不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
 
 ## 什麼時候一定要用
 
@@ -25,13 +25,13 @@ user-invocable: true
 ## 資料模型
 
 - track：`id`(`track1`…)、`name`、`goal`。
-- node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`。
+- node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`、`images[]`（`{ id, label, added_at }`，每節點最多 8 張，用 `board_attach_image` 掛）。
 - status：`done` | `active` | `blocked` | `todo`；`board_add_node` 不給 `status` 就是 `todo`。
 - **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
 - **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
 - 資料檔裡另有 `version`、看板 `title`、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
 
-## 六個工具
+## 工具（六個文字工具 + 兩個圖片工具）
 
 | 工具 | 參數 | 用途 |
 | --- | --- | --- |
@@ -41,6 +41,8 @@ user-invocable: true
 | `board_add_track` | `{ name, goal?, id? }` | 開一條實驗線 |
 | `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group? }` | 改名、換 track、調順序、換依賴、換分組。`target` **必填** |
 | `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`） |
+| `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
+| `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
 
 `target` 與參數的對應（漏 `target` 會回 `Error: board_edit "target" must be one of board, track, node.`）：
 
@@ -133,6 +135,29 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 5. 一個 track 的節點數 3–8 個最舒服；超過 10 個代表切得太細或該拆成新的 track/分支。
 6. 使用者要讀全文時**點一下卡片**，同一張 track 卡片下方會展開全文面板（summary 13px 換行全部、next、以及「開啟節點頁」），不會左右滑；再點卡片或面板上的「收合」關閉。所以卡片上的短字是給掃視用的，不是資訊的全部；看板只有 4 級字（11.5 / 13 / 15 / 18），大板預設全部摺疊。
 
+## 結果數據與視覺化（detail 收數字，圖片收趨勢）
+
+使用者要的是「**任何可得的結果數據都進 detail，然後用圖表把重點畫成圖片掛上去**」。所以每次有實驗產出，做兩件事：
+
+1. **數字寫進 `detail`**（用 `append_detail` 累加，不要蓋掉舊的）：
+   - 一行結論帶關鍵數字：`step 40k: val loss 0.402 (best so far)`。
+   - 條件要寫：硬體、batch、精度、lr、資料版本（`8×A100, bs 64, fp8, lr 2e-4, shard v3`）。
+   - 完整序列或表格（step/loss 每 5k 一行，最多 20 行）；更長的放專案裡的 metrics 檔，detail 只寫「路徑 + 摘要」。
+   - 一句解讀：這個數字代表什麼、下一步要不要調。
+2. **有趨勢就畫一張圖掛上去**（`board_attach_image`，plugin ≥ 1.15）：
+   - 用既有環境的 matplotlib 畫（**不要為了這個新裝套件**），存 PNG 到專案的 `.scratch/plots/<node-id>-<label>.png`（不要用 `/tmp`、`/private`），再
+     `board_attach_image { node: "t3-2", path: "/Users/you/proj/.scratch/plots/t3-2-val-loss.png", label: "val loss vs step" }`
+   - 圖要自己能讀：**軸標籤 + 單位、圖例、標題**（含實驗名與 step 範圍）；一張圖只表達一個重點。
+   - **不要**貼終端機截圖、raw log 截圖、或一整頁表格圖；那是 log 不是圖。
+   - 同一節點最多 8 張。曲線更新時**掛新的一張並在 label 標明版本**（`val loss (step 40k)`），舊的留著當歷史，不要刪。
+3. **什麼結果配什麼圖**：
+   - 訓練收斂 → train / val loss vs step（同一張、兩條線）
+   - 評估表現 → 各 checkpoint 的指標對比（bar 或 line，標出 baseline）
+   - scaling / 資源 → 吞吐、GPU 利用率、記憶體 vs 配置
+   - 卡住 / 失敗 → 出事前的記憶體或時間曲線（讓 blocker 有說服力）
+4. **順序**：先從 metrics 檔（jsonl / csv / tensorboard export）解析成數字 → 寫 `detail` → 畫圖 → `board_attach_image`，最後在 `summary`/`next` 用一句話收斂。**不要先畫圖再回填數字**，也不要把整段 stdout 貼進 detail。
+5. **沒有工具或沒有數據時**：`board_attach_image` 不存在（plugin < 1.15）→ 只寫 detail，並在 `next` 加一句「待掛圖」；真的沒有數據 → 寫「尚無數據」，**不要為了圖編數字**。
+
 ## 完整流程（從接到任務到回覆使用者）
 
 **0. 接手判斷**
@@ -188,6 +213,7 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
    單數 `Warning: t1-1 is also active in this track.`、複數 `Warning: t1-1, t1-2 are also active in this track.`
 6. **不要刪使用者沒叫你刪的東西**：`board_delete` 只用在建錯的節點、重構看板、或使用者明確要求。刪 track 前先 `board_view` 確認。
 7. **`detail` 是累積的深層紀錄，用 `append_detail` 加，不要用 `detail` 整欄覆蓋**（覆蓋是靜默的、救不回來）；只有要把整段筆記重寫/清空時才用 `detail`。
+8. **有結果數據就寫進 `detail`，有趨勢就掛一張圖**：數字 + 條件 + 解讀，然後 `board_attach_image`；不要讓結果只活在 log 檔或對話裡（見「結果數據與視覺化」）。
 
 ## 建議流程
 
