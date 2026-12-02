@@ -305,8 +305,9 @@ normalized on read.
   button that inserts the token at the current selection, and a submit button disabled while blank or posting.
   `Cmd/Ctrl+Enter` posts; success clears the draft and refreshes, failure is shown inline via `comment_failed`.
   The route receives only `{ node, body }`, so the comment is stored as `kind:"human"`, author `you`.
-- Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` with
-  `white-space: pre-wrap` on the sunken surface (with a hint when empty), an images block when `node.images`
+- Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` as unframed page text
+  with `white-space: pre-wrap` (a ``` fence becomes a bordered `<pre><code>` block, paired backticks become
+  inline `<code>`; with a hint when empty), an images block when `node.images`
   holds valid references (one `figure` per image after the detail box: `GET /exp-board/asset?id=<id>`, `alt` =
   label, `loading="lazy"`, contain at max 320 px, caption = label + relative age; cards and the in-card peek
   panel show no thumbnails), the next step or blocker, the
@@ -356,6 +357,11 @@ The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` 
   and dependency lists; empty and all-`todo` fixtures render without throwing.
 - Locale parity covers both layers: `locale/en.json` and `locale/zh.json` must flatten to identical key
   sets, and the in-module `DICT` handed to `locale.register` must keep identical `en` / `zh` keys.
+- `detail-codeblock.test.js` pins the detail parser: a fence renders `pre > code` with `data-lang` (capped at
+  16 characters, absent when empty) and the body without fence lines; an unclosed fence runs to the end; paired
+  backticks become inline `code` on one line (a lone or cross-line backtick stays text); backticks inside a fence
+  stay literal; a detail without backticks is unchanged; a whitespace-only or CRLF detail renders without
+  throwing; and `client.js` contains no `dangerouslySetInnerHTML`.
 - The poll contract is asserted too: one request to `/exp-board/state`, `cache: 'no-store'`,
   `accept: application/json`, and an `AbortSignal`. The test unmounts the tree so the poll timer does not
   outlive the process.

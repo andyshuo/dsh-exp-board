@@ -2793,13 +2793,15 @@ window.__ModuleLoader__.load({
      * included — stays text inside a pre-wrap chunk. No HTML string is built.
      */
     function renderRichDetail(value) {
-      const source = text(value);
+      // The host normalizes line endings, but a hand-edited state file must not
+      // leave a stray \r at the end of a fence line or a block.
+      const source = text(value).replace(/\r\n?/g, '\n');
       if (!source) return [];
       const lines = source.split('\n');
       const blocks = [];
       let blockIndex = 0;
       let pending = [];
-      const inlinePattern = /`([^`]+)`/g;
+      const inlinePattern = /`([^`\n]+)`/g;
 
       const plainBlock = (chunk) => {
         const parts = [];

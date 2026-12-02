@@ -229,7 +229,7 @@ function detailInlineCode(page) {
 describe('node page detail code rendering', () => {
   test('a fenced block becomes pre > code with the block text and no fence lines', async () => {
     const target = node('t1-2', 'Tune schedule', {
-      detail: '設定\n```js\nconst x = 1\nrun(x)\n```\n收尾',
+      detail: '設定\n```js\nconst x = `value`\nrun(x)\n```\n收尾',
     });
     const board = await renderBoard(target);
     try {
@@ -238,7 +238,11 @@ describe('node page detail code rendering', () => {
       assert.equal(blocks.length, 1, 'one fenced block renders one pre');
       const code = findAll(blocks[0], (element) => element.type === 'code');
       assert.equal(code.length, 1, 'the pre contains one code element');
-      assert.equal(textOf(code[0]), 'const x = 1\nrun(x)', 'the fence lines are not part of the code text');
+      assert.equal(
+        textOf(code[0]),
+        'const x = `value`\nrun(x)',
+        'backticks inside the fence stay literal and the fence lines are not part of the code text',
+      );
 
       const pageText = textOf(page);
       assert.equal(pageText.includes('```'), false, 'no backtick fence survives on the page');
@@ -261,17 +265,20 @@ describe('node page detail code rendering', () => {
 
   test('data-lang carries the opening fence token and is absent without one', async () => {
     const target = node('t1-2', 'Tune schedule', {
-      detail: '```js\nconst x = 1\n```\n```\nplain block\n```',
+      detail:
+        '```js\nconst x = 1\n```\n```\nplain block\n```\n```abcdefghijklmnopqrstuvwxyz\nlast\n```',
     });
     const board = await renderBoard(target);
     try {
       const page = openNodePage(board, target);
       const blocks = detailCodeBlocks(page);
-      assert.equal(blocks.length, 2, 'both fences render');
+      assert.equal(blocks.length, 3, 'all fences render');
       const withLanguage = findAll(blocks[0], (element) => element.type === 'code')[0];
       const withoutLanguage = findAll(blocks[1], (element) => element.type === 'code')[0];
+      const longLanguage = findAll(blocks[2], (element) => element.type === 'code')[0];
       assert.equal(withLanguage.props['data-lang'], 'js');
       assert.equal(withoutLanguage.props['data-lang'], undefined, 'no language leaves data-lang unset');
+      assert.equal(longLanguage.props['data-lang'], 'abcdefghijklmnop', 'data-lang is capped at 16 characters');
     } finally {
       board.dispose();
     }
@@ -302,6 +309,44 @@ describe('node page detail code rendering', () => {
     }
   });
 
+  test('a lone backtick does not pair across a line break', async () => {
+    // The line-1 backtick is lone; line 2 has its own real pair. The fix must
+    // keep the lone backtick as text without swallowing the line-2 span.
+    const detail = 'loss ` 0.42\n下一行用 `lr=0.1` 調';
+    const target = node('t1-2', 'Tune schedule', { detail });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const inline = detailInlineCode(page);
+      assert.deepEqual(
+        inline.map((element) => textOf(element)),
+        ['lr=0.1'],
+        'only the pair on line 2 becomes inline code',
+      );
+      inline.forEach((element) => {
+        assert.equal(textOf(element).includes('\n'), false, 'no inline span crosses a line break');
+      });
+      const containerText = textOf(detailContainer(page));
+      assert.match(containerText, /loss ` 0\.42\n下一行用 lr=0\.1 調/);
+      assert.equal((containerText.match(/`/g) || []).length, 1, 'only the lone backtick remains');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a backtick opened on one line and closed on the next stays text', async () => {
+    const detail = 'loss `0.42\n下一行 0.43` 收尾';
+    const target = node('t1-2', 'Tune schedule', { detail });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      assert.equal(detailInlineCode(page).length, 0, 'no inline code is created across the line break');
+      assert.equal(textOf(detailContainer(page)), detail, 'both backticks and both lines stay text');
+    } finally {
+      board.dispose();
+    }
+  });
+
   test('an unclosed fence renders to the end of the detail and never shows the fence', async () => {
     const target = node('t1-2', 'Tune schedule', {
       detail: '前\n```python\nprint(1)\n未關閉',
@@ -316,6 +361,28 @@ describe('node page detail code rendering', () => {
       const pageText = textOf(page);
       assert.equal(pageText.includes('```'), false, 'the opening fence is not rendered as text');
       assert.match(pageText, /前/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a hand-edited CRLF detail renders like the same text with LF', async () => {
+    const lf = '前\n```js\nconst x = 1\n```\n後 `lr=0.1`';
+    const target = node('t1-2', 'Tune schedule', { detail: lf.replace(/\n/g, '\r\n') });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const blocks = detailCodeBlocks(page);
+      assert.equal(blocks.length, 1, 'the CRLF fence still opens and closes');
+      const code = findAll(blocks[0], (element) => element.type === 'code')[0];
+      assert.equal(textOf(code), 'const x = 1', 'no carriage return leaks into the block');
+      assert.deepEqual(
+        detailInlineCode(page).map((element) => textOf(element)),
+        ['lr=0.1'],
+      );
+      const text = textOf(detailContainer(page));
+      assert.equal(text.includes('\r'), false, 'no carriage return survives');
+      assert.equal(text, '前const x = 1後 lr=0.1', 'the block boundaries are where the fences were');
     } finally {
       board.dispose();
     }

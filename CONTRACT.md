@@ -322,7 +322,9 @@ breadcrumb trail derived from it. One `poll` loop as today (single component kee
 - **Node page (level 3):** breadcrumb `Board / <track name> / <node title>`; title row with status pill, id, meta
   (`created <age>`, `updated <age>`); `summary`; **Detail** text: `detail` rendered full width with
   `whiteSpace: 'pre-wrap'` and `overflowWrap: 'anywhere'` directly on the page (no background, border, radius or
-  padding), with a muted "no detail recorded yet — the agent fills this with board_update { detail }" hint when
+  padding), with the plain lines parsed by `renderRichDetail` (a ```` ``` ```` fence becomes a `<pre><code>` block,
+  paired backticks become inline `<code>`; see *Detail: fenced code and inline code* below), with a muted
+  "no detail recorded yet — the agent fills this with board_update { detail }" hint when
   empty; **Next / blocker**; **Depends on** (clickable node ids
   with their titles, resolves across tracks); **Blocks** (nodes anywhere on the board whose `depends_on` names this
   node, clickable); **History**: per-node events newest first with `from → to` and the dwell time in the previous
@@ -902,3 +904,37 @@ write JSON directly: every route validates through the shared host validator (`c
 `npm test` (`node --test`) on the docs-only branch: **146 pass, 0 fail** (Node v26.3.0); the comment and route
 behaviour itself is covered by `tests/host/comments.test.js` and `tests/host/routes.test.js` (added by #14/#15),
 not by this change.
+
+## Detail: fenced code and inline code (2026-12-02)
+
+The read-only detail keeps the unframed page-text container above, but its text is now parsed:
+`renderRichDetail(value)` in `client.js` returns React elements instead of a string. No HTML is built and
+`dangerouslySetInnerHTML` is unused (asserted by a test).
+
+- A line whose `trim()` starts with ```` ``` ```` opens a fence; the rest of that line is `data-lang` (first
+  token, trimmed, capped at 16 characters, omitted when empty). A line whose `trim()` is exactly ```` ``` ````
+  closes it. The body is the lines between them joined with a newline (no trailing newline) and renders as
+  `<pre><code data-lang?>` with `fontFamily: MONO`, `whiteSpace: 'pre'`, `overflowX: 'auto'`, the sunken
+  background, `1px solid` border, `borderRadius: 6`, `padding: '8px 10px'`, `fontSize: fs('meta')`,
+  `tabSize: 2`.
+- An unclosed fence runs to the end of the detail and renders as a block; the opening fence is never left on
+  screen and no exception is thrown.
+- In non-fence text, paired backticks become `<code>` (MONO, sunken background, `0 4px` horizontal padding, no
+  border). A pair may not span a line break (the pattern excludes `\n`), so a lone backtick stays literal
+  text. Backticks inside a fence body are never converted.
+- Everything else keeps `whiteSpace: 'pre-wrap'` with `overflowWrap: 'anywhere'`; blank lines survive as
+  spacing. Input line endings are unified (`\r\n?` → `\n`) so a hand-edited state file cannot leave `\r`
+  in a block.
+- Only the node page's read-only branch changed: the edit textarea still shows the raw Markdown, the sidebar
+  `detail` badge, host tools/routes, the `4000`-character cap and card previews are untouched. No syntax
+  highlighting, Markdown tables or card previews.
+- Tests: `tests/client/detail-codeblock.test.js` (10 cases: fence → `pre > code`, `data-lang`
+  present/absent/16-character cap, backticks inside a fence stay literal, inline pairs, a lone backtick and a
+  cross-line pair both staying text, unclosed fence, CRLF input, no-backtick regression, whitespace-only detail,
+  no `dangerouslySetInnerHTML`).
+- Verification: `npm test` (Node v26.3.0, after rebasing onto `ce2870d`): **156/156 pass**. Mutation evidence:
+  disabling fence detection took 3 cases red; dropping the CRLF normalization took the CRLF case red; letting
+  the inline pattern match across newlines took both cross-line cases red. Each was reverted and the suite
+  returned to green.
+- Visual evidence: `docs/evidence/node-detail-codeblock-{before,after}.png`, real `client.js` with React 19 in
+  headless Chrome, 980×900 @2×, light theme, a 3062-character / 50-line fixture on node `t1-2`.
