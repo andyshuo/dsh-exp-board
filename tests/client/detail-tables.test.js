@@ -452,6 +452,24 @@ describe('node page pipe-table rendering', () => {
     }
   });
 
+  test('a delimiter row shorter than the header leaves the extra columns left-aligned', async () => {
+    const target = node('t1-2', 'Sweep', {
+      detail: '| a | b | c |\n|---|---|\n| 1 | 2 | 3 |',
+    });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const headers = findAll(detailTables(page)[0], (element) => element.type === 'th');
+      assert.deepEqual(headers.map((cell) => textOf(cell)), ['a', 'b', 'c'], 'every header column renders');
+      assert.deepEqual(
+        headers.map((cell) => cell.props.style.textAlign),
+        ['left', 'left', 'left'],
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
   test('the client never reaches for dangerouslySetInnerHTML', async () => {
     const src = await import('node:fs').then(({ readFileSync }) => readFileSync(CLIENT, 'utf8'));
     assert.equal(src.includes('dangerouslySetInnerHTML'), false);
