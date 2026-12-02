@@ -26,6 +26,9 @@ window.__ModuleLoader__.load({
     /** Write route for a new card; provided by the Host half. */
     const NODE_ROUTE = '/exp-board/node';
 
+    /** Write route naming the session an `@agent` comment wakes (#39). */
+    const NOTIFY_ROUTE = '/exp-board/notify-target';
+
     /** Poll cadence while the window is visible. */
     const POLL_MS = 3_000;
 
@@ -228,6 +231,14 @@ window.__ModuleLoader__.load({
         creating: 'Creating…',
         create_failed: 'Could not create the card:',
         card_created: 'Created {id} “{title}” · position: last in this track',
+        notify_target: 'Notify: {title}',
+        notify_unset: 'Notify: not set',
+        notify_off: 'Do not notify (record comments only)',
+        notify_failed: 'Push failed',
+        notify_pick: 'Pick the session an @agent comment wakes',
+        notify_missing: '(not in the session list)',
+        notify_saving: 'Saving…',
+        notify_save_failed: 'Could not save the notify target: {message}',
       },
       zh: {
         'meta.title': '實驗看板',
@@ -355,6 +366,14 @@ window.__ModuleLoader__.load({
         creating: '建立中…',
         create_failed: '新增卡片失敗：',
         card_created: '已建立 {id}「{title}」· 位置：本 track 最後',
+        notify_target: '通知對象：{title}',
+        notify_unset: '通知對象：未設定',
+        notify_off: '不通知（只記錄留言）',
+        notify_failed: '推播失敗',
+        notify_pick: '選擇 @agent 留言要喚醒的 session',
+        notify_missing: '（已不在清單）',
+        notify_saving: '儲存中…',
+        notify_save_failed: '儲存通知對象失敗：{message}',
       },
     };
 
@@ -4035,6 +4054,137 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Session rows for the notify picker. The shell hands every `main` slot
+     * component the global `useSessions` selector hook; the test harness
+     * assembles this component without it, so the fallback keeps one hook seat
+     * and yields an empty list instead of throwing.
+     */
+    function useNotifySessions(useSessions) {
+      const fallback = React.useState(null)[0];
+      const selector = typeof useSessions === 'function' ? useSessions : () => fallback;
+      const state = record(selector((snapshot) => snapshot));
+      const byId = record(state && state.byId) || {};
+      const rows = [];
+      list(state && state.ids).forEach((id) => {
+        const key = text(id);
+        if (key === '') return;
+        const row = record(byId[key]);
+        if (!row) return;
+        rows.push({ id: key, title: text(row.title) || text(row.displayTitle) || key });
+      });
+      return rows;
+    }
+
+    /** The header chip: the current notify target plus the last push outcome. */
+    function NotifyChip(props) {
+      const t = props.t;
+      const target = record(props.target);
+      const last = record(props.last);
+      const failed = Boolean(last) && last.ok === false;
+      const title = target ? text(target.title) || text(target.session_id) : '';
+      const label = target ? tpl(t('notify_target'), { title }) : t('notify_unset');
+      const hint = failed ? text(last && last.error) || t('notify_failed') : t('notify_pick');
+      return h(
+        'button',
+        {
+          type: 'button',
+          onClick: props.onToggle,
+          'aria-expanded': props.open ? 'true' : 'false',
+          'aria-label': label,
+          title: hint,
+          style: buttonStyle(props.open),
+        },
+        label,
+        failed
+          ? h('span', {
+              'aria-hidden': 'true',
+              style: {
+                display: 'inline-block',
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: T.red,
+                margin: '0 4px 1px 6px',
+              },
+            })
+          : null,
+        failed ? h('span', { style: { color: T.red } }, t('notify_failed')) : null,
+      );
+    }
+
+    /** The picker panel: one "do not notify" row plus one radio row per session. */
+    function NotifyPanel(props) {
+      const t = props.t;
+      const target = record(props.target);
+      const targetId = target ? text(target.session_id) : '';
+      const saving = props.saving === true;
+      const rowStyle = (selected) => ({
+        ...buttonStyle(selected),
+        display: 'block',
+        width: '100%',
+        textAlign: 'left',
+        marginTop: 4,
+        whiteSpace: 'normal',
+        opacity: saving ? 0.55 : 1,
+        cursor: saving ? 'default' : 'pointer',
+      });
+      const radio = (selected) => (selected ? '●' : '○');
+      return h(
+        'div',
+        {
+          role: 'dialog',
+          'aria-label': t('notify_pick'),
+          style: {
+            marginTop: 6,
+            padding: '8px 10px 10px',
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            background: T.bg,
+            boxShadow: '0 6px 18px rgba(0, 0, 0, 0.14)',
+            maxWidth: 560,
+          },
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'radio',
+            'aria-checked': targetId === '' ? 'true' : 'false',
+            disabled: saving,
+            onClick: () => props.onPick(null),
+            style: rowStyle(targetId === ''),
+          },
+          `${radio(targetId === '')} ${t('notify_off')}`,
+        ),
+        list(props.rows).map((row, index) =>
+          h(
+            'button',
+            {
+              key: `notify-${text(row.id) || index}`,
+              type: 'button',
+              role: 'radio',
+              'aria-checked': text(row.id) === targetId ? 'true' : 'false',
+              disabled: saving,
+              onClick: () => props.onPick(row),
+              style: rowStyle(text(row.id) === targetId),
+            },
+            `${radio(text(row.id) === targetId)} ${row.title}${row.missing ? ` ${t('notify_missing')}` : ''}`,
+          ),
+        ),
+        saving
+          ? h('div', { style: { fontSize: fs('meta'), color: T.text3, marginTop: 4 } }, t('notify_saving'))
+          : null,
+        props.error
+          ? h(
+              'div',
+              { role: 'alert', style: { fontSize: fs('meta'), color: T.red, marginTop: 4 } },
+              tpl(t('notify_save_failed'), { message: props.error }),
+            )
+          : null,
+      );
+    }
+
+    /**
      * The board body: polls the Host route, keeps the last good payload across
      * failures, and renders header, legend, tracks and detail. Rendered both on
      * the full page (`variant: 'page'`) and, unchanged, inside a narrow pane.
@@ -4066,6 +4216,12 @@ window.__ModuleLoader__.load({
       // Project headings are folded independently of the track cards inside
       // them; the state is keyed by the group label ('' is "Ungrouped").
       const [collapsedProjects, setCollapsedProjects] = React.useState({});
+      // Notify target picker (#40): a header chip that opens a small session
+      // list. The chip is view state only and never changes `view`.
+      const notifyRows = useNotifySessions(props.useSessions);
+      const [notifyOpen, setNotifyOpen] = React.useState(false);
+      const [notifySaving, setNotifySaving] = React.useState(false);
+      const [notifyError, setNotifyError] = React.useState('');
       const autoCollapsed = React.useRef(false);
 
       // A big board should fit one screen without shrinking the type: on the
@@ -4181,6 +4337,20 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
+      // Escape closes the notify picker without touching the board view.
+      React.useEffect(() => {
+        if (!notifyOpen) return undefined;
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const onKeyDown = (event) => {
+          if (event && event.key === 'Escape') {
+            setNotifyOpen(false);
+            setNotifyError('');
+          }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [notifyOpen]);
+
       const board = boardOf(payload);
       const tracks = tracksOf(board);
       const counts = countsOf(payload, board);
@@ -4230,6 +4400,39 @@ window.__ModuleLoader__.load({
         if (loadRef.current) loadRef.current();
       }, []);
       const toggleFilter = React.useCallback(() => setActionableOnly((value) => !value), []);
+
+      const notifyTarget = record(board.notify_target);
+      const notifyLast = record(board.notify_last);
+      const notifyTargetId = notifyTarget ? text(notifyTarget.session_id) : '';
+      // A stored target whose session left the list is still shown, marked, so
+      // the header never silently claims an unreachable push target.
+      const notifySessionRows =
+        notifyTargetId !== '' && !notifyRows.some((row) => row.id === notifyTargetId)
+          ? [{ id: notifyTargetId, title: text(notifyTarget.title) || notifyTargetId, missing: true }].concat(notifyRows)
+          : notifyRows;
+      const pickNotifyTarget = (row) => {
+        if (notifySaving) return;
+        const nextTarget = row
+          ? { session_id: text(row.id), title: text(row.title), updated_at: new Date().toISOString() }
+          : null;
+        setNotifySaving(true);
+        setNotifyError('');
+        postJson(NOTIFY_ROUTE, row ? { sessionId: text(row.id), title: text(row.title) } : { clear: true })
+          .then(() => {
+            // Optimistic write into the local payload; the next poll (3 s)
+            // replaces it with the server's truth.
+            setPayload((current) =>
+              record(current)
+                ? { ...current, board: { ...boardOf(current), notify_target: nextTarget } }
+                : current,
+            );
+            setNotifyOpen(false);
+          })
+          .catch((err) => {
+            setNotifyError(text(err && err.message) || String(err));
+          })
+          .finally(() => setNotifySaving(false));
+      };
 
       const openBoard = () => setView({ kind: 'board' });
       const openTrack = (trackId) => setView({ kind: 'track', trackId: text(trackId) });
@@ -4540,7 +4743,29 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          h(NotifyChip, {
+            key: 'notify-chip',
+            t,
+            target: notifyTarget,
+            last: notifyLast,
+            open: notifyOpen,
+            onToggle: () => {
+              setNotifyOpen((value) => !value);
+              setNotifyError('');
+            },
+          }),
         ),
+        notifyOpen
+          ? h(NotifyPanel, {
+              key: 'notify-panel',
+              t,
+              target: notifyTarget,
+              rows: notifySessionRows,
+              saving: notifySaving,
+              error: notifyError,
+              onPick: pickNotifyTarget,
+            })
+          : null,
         depth === 1
           ? h(
               'div',
