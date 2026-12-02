@@ -17,10 +17,10 @@ Two halves, no build step:
 | Item | Value |
 | --- | --- |
 | Path | `EXP_BOARD_FILE`, else `$DSH_HOME/experiment-board/state.json`, else `~/.dsh/experiment-board/state.json` |
-| Shape | `{ version:1, title, comment_seq, updated_at, tracks[], events[] }` |
+| Shape | `{ version:1, title, comment_seq, updated_at, tracks[], events[], events_total }` |
 | Write | serialize → `mkdirSync(recursive)` → `state.json.tmp-<pid>-<hex>` → `chmod 0644` → `renameSync` |
 | Encoding | UTF-8, 2-space indent, trailing newline |
-| Events | newest 200 kept, appended only when `status` changes |
+| Events | newest 200 kept, appended on a `status` change, an image attach and a delete; `events_total` counts every event ever accepted, and a write that drops any reports `Trimmed: N oldest events (history keeps the newest 200)` |
 | Missing file | empty board; first write creates the directory |
 | Corrupt file | the route answers `200 ok:true` with an empty board plus `error: "board file is not valid JSON (<path>): <msg>"`; a write refuses instead of overwriting the unreadable file |
 | Asset dir | `<state dir>/assets/`, next to the board file; one file per content hash (`<id>.<ext>`), mode 0644, written temp → rename |
@@ -60,7 +60,7 @@ the first. The id remains unambiguous, so `board_edit` can rename the duplicate 
 | Registration | `ctx.webServer.register({ kind:'exact', path })` |
 | Method | `GET`; anything else `405` with `Allow: GET` |
 | Response | `application/json; charset=utf-8`, `cache-control: no-store` |
-| Payload | `{ ok:true, board:{version,title,comment_seq,updated_at,tracks,events(last 20)}, file, ageMs, counts, error? }` |
+| Payload | `{ ok:true, board:{version,title,comment_seq,updated_at,tracks,events(last 20),events_kept,events_total}, file, ageMs, counts, error? }` |
 | Guard | `ctx.connection.requestRejection(req)` before the method check; a non-null rejection ends the request with that status (non-numeric mapped to 403) |
 
 `ageMs` is `null` until the board has been written at least once. `counts` sums node statuses across
@@ -445,7 +445,9 @@ part of the Host or Client module — it adds no runtime code.
 - No cross-track cables in the flow graph (the track card draws same-track edges only; track and node
   *pages* do follow `depends_on` across tracks and label each edge with its title),
   no per-node owner/assignee, and the history views read the last 200 stored events, so an old node's
-  status timeline eventually scrolls out.
+  status timeline eventually scrolls out — the trim is no longer silent: the write prints
+  `Trimmed: N oldest events …`, `board_view` prints `History: <kept> of <total> events (N oldest trimmed)`, and the
+  panel's History block footer reads `Board log: 200 of 243 events kept · oldest 43 trimmed`.
 - `detail` is a single free-text field; image syntax inside it references `node.images[]`, and the host does
   not validate those references. There are no per-note timestamps and no append-only notes list. Individual
   comments are append-only: there is no tool or route to edit or delete one, and a node keeps only its newest

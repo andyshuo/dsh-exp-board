@@ -198,6 +198,7 @@ window.__ModuleLoader__.load({
         map_expand_all: 'Expand all levels',
         map_collapse_all: 'Collapse all levels',
         history_heading: 'History',
+        history_trimmed: 'Board log: {kept} of {total} events kept · oldest {dropped} trimmed',
         history_empty_track: 'No status changes recorded in this track yet.',
         history_empty_node: 'No status changes recorded for this node yet.',
         history_dwell: 'dwell {age}',
@@ -348,6 +349,7 @@ window.__ModuleLoader__.load({
         map_expand_all: '展開所有層級',
         map_collapse_all: '收起所有層級',
         history_heading: '歷史',
+        history_trimmed: '看板事件紀錄：保留 {kept} / {total} 筆 · 最舊 {dropped} 筆已裁掉',
         history_empty_track: '這條 track 尚無狀態變更紀錄。',
         history_empty_node: '這個節點尚無狀態變更紀錄。',
         history_dwell: '停留 {age}',
@@ -2567,11 +2569,18 @@ window.__ModuleLoader__.load({
 
     /**
      * Newest-first status changes. `titleOf` names the node (track page) and the
-     * dwell time is measured against the next older entry.
+     * dwell time is measured against the next older entry. `eventsTotal` is how
+     * many status/image events the log ever accepted; once it exceeds the kept
+     * list the footer says how many oldest entries the 200-event cap dropped.
      */
     function HistoryList(props) {
       const t = props.t;
       const now = props.now;
+      // Board-wide numbers: the route ships only the newest 20 events, so the
+      // kept count comes from the payload, not from this filtered list.
+      const kept = numOr(props.eventsKept, list(props.events).filter(record).length);
+      const seen = numOr(props.eventsTotal, kept);
+      const trimmed = seen > kept ? seen - kept : 0;
       const ordered = list(props.events)
         .filter(record)
         .map((event, index) => ({ event, index, at: Date.parse(text(event.at)) }))
@@ -2659,6 +2668,17 @@ window.__ModuleLoader__.load({
               { className: `${PREFIX}-wrap`, style: { fontSize: fs('meta'), color: T.text3, lineHeight: 1.5 } },
               t(props.emptyKey || 'history_empty_track'),
             ),
+        trimmed > 0
+          ? h(
+              'div',
+              {
+                className: `${PREFIX}-wrap`,
+                'data-history-trim': 'true',
+                style: { fontSize: fs('meta'), color: T.text3, lineHeight: 1.5, marginTop: 6 },
+              },
+              tpl(t('history_trimmed'), { kept, total: seen, dropped: trimmed }),
+            )
+          : null,
       );
     }
 
@@ -3293,7 +3313,15 @@ window.__ModuleLoader__.load({
                   t('map_hint'),
                 ),
               ],
-        h(HistoryList, { t, now, events, titleOf, emptyKey: 'history_empty_track' }),
+        h(HistoryList, {
+          t,
+          now,
+          events,
+          eventsKept: props.eventsKept,
+          eventsTotal: props.eventsTotal,
+          titleOf,
+          emptyKey: 'history_empty_track',
+        }),
       );
     }
 
@@ -4416,7 +4444,7 @@ window.__ModuleLoader__.load({
               )
             : h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('blocks_none')),
         ),
-        h(HistoryList, { t, now, events, emptyKey: 'history_empty_node' }),
+        h(HistoryList, { t, now, events, eventsKept: props.eventsKept, eventsTotal: props.eventsTotal, emptyKey: 'history_empty_node' }),
         orphanImages.length
           ? h(
               'div',
@@ -4968,6 +4996,8 @@ window.__ModuleLoader__.load({
               ];
 
       const events = list(board.events).filter(record);
+      const eventsTotal = numOr(board.events_total, events.length);
+      const eventsKept = Math.min(numOr(board.events_kept, eventsTotal), eventsTotal);
       const body = [];
       if (loading) {
         body.push(
@@ -4985,6 +5015,8 @@ window.__ModuleLoader__.load({
             track: currentNode.track,
             tracks,
             events,
+            eventsKept,
+            eventsTotal,
             onOpenNode: openNode,
             onOpenTrack: () => openTrack(text(currentNode.track && currentNode.track.id)),
             onRefresh: refresh,
@@ -4998,6 +5030,8 @@ window.__ModuleLoader__.load({
             now,
             track: currentTrack,
             events,
+            eventsKept,
+            eventsTotal,
             boardUpdatedAt: text(board.updated_at),
             actionableOnly,
             onOpenNode: openNode,

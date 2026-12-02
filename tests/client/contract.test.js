@@ -1552,3 +1552,86 @@ describe('inline detail images', () => {
     }
   });
 });
+
+describe('event log trim notice', () => {
+  /** Open the Baseline track page from the overview. */
+  function openTrackPage(board, prefix = 'Open track page — ') {
+    const openTrack = labelled(board.tree, `${prefix}Baseline`);
+    assert.equal(openTrack.length, 1, 'the Baseline track link is on the board');
+    return board.click(openTrack[0]);
+  }
+
+  /** The fixture payload carrying a trimmed board-wide event log. */
+  function trimmedPayload(kept, total) {
+    const payload = fixtureBoard();
+    payload.board.events_kept = kept;
+    payload.board.events_total = total;
+    return payload;
+  }
+
+  /** The history footer's trim line, or '' when the log was never trimmed. */
+  function trimFooter(tree) {
+    return findAll(tree, (node) => node.props && node.props['data-history-trim'] === 'true')
+      .map((node) => textOf(node))[0] || '';
+  }
+
+  // The history block lives on the track page and the node page, so the
+  // board-wide trim notice sits in its footer there.
+  test('the track page footer says how many oldest events the 200 cap dropped', async () => {
+    const board = await renderBoard(trimmedPayload(200, 243));
+    try {
+      const trackPage = openTrackPage(board);
+      assert.equal(trimFooter(trackPage), 'Board log: 200 of 243 events kept · oldest 43 trimmed');
+      // Directly under the history rows, inside the same block.
+      assert.match(textOf(trackPage), /History[\s\S]*Board log: 200 of 243 events kept/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the node page footer carries the same board-wide count', async () => {
+    const board = await renderBoard(trimmedPayload(200, 243));
+    try {
+      const nodePage = openNodePage(board, 'Tune schedule');
+      assert.equal(trimFooter(nodePage), 'Board log: 200 of 243 events kept · oldest 43 trimmed');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('its Chinese wording names the kept and dropped counts', async () => {
+    const board = await renderBoard(trimmedPayload(200, 243), { locale: 'zh' });
+    try {
+      const trackPage = openTrackPage(board, '開啟 track 頁面 — ');
+      assert.equal(trimFooter(trackPage), '看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a board under the cap renders no trim footer at all', async () => {
+    const payload = fixtureBoard();
+    payload.board.events_kept = 2;
+    payload.board.events_total = 2;
+    const board = await renderBoard(payload);
+    try {
+      const trackPage = openTrackPage(board);
+      assert.equal(trimFooter(trackPage), '');
+      assert.doesNotMatch(textOf(trackPage), /oldest 0 trimmed/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an older payload without event counts prints nothing new', async () => {
+    // No events_kept / events_total: the client must fall back to the events it
+    // got and never invent a trim.
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = openTrackPage(board);
+      assert.equal(trimFooter(trackPage), '');
+    } finally {
+      board.dispose();
+    }
+  });
+});
