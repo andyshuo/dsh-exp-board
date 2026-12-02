@@ -62,8 +62,8 @@ export function createSandbox(t, options = {}) {
     },
   };
 
-  apply(ctx);
-
+  // Register cleanup before `apply`, so a throwing registration cannot leak the
+  // sandbox directory or the environment override.
   t.after(() => {
     if (previous === undefined) delete process.env.EXP_BOARD_FILE;
     else process.env.EXP_BOARD_FILE = previous;
@@ -76,6 +76,8 @@ export function createSandbox(t, options = {}) {
     }
     rmSync(dir, { recursive: true, force: true });
   });
+
+  apply(ctx);
 
   return {
     dir,

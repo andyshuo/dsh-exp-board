@@ -98,6 +98,7 @@ test('board_view shows the per-track empty-node hint', async t => {
 
 test('board_update changes status, summary and next, and records an event', async t => {
   const box = setup(t);
+  const seeded = readBoard(box.stateFile);
   const result = await box.call('board_update', {
     node: 't1-1',
     status: 'active',
@@ -114,7 +115,7 @@ test('board_update changes status, summary and next, and records an event', asyn
   assert.equal(node.status, 'active');
   assert.equal(node.summary, 'new summary');
   assert.equal(node.next, 'go');
-  assert.ok(Number.isFinite(Date.parse(node.updated_at)));
+  assert.ok(Date.parse(node.updated_at) > Date.parse('2026-11-30T00:00:00.000Z'));
   assert.equal(board.events.length, 2);
   const event = board.events.at(-1);
   assert.equal(event.node, 't1-1');
@@ -122,8 +123,8 @@ test('board_update changes status, summary and next, and records an event', asyn
   assert.equal(event.from, 'done');
   assert.equal(event.to, 'active');
   assert.equal(event.summary, 'new summary');
-  assert.ok(Number.isFinite(Date.parse(event.at)));
-  assert.ok(Number.isFinite(Date.parse(board.updated_at)));
+  assert.ok(Date.parse(event.at) > Date.parse(seeded.events.at(-1).at));
+  assert.ok(Date.parse(board.updated_at) > Date.parse(seeded.updated_at));
 });
 
 test('board_update summary-only keeps status and appends no event', async t => {
@@ -376,8 +377,11 @@ test('board_edit target=track renames, sets goal/group and clears them', async t
 });
 
 test('board_edit target=node renames, rewrites detail/group and bumps updated_at', async t => {
-  const box = setup(t);
+  const board = sampleBoard();
+  board.tracks[0].nodes[1].updated_at = '2020-01-01T00:00:00.000Z';
+  const box = setup(t, board);
   const before = nodeOf(readBoard(box.stateFile), 't1-2').updated_at;
+  assert.equal(before, '2020-01-01T00:00:00.000Z');
   const result = await box.call('board_edit', {
     target: 'node',
     node: 't1-2',
@@ -390,7 +394,7 @@ test('board_edit target=node renames, rewrites detail/group and bumps updated_at
   assert.equal(node.title, 'Train v2');
   assert.equal(node.detail, 'new\nnotes');
   assert.equal(node.group, 'Phase 2');
-  assert.ok(Date.parse(node.updated_at) >= Date.parse(before));
+  assert.ok(Date.parse(node.updated_at) > Date.parse(before));
 
   await box.call('board_edit', { target: 'node', node: 't1-2', detail: '', group: '' });
   assert.equal('detail' in nodeOf(readBoard(box.stateFile), 't1-2'), false);
@@ -459,7 +463,9 @@ test('board_edit rejects a cross-track dependency cycle', async t => {
   const board = sampleBoard();
   board.tracks[1].nodes[0].depends_on = ['t1-1'];
   const box = setup(t, board);
+  const bytes = readBytes(box.stateFile);
   await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', depends_on: ['t2-1'] }), /"depends_on" would create a cycle/);
+  assert.deepEqual(readBytes(box.stateFile), bytes);
   assert.deepEqual(nodeOf(readBoard(box.stateFile), 't1-1').depends_on ?? [], []);
 });
 
@@ -486,6 +492,7 @@ test('board_edit does not append a status event', async t => {
 test('board_delete node prunes dependencies and history board-wide', async t => {
   const board = sampleBoard();
   board.tracks[1].nodes[0].depends_on = ['t1-1'];
+  board.events.push({ at: '2026-12-01T00:00:00.000Z', node: 't1-2', track: 'track1', from: 'todo', to: 'active', summary: 'unrelated' });
   const box = setup(t, board);
   const result = await box.call('board_delete', { node: 't1-1' });
 
@@ -497,7 +504,8 @@ test('board_delete node prunes dependencies and history board-wide', async t => 
   const after = readBoard(box.stateFile);
   assert.deepEqual(nodeIds(after, 'track1'), ['t1-2']);
   assert.equal('depends_on' in after.tracks[1].nodes[0], false);
-  assert.equal(after.events.length, 0);
+  // Only the deleted node's event goes away.
+  assert.deepEqual(after.events.map(event => event.node), ['t1-2']);
 });
 
 test('board_delete node reports plural pruned references and entries', async t => {
@@ -505,11 +513,14 @@ test('board_delete node reports plural pruned references and entries', async t =
   board.tracks[1].nodes.push({ id: 't2-2', title: 'Other', status: 'todo', summary: '', next: '', depends_on: ['t1-1', 't1-2'] });
   board.tracks[1].nodes[0].depends_on = ['t1-1'];
   board.events.push({ at: '2026-12-01T00:00:00.000Z', node: 't1-1', track: 'track1', from: 'todo', to: 'done', summary: 'again' });
+  board.events.push({ at: '2026-12-01T00:00:00.000Z', node: 't2-1', track: 'track2', from: 'todo', to: 'active', summary: 'unrelated' });
   const box = setup(t, board);
   const result = await box.call('board_delete', { node: 't1-1' });
   assert.match(result.content, /^Dropped 3 depends_on references to t1-1\.$/m);
   assert.match(result.content, /^Removed 2 history entries for t1-1\.$/m);
-  assert.deepEqual(nodeOf(readBoard(box.stateFile), 't2-2').depends_on, ['t1-2']);
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(nodeOf(after, 't2-2').depends_on, ['t1-2']);
+  assert.deepEqual(after.events.map(event => event.node), ['t2-1']);
 });
 
 test('board_delete requires exactly one target and known ids', async t => {
@@ -532,18 +543,22 @@ test('board_delete non-empty track needs cascade', async t => {
 test('board_delete cascade removes the track, its nodes, cross-track edges and history', async t => {
   const board = sampleBoard();
   board.tracks[1].nodes[0].depends_on = ['t1-1', 't1-2'];
+  board.tracks[1].nodes.push({ id: 't2-2', title: 'Unrelated', status: 'todo', summary: '', next: '', depends_on: ['t2-1'] });
+  board.events.push({ at: '2026-12-01T00:00:00.000Z', node: 't2-2', track: 'track2', from: 'todo', to: 'active', summary: 'unrelated' });
   const box = setup(t, board);
   const result = await box.call('board_delete', { track: 'track1', cascade: true });
 
   assert.match(result.content, /^Deleted track1 — Track 1: Dataset A \(2 nodes\)$/m);
   assert.match(result.content, /^Dropped 2 depends_on references to its nodes\.$/m);
   assert.match(result.content, /^Removed 1 history entry for its nodes\.$/m);
-  assert.match(result.content, /^Board: 1 node \(0 done, 0 active, 0 blocked, 1 todo\)$/m);
+  assert.match(result.content, /^Board: 2 nodes \(0 done, 0 active, 0 blocked, 2 todo\)$/m);
 
   const after = readBoard(box.stateFile);
   assert.deepEqual(after.tracks.map(track => track.id), ['track2']);
   assert.equal('depends_on' in after.tracks[0].nodes[0], false);
-  assert.equal(after.events.length, 0);
+  // A dependency and an event that belong to the surviving track stay put.
+  assert.deepEqual(nodeOf(after, 't2-2').depends_on, ['t2-1']);
+  assert.deepEqual(after.events.map(event => event.node), ['t2-2']);
 });
 
 test('board_delete removes an empty track without cascade', async t => {

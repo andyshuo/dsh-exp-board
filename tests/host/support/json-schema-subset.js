@@ -34,23 +34,74 @@ export class UnsupportedSchemaError extends Error {
   }
 }
 
-function isPlainRecord(value) {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+/** Whether a realm-owned intrinsic prototype is backed by its native constructor. */
+function hasIntrinsicConstructor(prototype, name) {
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'constructor');
+  const constructor = descriptor?.value;
+  if (typeof constructor !== 'function') return false;
   try {
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === null || Object.getPrototypeOf(prototype) === null;
+    return constructor.name === name
+      && constructor.prototype === prototype
+      && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`;
   } catch {
     return false;
   }
 }
 
+/** Whether a candidate is one realm's intrinsic `Object.prototype`. */
+function isIntrinsicObjectPrototype(value) {
+  return Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, 'Object');
+}
+
+/** Realm-agnostic plain JSON record test, as in the shipped check. */
+function isPlainRecord(value) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  try {
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === null
+      || typeof prototype === 'object' && isIntrinsicObjectPrototype(prototype);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether an array uses one realm's intrinsic `Array.prototype`. */
+function hasPlainArrayPrototype(value) {
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, 'Array')) return false;
+  const objectPrototype = Object.getPrototypeOf(prototype);
+  return typeof objectPrototype === 'object'
+    && objectPrototype !== null
+    && isIntrinsicObjectPrototype(objectPrototype);
+}
+
+/** Return whether a record contains only own enumerable string keys. */
+function hasOnlyEnumerableStringKeys(value) {
+  try {
+    return Reflect.ownKeys(value)
+      .every(key => typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(value, key));
+  } catch {
+    return false;
+  }
+}
+
+/** Schema records whose keys survive JSON projection. */
+function isJsonSchemaRecord(value) {
+  return isPlainRecord(value) && hasOnlyEnumerableStringKeys(value);
+}
+
+/** Dense ordinary array with no JSON-invisible decorations. */
 function isPlainArray(value) {
   if (!Array.isArray(value)) return false;
-  if (Object.getOwnPropertySymbols(value).length > 0) return false;
-  for (let index = 0; index < value.length; index += 1) {
-    if (!Object.hasOwn(value, index)) return false;
+  try {
+    if (!hasPlainArrayPrototype(value) || Reflect.ownKeys(value).length !== value.length + 1) return false;
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.hasOwn(value, index)) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 /** Lossless finite JSON data, matching the annotation boundary. */
@@ -69,6 +120,15 @@ export function isJsonValue(value, ancestors = new Set()) {
     return Object.entries(value).every(([, entry]) => isJsonValue(entry, ancestors));
   } finally {
     ancestors.delete(value);
+  }
+}
+
+/** Safely test the lossless JSON boundary when a getter may throw. */
+function safelyIsJsonValue(value) {
+  try {
+    return isJsonValue(value);
+  } catch {
+    return false;
   }
 }
 
@@ -135,7 +195,7 @@ function checkSchemaNode(root, rootPath, violations) {
     }
 
     const { node, path } = task;
-    if (!isPlainRecord(node)) {
+    if (!isJsonSchemaRecord(node)) {
       violations.push(`${path} must be a schema object`);
       continue;
     }
@@ -149,7 +209,7 @@ function checkSchemaNode(root, rootPath, violations) {
     for (const key of Object.keys(node)) {
       if (CONSTRAINT_KEYWORDS.has(key)) continue;
       if (ANNOTATION_KEYWORDS.has(key)) {
-        if (!isJsonValue(node[key])) violations.push(`${path}.${key} annotation must be lossless JSON data`);
+        if (!safelyIsJsonValue(node[key])) violations.push(`${path}.${key} annotation must be lossless JSON data`);
         continue;
       }
       violations.push(`${path}.${key} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations)`);
@@ -204,7 +264,7 @@ function checkSchemaNode(root, rootPath, violations) {
       const properties = Object.hasOwn(node, 'properties') ? node.properties : {};
       tasks.push({ kind: 'object-tail', node, path, properties });
       if (Object.hasOwn(node, 'properties')) {
-        if (!isPlainRecord(properties)) {
+        if (!isJsonSchemaRecord(properties)) {
           violations.push(`${path}.properties must be an object of schemas`);
         } else {
           const entries = Object.entries(properties);

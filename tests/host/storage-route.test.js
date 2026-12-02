@@ -31,7 +31,14 @@ test('first write creates the directory tree, the file and 0644 permissions', as
   const box = createSandbox(t, { nested: true });
   assert.throws(() => statSync(box.stateFile), /ENOENT/);
 
-  await box.call('board_add_track', { name: 'First', goal: 'goal' });
+  // A restrictive umask proves the implementation chmods instead of inheriting
+  // whatever mode writeFileSync would have produced.
+  const previousUmask = process.umask(0o077);
+  try {
+    await box.call('board_add_track', { name: 'First', goal: 'goal' });
+  } finally {
+    process.umask(previousUmask);
+  }
 
   assert.ok(statSync(box.stateFile).isFile());
   assert.equal(statSync(box.stateFile).mode & 0o777, 0o644);
@@ -56,16 +63,17 @@ test('the written file is canonical 2-space JSON with a trailing newline', async
 
 test('a successful write replaces the file atomically and leaves no temp file', async t => {
   const box = createSandbox(t);
-  await box.call('board_add_track', { name: 'First' });
+  const board = sampleBoard();
+  board.updated_at = '2020-01-01T00:00:00.000Z';
+  seedBoard(box.stateFile, board);
   const beforeInode = statSync(box.stateFile).ino;
-  const beforeBoard = readBoard(box.stateFile);
 
   await box.call('board_edit', { target: 'board', title: 'Second' });
 
   const after = readBoard(box.stateFile);
   assert.equal(after.title, 'Second');
   assert.notEqual(statSync(box.stateFile).ino, beforeInode);
-  assert.ok(Date.parse(after.updated_at) >= Date.parse(beforeBoard.updated_at));
+  assert.ok(Date.parse(after.updated_at) > Date.parse(board.updated_at));
   assert.deepEqual(entriesOf(box.stateFile), ['state.json']);
 });
 
@@ -211,6 +219,7 @@ test('non-GET methods answer 405 with allow: GET and no JSON body', (t) => {
   assert.equal(response.statusCode, 405);
   assert.equal(response.headers.allow, 'GET');
   assert.equal(response.body, undefined);
+  assert.equal(response.ended, true);
 });
 
 test('a policy rejection short-circuits before any JSON is sent', (t) => {
@@ -221,11 +230,13 @@ test('a policy rejection short-circuits before any JSON is sent', (t) => {
   let response = requestState(box, makeRequest());
   assert.equal(response.statusCode, 401);
   assert.equal(response.body, undefined);
+  assert.equal(response.ended, true);
 
   box.setRejection(true);
   response = requestState(box, makeRequest());
   assert.equal(response.statusCode, 403);
   assert.equal(response.body, undefined);
+  assert.equal(response.ended, true);
 
   box.setRejection(null);
   response = requestState(box, makeRequest());
