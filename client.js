@@ -2999,8 +2999,6 @@ window.__ModuleLoader__.load({
                     border: `1px solid ${T.border}`,
                     borderRadius: 6,
                     padding: '7px 9px',
-                    maxHeight: 360,
-                    overflowY: 'auto',
                   },
                 },
                 detail || t('detail_empty'),

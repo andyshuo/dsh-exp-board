@@ -23,6 +23,12 @@ const ZH_LOCALE = join(ROOT, 'locale', 'zh.json');
 
 const NOW = '2026-12-02T13:50:00.000Z';
 
+/** A long detail (100 lines, under the host's 4000-character cap). */
+const LONG_DETAIL = Array.from(
+  { length: 100 },
+  (_, index) => `detail line ${String(index + 1).padStart(3, '0')}: LR 2e-4, val loss 0.42`,
+).join('\n');
+
 /** One board node, matching the shape index.js writes. */
 function node(id, title, status, extra = {}) {
   return {
@@ -90,6 +96,14 @@ function fixtureBoard() {
     ageMs: 0,
     counts: { done: 4, active: 1, blocked: 0, todo: 2 },
   };
+}
+
+/** A fixture board whose active node carries `detail`. */
+function boardWithDetail(detail) {
+  const payload = fixtureBoard();
+  const target = payload.board.tracks[0].nodes.find((entry) => entry.title === 'Tune schedule');
+  target.detail = detail;
+  return payload;
 }
 
 function emptyBoard() {
@@ -324,6 +338,41 @@ function foldRows(tree) {
   );
 }
 
+/** The node page's read-only detail block that carries exactly `detail`. */
+function detailBox(tree, detail) {
+  return findAll(
+    tree,
+    (node) =>
+      node.type === 'div' &&
+      node.props &&
+      node.props.style &&
+      node.props.style.whiteSpace === 'pre-wrap' &&
+      typeof node.props.className === 'string' &&
+      node.props.className.endsWith('-wrap') &&
+      textOf(node) === detail,
+  )[0];
+}
+
+/** Every element that scrolls vertically, in document order. */
+function verticalScrollers(tree) {
+  return findAll(
+    tree,
+    (node) =>
+      node.props &&
+      node.props.style &&
+      (node.props.style.overflowY === 'auto' || node.props.style.overflowY === 'scroll'),
+  );
+}
+
+/** Open the node page for `title` through the board's own links. */
+function openNodePage(board, title) {
+  const openTrack = labelled(board.tree, 'Open track page — Baseline');
+  assert.equal(openTrack.length, 1, 'the Baseline track link is on the board');
+  const trackPage = board.click(openTrack[0]);
+  const openNode = labelled(trackPage, `Open node page — ${title}`);
+  assert.equal(openNode.length, 1, `the ${title} node link is on the track page`);
+  return board.click(openNode[0]);
+}
 /** The TrackCard root section for a track name (group frames also use role=group). */
 function trackCard(tree, name) {
   return findAll(
@@ -583,6 +632,7 @@ describe('board render', () => {
   });
 });
 
+
 describe('track map folding', () => {
   test('a 20-level chain folds its middle chunks and expands on demand', async () => {
     const board = await renderBoard(deepChainBoard());
@@ -679,6 +729,57 @@ describe('track map folding', () => {
         ).length,
         6,
       );
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('node page detail scrolling', () => {
+  test('the detail block grows with its content and is not its own scroller', async () => {
+    const board = await renderBoard(boardWithDetail(LONG_DETAIL));
+    try {
+      const page = openNodePage(board, 'Tune schedule');
+      const box = detailBox(page, LONG_DETAIL);
+      assert.ok(box, 'the long detail is rendered in its own block');
+
+      const style = box.props.style;
+      assert.equal(style.maxHeight, undefined, 'the detail block has no height cap');
+      assert.equal(style.overflowY, undefined, 'the detail block is not a vertical scroller');
+      assert.equal(style.overflowX, undefined, 'the detail block is not a horizontal scroller');
+      assert.equal(style.whiteSpace, 'pre-wrap', 'newlines in the detail are preserved');
+      assert.equal(style.lineHeight, 1.7, 'the detail keeps its reading line height');
+      assert.ok(box.props.className.endsWith('-wrap'), 'the detail keeps the wrap class');
+
+      assert.equal(textOf(box), LONG_DETAIL, 'all 100 lines reach the rendered block');
+      assert.ok(textOf(page).includes('detail line 100'), 'the last line is not truncated');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the page root stays the only vertical scroller on a long-detail node page', async () => {
+    const board = await renderBoard(boardWithDetail(LONG_DETAIL));
+    try {
+      const page = openNodePage(board, 'Tune schedule');
+
+      const roots = findAll(
+        page,
+        (element) =>
+          element.props && typeof element.props.className === 'string' && element.props.className.endsWith('-root'),
+      );
+      assert.equal(roots.length, 1, 'the node page renders one root');
+      const root = roots[0];
+      assert.equal(root.props.role, 'region');
+      assert.equal(root.props.style.height, '100%');
+      assert.equal(root.props.style.overflowY, 'auto');
+      assert.equal(root.props.style.overflowX, 'hidden');
+      assert.equal(root.props.style.padding, '16px 20px 24px', 'the root keeps its 24px bottom padding');
+
+      const scrollers = verticalScrollers(page);
+      assert.equal(scrollers.length, 1, 'only one element scrolls vertically');
+      assert.equal(scrollers[0], root, 'that element is the page root');
+      assert.equal(detailBox(page, LONG_DETAIL).props.style.overflowY, undefined);
     } finally {
       board.dispose();
     }
