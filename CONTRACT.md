@@ -1428,3 +1428,74 @@ not Todo therefore read as a status change **into Todo** — the opposite of wha
 - Visual evidence: `docs/evidence/history-deleted-{zh,en}-{before,after}.png` — the real `client.js` (baseline
   `e0a6387` and the change) with React 19 in headless Chrome, same fixture board, viewport (980×900, DPR 2),
   light theme and track page; only the label differs (3.9k px of 3.5M).
+
+## Event log: the 200-event cap is visible (#45) (2026-12-03)
+
+`MAX_EVENTS = 200` was already dropping the oldest status/image events; it did so silently. Now the cap is a
+stated limit that the tools, the state file, the HTTP payload and the panel all report.
+
+**State file** — `events` is still the newest 200, and a new board-level `events_total` counts every event the log
+has ever accepted. `events_total - events.length` is therefore exactly the trim, not an estimate. The key is written
+unconditionally (including saves that drop nothing): it is one additive field in the file shape, while "byte-identical"
+refers to the **tool output** of an under-cap board, which is unchanged.
+
+- `normalizeBoard` seeds `events_total` from the file (an older board has none) and never lets it fall behind the
+  stored window; a hand-edited file with more than 200 events also seeds it.
+- `pushEvent(board, ...entries)` is the one append path (`board_update` status change, `board_attach_image`,
+  `board_delete`'s `deleted` events) and keeps `events_total` ahead of the array.
+- `writeState` returns `{ written, dropped }`: `dropped` counts what this write pushed out of the 200-window
+  **plus** what a hand-edited over-long file already lost on read. It also syncs the in-memory board, so a second
+  write on the same object cannot report a trim twice.
+- `board_delete` lowers `events_total` by the events it prunes, so a deliberate deletion reads as a smaller log,
+  never as a silent trim; the `deleted` event it appends counts as a new event.
+
+**Tool output** — the six tools that append an event (`board_update`, `board_add_node`, `board_add_track`,
+`board_edit`, `board_delete`, `board_attach_image`) append one trailing line when their write drops events:
+
+```
+Trimmed: 3 oldest events (history keeps the newest 200)
+```
+
+A write that appends nothing (`board_comment`, `board_inbox mark`, `board_detach_image`, the notify bookkeeping, the
+POST routes) can still trim a hand-edited over-long file, but it keeps the tool surface small and stays silent: it
+writes the updated `events_total` anyway, and the next `board_view` header reports the trim. Writes that keep the log
+under the cap print nothing, so a board at exactly 200 events that appends no event (for example a summary-only
+`board_update`) keeps the old output byte for byte. `board_view` prints one extra header line once the log has been
+trimmed:
+
+```
+History: 200 of 243 events (43 oldest trimmed)
+```
+
+A `track`-filtered read omits it (that view never reports board-wide history) and a board under the cap prints
+nothing. There is no `board_history` tool in this repository — the event log has no reading tool, and the client
+renders it — so the 200 limit is stated in `board_view`'s description (the tool that reads the board) and in this
+section.
+
+**HTTP payload + client** — `GET /exp-board/state` adds `events_kept` (how many are stored) and `events_total`
+alongside the unchanged newest-20 `events`. The panel's History block (track page and node page) renders
+`Board log: 200 of 243 events kept · oldest 43 trimmed` /
+`看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉` under the list once the two differ; a payload without the
+fields falls back to the events it received and prints no footer line, so older servers stay compatible.
+
+**Tests** — `tests/host/event-trim.test.js` (13 cases): the 201st event drops the oldest and prints `1`; a board at
+exactly 200 writes without a trim line and keeps its events; a whole-file assertion pins the full serialized state of
+an under-cap board with `events_total` as the only additive key (and a second no-op save writing the same file,
+timestamps aside); a board under the cap never prints one across the five write tools; a hand-edited 250-event file
+reports `50` on the next write; `events_total` tracks every append and write-without-event; it survives reloads and
+never falls behind; `board_view` shows `200 of 243` board-wide but not for a `track` read; a real write makes the view
+report the trim; the route exposes `events_kept`/`events_total`; the tool description names the limit; deleting a card
+lowers `events_total` by what it pruned (single and cascade).
+`tests/client/contract.test.js` gains a `event log trim notice` suite (5 cases): the footer (found by its
+`data-history-trim` marker) on the track page and the node page, the Chinese wording, no footer under the cap, and no
+footer for a payload without the fields.
+
+**Visual evidence** — `docs/evidence/event-trim-history-{before,after}.png` (track page) and
+`docs/evidence/event-trim-history-node-{before,after}.png` (node page), rendered from the real `client.js` with the
+committed stub React into static HTML and screenshotted in headless Chrome at 980×1100 (light theme, 2× scale). Same
+fixture, revision pair (`origin/main` 94095db vs this branch) and viewport: a board with `events_kept: 200`,
+`events_total: 243`. The probe puts the before footer nowhere and the after footer directly under the history rows
+(y 479 on the track page, y 578 on the node page); `rootScrollWidth === rootClientWidth === 980`, so no overflow.
+
+**Verification** — `node --check index.js`, `node --check client.js`, `node --test`: **285 pass, 0 fail**
+(267 on the rebased `main` at 94095db + 18 new: 13 host, 5 client).

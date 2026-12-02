@@ -32,7 +32,7 @@ user-invocable: true
 - `kind`（選填，**content kind**）：`setup` | `run` | `sweep` | `eval` | `comparison` | `incident` | `decision` | `deliverable`。它回答「這張卡回答什麼問題」，和「現在卡在哪」的 `status` 正交——同一個 `sweep` 可以是 `done`、`active` 或 `blocked`。舊板沒有 `kind` 就是沒有，工具照常讀寫；不要為了一致性回頭改歷史卡。
 - **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
 - **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
-- 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
+- 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`／`events_total`（狀態事件與事件總數，`board_view` 只在被裁過時多印一行），你不需要碰它們。
 
 ## 工具（十個文字工具 + 兩個圖片工具）
 
@@ -330,7 +330,8 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 - 你想確認寫進去了：`board_view { full: true }` 會多印 `kind:`、`group`、`depends_on`、`images`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
   依賴一行 `  depends_on: t1-2`、kind 一行 `  kind: sweep`（在 `depends_on` 之後）、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
   精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會縮排在父節點下面、父節點行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
-- **狀態歷史（events）沒有工具能讀**：`board_view` 看不到，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。刪除節點後，該節點舊的事件會被清掉，但會留下一筆 `{ to: "deleted", kind: "removed", summary: "Deleted: <title>" }` 的刪除事件；cascade 刪整條 track 時每個節點各一筆，所以歷史分得出「被刪掉」與「從來沒存在過」。
+- **狀態歷史（events）沒有工具能讀**：`board_view` 只印一行摘要，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。刪除節點後，該節點舊的事件會被清掉，但會留下一筆 `{ to: "deleted", kind: "removed", summary: "Deleted: <title>" }` 的刪除事件；cascade 刪整條 track 時每個節點各一筆，所以歷史分得出「被刪掉」與「從來沒存在過」。
+- **歷史只留最新 200 筆，而且會講**：一旦超過，寫入工具多一行 `Trimmed: N oldest events (history keeps the newest 200)`，`board_view` 標題下多一行 `History: 200 of 243 events (43 oldest trimmed)`，GUI 歷史區塊底部是「看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉」。看到這行就代表**更早的狀態變化已經不在了**；回答「這張卡什麼時候變紅的」之前不要假設查得到，改從 `detail`／留言找線索。
 - 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
   - `board_add_track` → `Created track4 — <name>` ＋ `Board: … nodes (…)`
   - `board_add_node` → 該節點一行 `- status  id [kind] Title — summary → next`（沒有 kind 時 `[kind]` 不會出現）＋ **全板**統計 `Board: N nodes (…)`
@@ -338,5 +339,6 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
   - `board_delete` → `Deleted track4 — <name> (3 nodes)`（單數 `(1 node)`；或 `Deleted t4-1 Title from <track>`）＋
     可能多兩行 `Removed N history entries for its nodes.` / `Removed 1 history entry for t4-1.` 與 `Dropped 1 depends_on reference to its nodes.` ＋ `Board: …`
   - `board_comment` → `Commented on t1-2 (agent) — "<body 前 80 字>" — N comments.`，有 mention 再加一行 `Mentions: agent`，超過 120 則加 `Trimmed to the newest 120 comments.`
+  - 任何寫入工具（`board_add_node`／`board_add_track`／`board_update`／`board_edit`／`board_delete`／`board_attach_image`）若這次寫入把事件擠出 200 筆上限，最後會多一行 `Trimmed: N oldest events (history keeps the newest 200)`；沒有超過就完全不會出現。
   - `board_comments` → `Comments on t1-2 — N total`（空節點 `… — no comments yet.`），下面每則 `c2 · 12m ago · you · @agent` ＋ 四空格縮排的多行 body
   - `board_inbox` → `Inbox — N unread comments mention an agent` ＋ 每則 `c4 · 12m ago · you · track1/t1-1 Data Prep — <body 前 80 字>`；`mark: true` 再加 `Marked N comments as read.`；沒有未讀是 `Inbox — no unread comments mention an agent.`

@@ -339,7 +339,15 @@ function relativeTime(iso) {
 
 /** The board used whenever there is no readable file yet. */
 function emptyBoard() {
-  return { version: 1, title: EMPTY_TITLE, comment_seq: 0, updated_at: null, tracks: [], events: [] };
+  return {
+    version: 1,
+    title: EMPTY_TITLE,
+    comment_seq: 0,
+    updated_at: null,
+    tracks: [],
+    events: [],
+    events_total: 0,
+  };
 }
 
 /** One stored node, coerced to the canonical shape. */
@@ -414,10 +422,18 @@ function normalizeBoard(raw) {
     });
   }
   const events = Array.isArray(raw.events) ? raw.events : [];
-  board.events = events
-    .filter(event => event !== null && typeof event === 'object' && !Array.isArray(event))
-    .map(normalizeEvent)
-    .slice(-MAX_EVENTS);
+  const usableEvents = events.filter(
+    event => event !== null && typeof event === 'object' && !Array.isArray(event),
+  );
+  board.events = usableEvents.map(normalizeEvent).slice(-MAX_EVENTS);
+  // `events_total` is what the log has ever accepted, so `events_total -
+  // events.length` is exactly what the cap dropped. A hand-edited file with no
+  // `events_total` still reports its own size rather than hiding the trim.
+  const storedTotal = Number.isInteger(raw.events_total) && raw.events_total > 0 ? raw.events_total : 0;
+  board.events_total = Math.max(storedTotal, usableEvents.length, board.events.length);
+  // Events this read already pushed out of a hand-edited file; the write side
+  // adds what its own appends drop. Only used to print the trim notice.
+  board.events_dropped = usableEvents.length - board.events.length;
   // The sequence must stay ahead of every stored comment id, or a new comment
   // would reuse an id that is already visible on a node.
   const storedSeq = Number.isInteger(raw.comment_seq) && raw.comment_seq > 0 ? raw.comment_seq : 0;
@@ -490,19 +506,33 @@ function readBoardOrFail() {
 
 /**
  * Serialize and atomically replace the board file. Sets `updated_at` to now and
- * returns the exact object that was written.
+ * returns the exact object that was written, plus `dropped` — how many events
+ * this write pushed out of the newest-`MAX_EVENTS` window (already-written
+ * events from a hand-edited over-long file count too, so a notice is never
+ * missed). The newest events survive; nothing else is ever deleted.
  * @param {object} board - board whose tracks and events are persisted.
+ * @returns {{ written: object, dropped: number }}
  */
 function writeState(board) {
   const file = boardFile();
   const directory = dirname(file);
+  const kept = board.events.slice(-MAX_EVENTS);
+  // Events this write loses: the ones a hand-edited over-long file already lost
+  // on read (they are not written back) plus the ones its own appends push out.
+  const pending = Number.isInteger(board.events_dropped) && board.events_dropped > 0 ? board.events_dropped : 0;
+  const dropped = pending + Math.max(0, board.events.length - kept.length);
+  const seen = Math.max(
+    Number.isInteger(board.events_total) && board.events_total > 0 ? board.events_total : 0,
+    dropped + kept.length,
+  );
   const next = {
     version: 1,
     title: board.title,
     comment_seq: Number.isInteger(board.comment_seq) && board.comment_seq > 0 ? board.comment_seq : 0,
     updated_at: nowIso(),
     tracks: board.tracks,
-    events: board.events.slice(-MAX_EVENTS),
+    events: kept,
+    events_total: seen,
   };
   if (board.notify_target !== undefined) next.notify_target = board.notify_target;
   if (board.notify_last !== undefined) next.notify_last = board.notify_last;
@@ -515,7 +545,12 @@ function writeState(board) {
   writeFileSync(temporary, body, { encoding: 'utf8', mode: 0o644 });
   chmodSync(temporary, 0o644);
   renameSync(temporary, file);
-  return next;
+  // Keep the in-memory board equal to the file, so a second write on the same
+  // object in one call reports no trim it has already reported.
+  board.events = kept;
+  board.events_total = seen;
+  board.events_dropped = 0;
+  return { written: next, dropped };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -649,7 +684,7 @@ function attachImageBytes(board, track, node, bytes, label, options = {}) {
   const image = { id, label, added_at: addedAt };
   node.images = [...images, image];
   node.updated_at = addedAt;
-  board.events.push({
+  pushEvent(board, {
     at: addedAt,
     node: node.id,
     track: track.id,
@@ -1411,6 +1446,48 @@ async function deliverNotify(ctx, plan) {
 /* tool output contract                                                       */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Append history events and keep `events_total` — every event the log ever
+ * accepted — ahead of them. `events_dropped` counts what an over-long file
+ * already lost on read, so a total never falls behind the stored window.
+ */
+function pushEvent(board, ...entries) {
+  if (entries.length === 0) return;
+  const pending = Number.isInteger(board.events_dropped) && board.events_dropped > 0 ? board.events_dropped : 0;
+  const seen = Math.max(
+    Number.isInteger(board.events_total) && board.events_total > 0 ? board.events_total : 0,
+    pending + board.events.length,
+  );
+  board.events.push(...entries);
+  board.events_total = seen + entries.length;
+  board.events_dropped = pending;
+}
+
+/**
+ * The one line a write appends when the event log had to drop its oldest
+ * entries. `dropped` is what `writeState` reports; a board that had already
+ * lost events to the cap keeps the count in `board.events_total`. Only the six
+ * tools that write board content print it — the surfaces that treat `events` as
+ * read-only (comments, inbox marks, image detach, notify bookkeeping, the POST
+ * routes) still store the updated total and leave the report to `board_view`.
+ */
+function trimLine(dropped) {
+  if (!Number.isInteger(dropped) || dropped <= 0) return '';
+  return `Trimmed: ${dropped} oldest event${dropped === 1 ? '' : 's'} (history keeps the newest ${MAX_EVENTS})`;
+}
+
+/**
+ * The history line `board_view` prints once the log has lost events: `History:
+ * 200 of 243 events (43 oldest trimmed)`. A board that never hit the cap prints
+ * nothing, so its view stays byte-for-byte what it was.
+ */
+function eventsLine(board) {
+  const kept = Array.isArray(board.events) ? board.events.length : 0;
+  const total = Number.isInteger(board.events_total) ? board.events_total : kept;
+  if (total <= kept) return '';
+  return `History: ${kept} of ${total} events (${total - kept} oldest trimmed)`;
+}
+
 const CONTENT_OUTPUT = {
   schema: {
     type: 'object',
@@ -1430,7 +1507,7 @@ function boardViewTool() {
   return {
     name: 'board_view',
     description:
-      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, content kinds, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. A node with a content kind shows it in brackets after its id, e.g. "t1-2 [sweep]". Sub-steps are indented under their parent and the parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s kind, depends_on and deep notes.',
+      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, content kinds, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. A node with a content kind shows it in brackets after its id, e.g. "t1-2 [sweep]". Sub-steps are indented under their parent and the parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s kind, depends_on and deep notes. Keep at most 200 status/image events: once more have happened, the oldest are dropped and the line "History: 200 of 243 events (43 oldest trimmed)" appears under the board header.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1564,11 +1641,15 @@ function subStepSuffix(count) {
 
 /** The text produced by `board_view`. `full` adds group, depends_on and detail. */
 function formatView(board, filter, full = false) {
+  // The trimmed-event line belongs to the whole board, so a single-track read
+  // omits it: that view never reports board-wide history.
+  const historyLine = filter !== null ? '' : eventsLine(board);
   if (board.tracks.length === 0) {
     return [
       `${board.title} — empty board`,
       '',
       'No tracks yet. Create one with board_add_track { name, goal }, then add nodes with board_add_node { track, title, status, summary, next }.',
+      ...(historyLine === '' ? [] : ['', historyLine]),
     ].join('\n');
   }
   const tracks = filter === null ? board.tracks : [filter];
@@ -1578,6 +1659,7 @@ function formatView(board, filter, full = false) {
   const lines = [
     `${board.title} — updated ${relativeTime(board.updated_at)} · ${total} node${total === 1 ? '' : 's'} (${countsText(counts)})${mentionSuffix}`,
   ];
+  if (historyLine !== '') lines.push(historyLine);
   for (let index = 0; index < tracks.length; index += 1) {
     const track = tracks[index];
     if (index > 0) lines.push('');
@@ -1698,7 +1780,7 @@ function boardUpdateTool() {
       node.status = nextStatus;
       node.updated_at = now;
       if (statusChanged) {
-        board.events.push({
+        pushEvent(board, {
           at: now,
           node: node.id,
           track: track.id,
@@ -1707,11 +1789,13 @@ function boardUpdateTool() {
           summary: node.summary,
         });
       }
-      writeState(board);
+      const { dropped } = writeState(board);
 
       const lines = [nodeLine(node), `Track: ${track.name} — ${tallyText([track])}`];
       const warning = duplicateActiveWarning(track, node);
       if (warning !== '') lines.push(warning);
+      const trimmed = trimLine(dropped);
+      if (trimmed !== '') lines.push(trimmed);
       return { content: lines.join('\n') };
     },
   };
@@ -1823,11 +1907,13 @@ function boardAddNodeTool() {
       const state = readBoardOrFail();
       const board = state.board;
       const { track, node } = createNode(board, input, label);
-      writeState(board);
+      const { dropped } = writeState(board);
 
       const lines = [nodeLine(node), `Board: ${tallyText(board.tracks)}`];
       const warning = duplicateActiveWarning(track, node);
       if (warning !== '') lines.push(warning);
+      const trimmed = trimLine(dropped);
+      if (trimmed !== '') lines.push(trimmed);
       return { content: lines.join('\n') };
     },
   };
@@ -1874,14 +1960,15 @@ function boardAddTrackTool() {
       }
       assertTrackNameNotAnId(board, trackName, id);
       board.tracks.push({ id, name: trackName, goal, ...(group === '' ? {} : { group }), nodes: [] });
-      writeState(board);
+      const { dropped } = writeState(board);
 
-      return {
-        content: [
-          `Created ${id} — ${trackName}${group === '' ? '' : ` (group ${group})`}`,
-          `Board: ${tallyText(board.tracks)}`,
-        ].join('\n'),
-      };
+      const lines = [
+        `Created ${id} — ${trackName}${group === '' ? '' : ` (group ${group})`}`,
+        `Board: ${tallyText(board.tracks)}`,
+      ];
+      const trimmed = trimLine(dropped);
+      if (trimmed !== '') lines.push(trimmed);
+      return { content: lines.join('\n') };
     },
   };
 }
@@ -1959,8 +2046,11 @@ function boardEditTool() {
       if (target === 'board') {
         const title = requireText(input, 'title', label, MAX_TITLE);
         board.title = title;
-        writeState(board);
-        return { content: `Board title: ${board.title}` };
+        const { dropped } = writeState(board);
+        const trimmed = trimLine(dropped);
+        return {
+          content: trimmed === '' ? `Board title: ${board.title}` : [`Board title: ${board.title}`, trimmed].join('\n'),
+        };
       }
 
       if (target === 'track') {
@@ -1982,8 +2072,11 @@ function boardEditTool() {
           if (group === '') delete track.group;
           else track.group = group;
         }
-        writeState(board);
-        return { content: [trackHeading(track), `Track: ${track.id} — ${tallyText([track])}`].join('\n') };
+        const { dropped } = writeState(board);
+        const trimmed = trimLine(dropped);
+        const header = [trackHeading(track), `Track: ${track.id} — ${tallyText([track])}`];
+        if (trimmed !== '') header.push(trimmed);
+        return { content: header.join('\n') };
       }
 
       if (!supplied(input, 'node')) throw new Error('board_edit target=node needs "node".');
@@ -2092,11 +2185,13 @@ function boardEditTool() {
       else delete node.depends_on;
       assertNewDependencyCycle(dependencyEdgesBefore, board);
       node.updated_at = nowIso();
-      writeState(board);
+      const { dropped: eventsDropped } = writeState(board);
 
       const lines = [nodeLine(node), `Track: ${destination.name} — ${tallyText([destination])}`];
       if (destination !== found.track) lines.push(`Moved ${node.id} from ${found.track.name}.`);
       lines.push(...notes);
+      const trimmed = trimLine(eventsDropped);
+      if (trimmed !== '') lines.push(trimmed);
       return { content: lines.join('\n') };
     },
   };
@@ -2308,12 +2403,17 @@ function boardDeleteTool() {
         const eventsBefore = board.events.length;
         board.events = board.events.filter(event => event.node !== nodeId);
         const prunedEvents = eventsBefore - board.events.length;
-        board.events.push(deletedEvent);
-        writeState(board);
+        // Deliberately removed entries leave the log's own count too, so the
+        // only difference `events_total` - `events` ever reports is the cap.
+        board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
+        pushEvent(board, deletedEvent);
+        const { dropped } = writeState(board);
         const lines = [`Deleted ${node.id} ${node.title} from ${track.name}`];
         if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${node.id}.`);
         if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for ${node.id}.`);
         lines.push(`Track: ${track.name} — ${tallyText([track])}`);
+        const trimmed = trimLine(dropped);
+        if (trimmed !== '') lines.push(trimmed);
         return { content: lines.join('\n') };
       }
 
@@ -2333,13 +2433,16 @@ function boardDeleteTool() {
       const eventsBefore = board.events.length;
       board.events = board.events.filter(event => !removed.has(event.node));
       const prunedEvents = eventsBefore - board.events.length;
+      board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
       const deletedAt = nowIso();
-      board.events.push(...removedNodes.map(node => deletionEvent(track.id, node, deletedAt)));
-      writeState(board);
+      pushEvent(board, ...removedNodes.map(node => deletionEvent(track.id, node, deletedAt)));
+      const { dropped } = writeState(board);
       const lines = [`Deleted ${track.id} — ${track.name} (${removedIds.length} node${removedIds.length === 1 ? '' : 's'})`];
       if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to its nodes.`);
       if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for its nodes.`);
       lines.push(`Board: ${tallyText(board.tracks)}`);
+      const trimmed = trimLine(dropped);
+      if (trimmed !== '') lines.push(trimmed);
       return { content: lines.join('\n') };
     },
   };
@@ -2483,12 +2586,15 @@ function boardAttachImageTool(ctx) {
           content: `Already attached ${attached.image.id} to ${track.id}/${node.id} — "${attached.image.label}" (${attached.count} image${attached.count === 1 ? '' : 's'}).`,
         };
       }
-      writeState(board);
+      const { dropped } = writeState(board);
 
       const count = attached.count;
-      return {
-        content: `Attached ${attached.image.id} to ${track.id}/${node.id} — "${imageLabel}" (${count} image${count === 1 ? '' : 's'}).`,
-      };
+      const lines = [
+        `Attached ${attached.image.id} to ${track.id}/${node.id} — "${imageLabel}" (${count} image${count === 1 ? '' : 's'}).`,
+      ];
+      const trimmed = trimLine(dropped);
+      if (trimmed !== '') lines.push(trimmed);
+      return { content: lines.join('\n') };
     },
   };
 }
@@ -2595,6 +2701,10 @@ function statePayload() {
       notify_last: board.notify_last ?? null,
       tracks: board.tracks,
       events: board.events.slice(-ROUTE_EVENT_LIMIT),
+      // Kept vs ever-seen: the client renders "200 of 243" without needing the
+      // cap constant, and `events` above stays the newest 20 it always was.
+      events_kept: board.events.length,
+      events_total: board.events_total,
     },
     file: state.file,
     ageMs: ageMsOf(board, state.mtimeMs),
