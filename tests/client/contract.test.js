@@ -1,0 +1,530 @@
+/**
+ * Committed contract checks for the client half of `@local/dsh-exp-board`.
+ *
+ * Run with `node --test tests/` (the package `test` script). The module is
+ * loaded exactly as the DSH page loads it — through `window.__ModuleLoader__`
+ * — and rendered with a stub React into a plain object tree, so the two slot
+ * registrations, locale parity, the board's focus/expand rule and the
+ * track/node pages are all pinned without a browser or a dependency.
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { before, describe, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { createReact } from './react-stub.js';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const CLIENT = join(ROOT, 'client.js');
+const EN_LOCALE = join(ROOT, 'locale', 'en.json');
+const ZH_LOCALE = join(ROOT, 'locale', 'zh.json');
+
+const NOW = '2026-12-02T13:50:00.000Z';
+
+/** One board node, matching the shape index.js writes. */
+function node(id, title, status, extra = {}) {
+  return {
+    id,
+    title,
+    status,
+    summary: `${title} summary`,
+    next: `Next step after ${title}`,
+    updated_at: NOW,
+    created_at: NOW,
+    depends_on: [],
+    ...extra,
+  };
+}
+
+function fixtureBoard() {
+  return {
+    ok: true,
+    board: {
+      version: 1,
+      title: 'Fixture board',
+      updated_at: NOW,
+      tracks: [
+        {
+          id: 'track1',
+          name: 'Baseline',
+          goal: 'Finish the baseline',
+          nodes: [
+            node('t1-1', 'Prepare data', 'done'),
+            node('t1-2', 'Train baseline', 'done'),
+            node('t1-3', 'Evaluate', 'done'),
+            node('t1-4', 'Tune schedule', 'active', {
+              next: 'Raise LR to 2e-4',
+              detail: 'tried LR 1e-4\nval loss 0.42\nnext: warm restart',
+            }),
+            node('t1-5', 'Write report', 'todo'),
+          ],
+        },
+        {
+          id: 'track2',
+          name: 'Scaling',
+          goal: 'Scale to 8 GPUs',
+          nodes: [node('t2-1', 'Profile', 'done'), node('t2-2', 'Scale up', 'todo')],
+        },
+        { id: 'track3', name: 'Archive', goal: '', nodes: [] },
+      ],
+      events: [
+        {
+          at: NOW,
+          node: 't1-3',
+          track: 'track1',
+          to: 'done',
+          summary: 'Evaluate finished',
+        },
+        {
+          at: NOW,
+          node: 't1-4',
+          track: 'track1',
+          to: 'active',
+          summary: 'Tune schedule started',
+        },
+      ],
+    },
+    file: '/fixture/state.json',
+    ageMs: 0,
+    counts: { done: 4, active: 1, blocked: 0, todo: 2 },
+  };
+}
+
+function emptyBoard() {
+  return {
+    ok: true,
+    board: { version: 1, title: 'Fixture board', updated_at: NOW, tracks: [], events: [] },
+    file: '/fixture/state.json',
+    ageMs: 0,
+    counts: { done: 0, active: 0, blocked: 0, todo: 0 },
+  };
+}
+
+function allTodoBoard() {
+  return {
+    ok: true,
+    board: {
+      version: 1,
+      title: 'Fixture board',
+      updated_at: NOW,
+      tracks: [
+        {
+          id: 'track1',
+          name: 'Pending',
+          goal: '',
+          nodes: [
+            node('t1-1', 'First', 'todo'),
+            node('t1-2', 'Second', 'todo'),
+            node('t1-3', 'Third', 'todo'),
+          ],
+        },
+      ],
+      events: [],
+    },
+    file: '/fixture/state.json',
+    ageMs: 0,
+    counts: { done: 0, active: 0, blocked: 0, todo: 3 },
+  };
+}
+
+let loaded;
+
+before(async () => {
+  // Keep the node:test process quiet on Node versions that expose a localStorage
+  // getter without a backing file; the client treats it as unavailable anyway.
+  globalThis.localStorage = undefined;
+  globalThis.window = {
+    __ModuleLoader__: {
+      load(module) {
+        loaded = module;
+      },
+    },
+  };
+  await import(pathToFileURL(CLIENT).href);
+});
+
+/**
+ * Build the module the way the browser does: stub the loader's `require` table
+ * with the React stand-in, then apply it to a stub Cordis context that records
+ * slot injections and registrations.
+ */
+function loadClient() {
+  const { React, renderer } = createReact();
+  const registrations = [];
+  const injectedSlots = [];
+  const effectLabels = [];
+  const dicts = {};
+  const layoutSelections = [];
+
+  const ctx = {
+    slots: {
+      inject(name, register) {
+        injectedSlots.push(name);
+        register();
+      },
+      register(meta, component) {
+        registrations.push({ meta, component });
+        return { dispose() {} };
+      },
+    },
+    locale: {
+      register(namespace, dict) {
+        dicts[namespace] = dict;
+        return () => {};
+      },
+      bind(namespace) {
+        const dict = (dicts[namespace] && dicts[namespace].en) || {};
+        return (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key);
+      },
+    },
+    layout: {
+      selectPanel(value) {
+        layoutSelections.push(value);
+      },
+    },
+    effect(fn, label) {
+      effectLabels.push(label);
+      return fn();
+    },
+  };
+
+  const module = loaded.factory((id) => {
+    if (id === 'react') return React;
+    throw new Error(`unexpected client module: ${id}`);
+  });
+  module.apply(ctx);
+
+  return { React, renderer, module, registrations, injectedSlots, effectLabels, dicts, layoutSelections };
+}
+
+/** Render the registered main page against a fixture payload. */
+async function renderBoard(payload) {
+  const client = loadClient();
+  const main = client.registrations.find((entry) => entry.meta.name === 'main');
+  assert.ok(main, 'main slot was registered');
+
+  const originalFetch = globalThis.fetch;
+  const fetches = [];
+  globalThis.fetch = async (url, options) => {
+    fetches.push({ url, options });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(JSON.stringify(payload)),
+    };
+  };
+
+  let tree;
+  try {
+    tree = client.renderer.render(client.React.createElement(main.component, {}));
+    tree = await client.renderer.settle();
+  } catch (error) {
+    client.renderer.unmount();
+    globalThis.fetch = originalFetch;
+    throw error;
+  }
+
+  return {
+    ...client,
+    tree,
+    fetches,
+    click(element) {
+      assert.ok(element && typeof element.props.onClick === 'function', 'element has an onClick');
+      element.props.onClick();
+      return client.renderer.flush();
+    },
+    dispose() {
+      client.renderer.unmount();
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
+
+function walk(node, visit) {
+  if (!node) return;
+  visit(node);
+  const children = node.props && Array.isArray(node.props.children) ? node.props.children : [];
+  children.forEach((child) => walk(child, visit));
+}
+
+function findAll(tree, predicate) {
+  const found = [];
+  walk(tree, (node) => {
+    if (predicate(node)) found.push(node);
+  });
+  return found;
+}
+
+function textOf(tree) {
+  let output = '';
+  walk(tree, (node) => {
+    if (node.type === '#text') output += node.text;
+  });
+  return output;
+}
+
+function labelled(tree, label) {
+  return findAll(
+    tree,
+    (node) => node.props && node.props['aria-label'] === label,
+  );
+}
+
+function labelledStarting(tree, prefix) {
+  return findAll(
+    tree,
+    (node) =>
+      node.props &&
+      typeof node.props['aria-label'] === 'string' &&
+      node.props['aria-label'].startsWith(prefix),
+  );
+}
+
+/** The TrackCard root section for a track name (group frames also use role=group). */
+function trackCard(tree, name) {
+  return findAll(
+    tree,
+    (node) =>
+      node.type === 'section' &&
+      node.props &&
+      node.props.role === 'group' &&
+      node.props['aria-label'] === name,
+  )[0];
+}
+
+function flattenKeys(value, prefix = '', out = []) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    out.push(prefix);
+    return out;
+  }
+  Object.keys(value).forEach((key) => {
+    flattenKeys(value[key], prefix ? `${prefix}.${key}` : key, out);
+  });
+  return out;
+}
+
+describe('module registration contract', () => {
+  test('loads through window.__ModuleLoader__.load and injects the three services', () => {
+    assert.ok(loaded, 'client.js registered itself on the stub loader');
+    assert.equal(loaded.id, '@local/dsh-exp-board');
+    assert.equal(typeof loaded.factory, 'function');
+
+    const client = loadClient();
+    assert.deepEqual(client.module.inject, ['slots', 'locale', 'layout']);
+    assert.deepEqual(client.injectedSlots, ['main', 'sidebar.panellist']);
+    assert.deepEqual(
+      client.registrations.map((entry) => entry.meta.name),
+      ['main', 'sidebar.panellist'],
+    );
+  });
+
+  test('main is keyed exp-board and supplies closePanel through layout', () => {
+    const client = loadClient();
+    const main = client.registrations[0];
+
+    assert.equal(main.meta.name, 'main');
+    assert.equal(main.meta.key, 'exp-board');
+    assert.equal(main.meta.locale, 'exp-board');
+    assert.equal(typeof main.meta.inject, 'function');
+    assert.equal(typeof main.component, 'function');
+
+    const injected = main.meta.inject();
+    assert.equal(typeof injected.closePanel, 'function');
+    injected.closePanel();
+    assert.deepEqual(client.layoutSelections, [null]);
+
+    client.renderer.unmount();
+  });
+
+  test('sidebar.panellist carries id exp-board and its locale label', () => {
+    const client = loadClient();
+    const sidebar = client.registrations[1];
+
+    assert.equal(sidebar.meta.name, 'sidebar.panellist');
+    assert.equal(sidebar.meta.id, 'exp-board');
+    assert.equal(sidebar.meta.order, 10);
+    assert.equal(sidebar.meta.locale, 'exp-board');
+    assert.equal(typeof sidebar.meta.label, 'function');
+    assert.equal(sidebar.meta.label(), 'Experiment Board');
+    assert.equal(typeof sidebar.component, 'function');
+
+    const tree = client.renderer.render(client.React.createElement(sidebar.component, { size: 20 }));
+    assert.equal(tree.type, 'svg');
+    assert.equal(tree.props.width, 20);
+
+    client.renderer.unmount();
+  });
+});
+
+describe('locale parity', () => {
+  test('locale/en.json and locale/zh.json have identical key sets', () => {
+    const en = JSON.parse(readFileSync(EN_LOCALE, 'utf8'));
+    const zh = JSON.parse(readFileSync(ZH_LOCALE, 'utf8'));
+
+    assert.deepEqual(flattenKeys(en).sort(), flattenKeys(zh).sort());
+    assert.ok(flattenKeys(en).length > 0);
+    assert.ok(typeof en.meta.title === 'string' && en.meta.title.length > 0);
+    assert.ok(typeof zh.meta.title === 'string' && zh.meta.title.length > 0);
+    assert.ok(typeof en.meta.description === 'string' && en.meta.description.length > 0);
+    assert.ok(typeof zh.meta.description === 'string' && zh.meta.description.length > 0);
+  });
+
+  test('the two in-module dictionaries registered with locale have identical keys', () => {
+    const client = loadClient();
+    const dict = client.dicts['exp-board'];
+
+    assert.ok(dict, 'the exp-board namespace was registered');
+    assert.deepEqual(Object.keys(dict.en).sort(), Object.keys(dict.zh).sort());
+    assert.ok(Object.keys(dict.en).includes('show_all_nodes'));
+    assert.ok(Object.keys(dict.en).includes('detail_heading'));
+    assert.ok(Object.keys(dict.en).includes('focus_hint'));
+
+    client.renderer.unmount();
+  });
+});
+
+describe('board render', () => {
+  test('renders one track card per track and keeps a long track focused', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackCards = labelledStarting(board.tree, 'Open track page — ');
+      assert.equal(trackCards.length, 3, 'one card per track');
+      assert.deepEqual(
+        trackCards.map((card) => card.props['aria-label']),
+        ['Open track page — Baseline', 'Open track page — Scaling', 'Open track page — Archive'],
+      );
+
+      const text = textOf(board.tree);
+      assert.match(text, /Fixture board/);
+
+      // five nodes, but the default view shows only the latest done + current.
+      const baseline = trackCard(board.tree, 'Baseline');
+      assert.ok(baseline, 'the Baseline card exists');
+      const tiles = labelledStarting(baseline, 'Expand card — ');
+      assert.deepEqual(
+        tiles.map((tile) => tile.props['aria-label']),
+        ['Expand card — Evaluate', 'Expand card — Tune schedule'],
+      );
+      assert.equal(labelled(baseline, 'Expand card — Prepare data').length, 0);
+      assert.equal(labelled(baseline, 'Expand card — Train baseline').length, 0);
+      assert.equal(labelled(baseline, 'Expand card — Write report').length, 0);
+      assert.match(textOf(baseline), /Latest done → current work/);
+
+      const showAll = labelled(baseline, 'Show all 5 nodes');
+      assert.equal(showAll.length, 1, 'the reveal control exists');
+
+      const expanded = board.click(showAll[0]);
+      const expandedBaseline = trackCard(expanded, 'Baseline');
+      const expandedTiles = labelledStarting(expandedBaseline, 'Expand card — ');
+      assert.deepEqual(
+        expandedTiles.map((tile) => tile.props['aria-label']),
+        [
+          'Expand card — Prepare data',
+          'Expand card — Train baseline',
+          'Expand card — Evaluate',
+          'Expand card — Tune schedule',
+          'Expand card — Write report',
+        ],
+      );
+      assert.equal(labelled(expandedBaseline, 'Only latest done → current').length, 1);
+      assert.equal(labelled(expandedBaseline, 'Show all 5 nodes').length, 0);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a two-node track stays unfocused and an empty track still renders', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const scaling = trackCard(board.tree, 'Scaling');
+      assert.ok(scaling, 'the Scaling card exists');
+      const scalingTiles = labelledStarting(scaling, 'Expand card — ');
+      assert.deepEqual(
+        scalingTiles.map((tile) => tile.props['aria-label']),
+        ['Expand card — Profile', 'Expand card — Scale up'],
+        'both nodes of a two-node track render',
+      );
+
+      const archive = trackCard(board.tree, 'Archive');
+      assert.ok(archive, 'the empty Archive card exists');
+      assert.match(textOf(archive), /No nodes in this track yet/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the board page polls /exp-board/state with no-store and an abort signal', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      assert.equal(board.fetches.length, 1);
+      const [request] = board.fetches;
+      assert.equal(request.url, '/exp-board/state');
+      assert.equal(request.options.cache, 'no-store');
+      assert.equal(request.options.headers.accept, 'application/json');
+      assert.ok(request.options.signal instanceof AbortSignal);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('track page and node page render from the fixture', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const openTrack = labelled(board.tree, 'Open track page — Baseline');
+      assert.equal(openTrack.length, 1);
+
+      const trackPage = board.click(openTrack[0]);
+      const trackText = textOf(trackPage);
+      assert.match(trackText, /Dependency map/);
+      assert.match(trackText, /Click a card for its full text/);
+      assert.match(trackText, /Baseline/);
+
+      const miniCards = labelledStarting(trackPage, 'Open node page — ');
+      assert.equal(miniCards.length, 5, 'the map shows every node');
+
+      const openNode = labelled(trackPage, 'Open node page — Tune schedule');
+      assert.equal(openNode.length, 1);
+
+      const nodePage = board.click(openNode[0]);
+      const nodeText = textOf(nodePage);
+      assert.match(nodeText, /Tune schedule/);
+      assert.match(nodeText, /Detail/);
+      assert.match(nodeText, /tried LR 1e-4/);
+      assert.match(nodeText, /val loss 0\.42/);
+      assert.match(nodeText, /Next \/ blocker/);
+      assert.match(nodeText, /Raise LR to 2e-4/);
+      assert.match(nodeText, /Depends on/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an empty board renders the empty state without throwing', async () => {
+    const board = await renderBoard(emptyBoard());
+    try {
+      assert.match(textOf(board.tree), /No tracks on the board yet/);
+      assert.equal(labelledStarting(board.tree, 'Open track page — ').length, 0);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an all-todo board renders without throwing and still offers the full graph', async () => {
+    const board = await renderBoard(allTodoBoard());
+    try {
+      const tiles = labelledStarting(board.tree, 'Expand card — ');
+      assert.equal(tiles.length, 1, 'only the first todo is in the focused view');
+      assert.equal(tiles[0].props['aria-label'], 'Expand card — First');
+
+      const showAll = labelled(board.tree, 'Show all 3 nodes');
+      assert.equal(showAll.length, 1);
+
+      const expanded = board.click(showAll[0]);
+      assert.equal(labelledStarting(expanded, 'Expand card — ').length, 3);
+    } finally {
+      board.dispose();
+    }
+  });
+});
