@@ -24,7 +24,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 export const name = 'exp-board';
 
@@ -2190,18 +2190,65 @@ function boardDeleteTool() {
 /* image tools                                                                */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Base directory for a relative `board_attach_image` path. A relative path
+ * means "relative to the project the calling session works in", so the base is
+ * the Session's working directory — never the Host process directory, which is
+ * the DSH profile and not the experiment's project. An explicit `cwd`
+ * overrides the base; an absolute image path never needs one.
+ *
+ * The tool receives its execution context as the second argument; a relative
+ * path with no Session context is refused instead of silently falling back to
+ * the Host directory.
+ */
+function imagePathBase(ctx, exec, cwd, label) {
+  if (cwd !== '') {
+    if (!isAbsolute(cwd)) {
+      throw new Error(`${label} "cwd" must be an absolute directory path, got "${cwd}".`);
+    }
+    return cwd;
+  }
+  let service;
+  try {
+    service = ctx === null || typeof ctx !== 'object' ? undefined : ctx.workingDirectory;
+  } catch {
+    service = undefined;
+  }
+  const agent = exec !== null && typeof exec === 'object' ? exec.agent : undefined;
+  if (service !== undefined && service !== null && agent !== undefined && typeof service.get === 'function') {
+    try {
+      const base = service.get(agent.session);
+      if (typeof base === 'string' && base !== '') return base;
+    } catch {
+      // Fall through: guessing the Host process directory would silently mean
+      // the wrong project.
+    }
+  }
+  throw new Error(
+    `${label} cannot resolve the relative "path" without a Session working directory; pass an absolute "path" or an absolute "cwd".`,
+  );
+}
+
 /** `board_attach_image` — store one local image and reference it from a node. */
-function boardAttachImageTool() {
+function boardAttachImageTool(ctx) {
   return {
     name: 'board_attach_image',
     description:
-      'Experiment board: attach one local image file to a node. Only PNG, JPEG, GIF and WebP are accepted (max 4 MiB; SVG is refused), and the bytes are stored once as a content-addressed asset next to the board file — the node keeps only { id, label, added_at }. Identical bytes are deduplicated, and one node holds at most 8 images. "label" is the short caption shown under the image (max 60 characters). "alt" is optional accessibility text (max 200 characters); it is validated but not persisted, so the client falls back to "label" for alt text. Attaching the same image to the same node again is a no-op.',
+      'Experiment board: attach one local image file to a node. Only PNG, JPEG, GIF and WebP are accepted (max 4 MiB; SVG is refused), and the bytes are stored once as a content-addressed asset next to the board file — the node keeps only { id, label, added_at }. Identical bytes are deduplicated, and one node holds at most 8 images. "path" is used as typed when absolute; a relative path resolves from the Session working directory (the directory the calling session is running in), never from the host process directory. Pass "cwd" to name a different absolute base directory. "label" is the short caption shown under the image (max 60 characters). "alt" is optional accessibility text (max 200 characters); it is validated but not persisted, so the client falls back to "label" for alt text. Attaching the same image to the same node again is a no-op.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         node: { type: 'string', description: 'Node id to attach the image to, e.g. "t1-2".' },
-        path: { type: 'string', description: 'Absolute or relative path to the local image file.' },
+        path: {
+          type: 'string',
+          description:
+            'Path to the local image file. Absolute paths are used as typed; a relative path resolves from the Session working directory, or from "cwd" when given.',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional absolute directory that a relative "path" resolves from; defaults to the Session working directory.',
+        },
         label: {
           type: 'string',
           description: 'Short one-line caption shown under the image (max 60 characters), e.g. "train loss".',
@@ -2211,14 +2258,24 @@ function boardAttachImageTool() {
       required: ['node', 'path', 'label'],
     },
     output: CONTENT_OUTPUT,
-    async execute(args) {
+    async execute(args, exec) {
       const input = argumentObject(args);
       const label = 'board_attach_image';
       const nodeId = requireText(input, 'node', label, 120);
       if (typeof input.path !== 'string' || input.path.trim() === '') {
         throw new Error(`${label} requires a non-empty "path".`);
       }
-      const source = resolve(input.path.trim());
+      const rawPath = input.path.trim();
+      const hasCwd = supplied(input, 'cwd');
+      const cwd = hasCwd ? input.cwd : '';
+      if (hasCwd && (typeof cwd !== 'string' || cwd.trim() === '')) {
+        throw new Error(`${label} "cwd" must be a non-empty absolute directory path.`);
+      }
+      const base = isAbsolute(rawPath) ? '' : imagePathBase(ctx, exec, hasCwd ? cwd.trim() : '', label);
+      const source = base === '' ? resolve(rawPath) : resolve(base, rawPath);
+      // The error must name what the caller typed and where it was resolved
+      // from; a bare absolute path is shown as itself.
+      const shown = base === '' ? `"${source}"` : `"${rawPath}" (resolved from ${base})`;
       const imageLabel = requireText(input, 'label', label, MAX_IMAGE_LABEL);
       // `alt` is validated but not persisted: the stored image shape is exactly
       // { id, label, added_at }, so the client falls back to `label`.
@@ -2232,13 +2289,13 @@ function boardAttachImageTool() {
       try {
         stats = statSync(source);
       } catch (error) {
-        throw new Error(`${label} cannot read "${source}": ${describe(error)}.`);
+        throw new Error(`${label} cannot read ${shown}: ${describe(error)}.`);
       }
-      if (!stats.isFile()) throw new Error(`${label} "${source}" is not a regular file.`);
-      if (stats.size === 0) throw new Error(`${label} "${source}" is an empty file.`);
+      if (!stats.isFile()) throw new Error(`${label} ${shown} is not a regular file.`);
+      if (stats.size === 0) throw new Error(`${label} ${shown} is an empty file.`);
       if (stats.size > MAX_IMAGE_BYTES) {
         throw new Error(
-          `${label} "${source}" is ${stats.size} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
+          `${label} ${shown} is ${stats.size} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
         );
       }
 
@@ -2246,18 +2303,18 @@ function boardAttachImageTool() {
       try {
         bytes = readFileSync(source);
       } catch (error) {
-        throw new Error(`${label} cannot read "${source}": ${describe(error)}.`);
+        throw new Error(`${label} cannot read ${shown}: ${describe(error)}.`);
       }
-      if (bytes.length === 0) throw new Error(`${label} "${source}" is an empty file.`);
+      if (bytes.length === 0) throw new Error(`${label} ${shown} is an empty file.`);
       if (bytes.length > MAX_IMAGE_BYTES) {
         throw new Error(
-          `${label} "${source}" is ${bytes.length} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
+          `${label} ${shown} is ${bytes.length} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
         );
       }
       const type = imageType(bytes);
       if (type === null) {
         throw new Error(
-          `${label} "${source}" is not a PNG, JPEG, GIF or WebP image (magic bytes checked; SVG and other files are not accepted).`,
+          `${label} ${shown} is not a PNG, JPEG, GIF or WebP image (magic bytes checked; SVG and other files are not accepted).`,
         );
       }
 
@@ -2777,7 +2834,7 @@ export function apply(ctx) {
     [boardCommentsTool(), 'exp-board: board_comments tool'],
     [boardInboxTool(), 'exp-board: board_inbox tool'],
     [boardDeleteTool(), 'exp-board: board_delete tool'],
-    [boardAttachImageTool(), 'exp-board: board_attach_image tool'],
+    [boardAttachImageTool(ctx), 'exp-board: board_attach_image tool'],
     [boardDetachImageTool(), 'exp-board: board_detach_image tool'],
   ];
   for (const [definition, label] of tools) {

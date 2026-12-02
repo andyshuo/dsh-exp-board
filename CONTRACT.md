@@ -212,9 +212,12 @@ hint. `track` filters to one track (error on unknown id).
    No undo, no backup file (deletion is limited to rows inside the board JSON). Content: `Deleted <id> <title> from <track>` +
    pruned-reference note + `Track: …` counts (track deletion reports board counts). A deleted node takes its comments with it.
 
-10. `board_attach_image` — params `{ node(required), path(required), label(required), alt? }`. `path` is resolved on the
-   host (absolute, or relative to its working directory) and must name a regular, non-empty file of at most
-   `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` bytes (4 MiB); the type is sniffed from magic bytes and must be PNG, JPEG,
+10. `board_attach_image` — params `{ node(required), path(required), label(required), alt?, cwd? }`. `path` must name a
+   regular, non-empty file of at most
+   `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` bytes (4 MiB); an absolute path is used as typed, and a relative path resolves
+   from the Session's working directory (the directory the calling session works in) — never from the Host process
+   directory. An absolute `cwd` names a different base for a relative path. Unreadable relative-path errors print the
+   typed value and the base it was resolved from. The type is sniffed from magic bytes and must be PNG, JPEG,
    GIF or WebP. SVG is refused on purpose (it is a same-origin script vector). `label` (≤ 60 chars) is the caption;
    `alt` (≤ 200 chars) is validated but **not persisted** — the stored shape is exactly `{ id, label, added_at }`, so
    the client uses `label` as the alt text. The bytes are written once to `<state dir>/assets/<id>.<ext>` and the

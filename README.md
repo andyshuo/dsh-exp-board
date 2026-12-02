@@ -46,10 +46,10 @@ Track 2: Dataset B (Scaling)
 | `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |
 | `board_inbox` | 全板未讀的 mention 留言（有 `@名字` 且還沒被讀），新到舊；`mark: true` 把這次回傳的標已讀 |
 | `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點舊的狀態歷史，並留下一筆 `to: "deleted"` 的刪除事件；cascade 時每個被刪節點各一筆） |
-| `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存） |
+| `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存；`path` 絕對路徑照用，相對路徑從 Session 工作目錄解析，也可用 `cwd` 指定絕對基底） |
 | `board_detach_image` | 移除一張圖的參照（檔案留在 `assets/`，不會被刪；id 從 `board_view { full: true }` 拿） |
 
-- **掛圖範例**：`board_attach_image { node: "t3-2", path: "/abs/path/loss.png", label: "train loss" }`。同一張圖再掛一次回 `Already attached …`；曲線更新時掛新的一張並用 `label` 標版本（`val loss (step 40k)`），舊的留著。圖片存在資料檔旁的 `assets/<id>.<ext>`，`id` 是內容 sha256 前 16 個 hex；state 只留 `{ id, label, added_at }`（看板每 3 秒輪詢，payload 不隨圖片變大）。
+- **掛圖範例**：`board_attach_image { node: "t3-2", path: "/abs/path/loss.png", label: "train loss" }`。`path` 也可以用相對路徑（從 Session 工作目錄解析，例如 `demo-c5/out/loss.png`），或用 `cwd` 指定絕對基底；解析後的路徑寫在找不到檔案的錯誤訊息裡。同一張圖再掛一次回 `Already attached …`；曲線更新時掛新的一張並用 `label` 標版本（`val loss (step 40k)`），舊的留著。圖片存在資料檔旁的 `assets/<id>.<ext>`，`id` 是內容 sha256 前 16 個 hex；state 只留 `{ id, label, added_at }`（看板每 3 秒輪詢，payload 不隨圖片變大）。
 - **單一資料檔**：`~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。
   atomic 寫入、2-space JSON、附最近 200 筆狀態變更 `events`，可以直接 `cat` 或進 git 備份。
 

@@ -47,7 +47,7 @@ user-invocable: true
 | `board_comments` | `{ node, limit? }` | 讀一個節點的全部留言，新到舊（含 id、時間、作者、mentions、完整多行 body）。`limit` 預設 20、夾在 1–120；`board_view { full: true }` 只看得到留言數 |
 | `board_inbox` | `{ mark?, limit? }` | 全板**未讀的 mention 留言**（有任何 `@名字` 且 `agent_read_at` 還是 null），新到舊。`limit` 預設 20、夾在 1–100；`mark: true` 只把這次回傳的標成已讀，超出 limit 的維持未讀 |
 | `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`）。每個被刪節點會在歷史留下一筆 `to: "deleted"` 事件（cascade 每個節點各一筆） |
-| `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
+| `board_attach_image` | `{ node, path, label, alt?, cwd? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑：絕對路徑照用，相對路徑從**這個 Session 的工作目錄**解析（不是 host process 目錄），也可以用絕對 `cwd` 指定基底；`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
 
 ### 內容檢查：`board_check`（唯讀）
@@ -58,7 +58,7 @@ user-invocable: true
 
 ### 圖片工具的回傳與存放（plugin ≥ 1.15）
 
-- `board_attach_image { node, path, label, alt? }`：`label` **必填**（≤60 字，圖片下方的圖說）；`alt`（≤200 字）只驗證、**不寫進 state**，client 用 `label` 當 alt。成功回 `Attached <id> to <track>/<node> — "<label>" (N images).`；同一張圖再掛一次回 `Already attached …`，不會重複。
+- `board_attach_image { node, path, label, alt?, cwd? }`：`path` 絕對路徑照用；相對路徑從 Session 工作目錄解析（例 `demo-c5/out/loss.png`），不會用 host process 目錄，也可以用絕對 `cwd` 指定基底。`label` **必填**（≤60 字，圖片下方的圖說）；`alt`（≤200 字）只驗證、**不寫進 state**，client 用 `label` 當 alt。成功回 `Attached <id> to <track>/<node> — "<label>" (N images).`；同一張圖再掛一次回 `Already attached …`，不會重複。找不到相對路徑時錯誤會印出你打的字串與解析用的基底。
 - `board_detach_image { node, id }`：`id` 是 16 個小寫 hex；回 `Detached <id> from <track>/<node> (N images).`。只移除參照，**檔案留在磁碟**，沒有 orphan 清理。
 - 檔案在資料檔旁的 `assets/<id>.<ext>`（`id` = sha256(bytes) 前 16 個 hex；`ext` = png/jpg/gif/webp），同 bytes 只存一份、mode 0644。`state.json` 只留 `{ id, label, added_at }`，不存檔名、路徑、MIME 或大小——看板每 3 秒輪詢，payload 才不會隨圖片變大。
 - 頁面用 `GET /exp-board/asset?id=<16 hex>` 讀圖：成功依 magic bytes 回 `image/png|jpeg|gif|webp` 並帶 `nosniff` 與 immutable 快取；非 GET 405、id 格式錯 400、找不到 404。
