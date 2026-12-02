@@ -2699,6 +2699,17 @@ window.__ModuleLoader__.load({
       const [postingComment, setPostingComment] = React.useState(false);
       const [commentError, setCommentError] = React.useState('');
       const commentRef = React.useRef(null);
+      const detailRef = React.useRef(null);
+
+      // The editor opens at minHeight and then grows to the full draft size, so
+      // a long detail never scrolls inside the textarea.
+      React.useEffect(() => {
+        if (!editingDetail) return;
+        const element = detailRef.current;
+        if (!element || !element.style) return;
+        element.style.height = 'auto';
+        element.style.height = `${element.scrollHeight}px`;
+      }, [editingDetail]);
 
       const entries = [];
       list(props.tracks).forEach((each) => {
@@ -2927,6 +2938,7 @@ window.__ModuleLoader__.load({
                 'div',
                 {},
                 h('textarea', {
+                  ref: detailRef,
                   value: detailDraft,
                   maxLength: 4000,
                   'aria-label': t('detail_heading'),
