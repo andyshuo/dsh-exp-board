@@ -398,7 +398,6 @@ describe('board render', () => {
 
       const text = textOf(board.tree);
       assert.match(text, /Fixture board/);
-      assert.match(text, /No nodes in this track yet/);
 
       // five nodes, but the default view shows only the latest done + current.
       const baseline = trackCard(board.tree, 'Baseline');
@@ -436,7 +435,7 @@ describe('board render', () => {
     }
   });
 
-  test('a two-node track is not focused and an empty track still renders', async () => {
+  test('a two-node track stays unfocused and an empty track still renders', async () => {
     const board = await renderBoard(fixtureBoard());
     try {
       const scaling = trackCard(board.tree, 'Scaling');
@@ -447,6 +446,10 @@ describe('board render', () => {
         ['Expand card — Profile', 'Expand card — Scale up'],
         'both nodes of a two-node track render',
       );
+
+      const archive = trackCard(board.tree, 'Archive');
+      assert.ok(archive, 'the empty Archive card exists');
+      assert.match(textOf(archive), /No nodes in this track yet/);
     } finally {
       board.dispose();
     }
