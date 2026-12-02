@@ -73,6 +73,11 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
   lowercase hex characters (the first 16 of the image's sha256), `label` is the caption (≤ 60 chars) and `added_at`
   an ISO timestamp. The bytes do not live in the JSON: they are stored once under `<state dir>/assets/` (see
   "Node images and the asset route"). Attach/detach them with `board_attach_image` / `board_detach_image`.
+- `comments` optional array on a node of
+  `{ id, at, author, kind, body, mentions[], agent_read_at }`, newest 120 kept; `id` is a globally increasing `c<N>`
+  sequence persisted as the board-level `comment_seq`. Written by `board_comment` (agent tools) or
+  `POST /exp-board/comment` (browser, `kind: "human"`); the full model and limits are in "v1.18: comments + browser
+  write path".
 - At most one `active` node per track is the intended convention; the writer does NOT enforce it but reports a
   warning when a second one appears.
 - `events` capped at the newest 200. `updated_at` = time of the last successful write.
@@ -91,7 +96,7 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
 ```json
 {
   "ok": true,
-  "board": { "version": 1, "title": "...", "updated_at": "...", "tracks": [...], "events": [...last 20] },
+  "board": { "version": 1, "title": "...", "comment_seq": 0, "updated_at": "...", "tracks": [...], "events": [...last 20] },
   "file": "/Users/kuotsaishuo/.dsh/experiment-board/state.json",
   "ageMs": 12345,
   "counts": { "done": 0, "active": 0, "blocked": 0, "todo": 0 }
@@ -125,9 +130,10 @@ Registered globally through `ctx.tools.register(...)` exactly like the timeline 
 render: (_a, v) => [{ type:'text', text: v.content }] }`.
 
 1. `board_view` — params `{ track?: string, full?: boolean }`. Content: compact plain-text board (one `summary` line per
-   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node). With `full`
-   unset, a node with images gets ` | N image(s)` appended to its line; `full: true` instead prints
-   `images: <id> "<label>", …` so the ids for `board_detach_image` are reachable from the tool, e.g.
+   node; `full: true` adds `group:`, `depends_on:`, `images:`, `comments:` and the `| `-prefixed `detail` lines under each
+   node). With `full` unset, a node with images gets ` | N image(s)` appended to its line; `full: true` instead prints
+   `images: <id> "<label>", …` so the ids for `board_detach_image` are reachable from the tool. When unread mentioning
+   comments exist, the header gains ` · N unread mention(s)`; `full: true` prints `comments: N (M unread)` under the node, e.g.
 
 ```
 Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 todo)
@@ -140,34 +146,57 @@ Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 t
 Include node ids, status word, title, summary, and `→ next` when set; one blank line between tracks; when the
 board is empty say so and show the `board_add_track` hint. `track` filters to one track (error on unknown id).
 
-2. `board_update` — params `{ node: string(required), status?: enum, summary?: string, next?: string, detail?: string, append_detail?: string }`.
+2. `board_update` — params `{ node: string(required), status?: enum, summary?: string, next?: string, detail?: string, append_detail?: string, group?: string }`.
    `detail` replaces the field (empty clears); `append_detail` appends one block on a new line and keeps the old notes, and
    the merged text must stay within 4000 characters.
-   At least one of status/summary/next must be present. Appends an event when status changes. Content: the
+   At least one of status/summary/next/detail/append_detail/group must be present. Appends an event when status changes. Content: the
    updated single node line, then `Track: <name> — <counts>`; on a duplicate-`active` warning append
    `Warning: <other node id> is also active in this track.`
 
-3. `board_add_node` — params `{ track(required), title(required), id?, after?, status?, summary?, next?, depends_on? }`.
-   `after` = insert after this node id (default append). Auto id when omitted. Content: created node line + board counts.
+3. `board_add_node` — params `{ track(required), title(required), id?, after?, status?, summary?, next?, depends_on?, detail?, group?, parent? }`.
+   `after` = insert after this node id (default append). Auto id when omitted. `parent` names a top-level node in the same
+   track and makes this node one of its sub-steps (one level, #21). Content: created node line + board counts.
 
-4. `board_add_track` — params `{ name(required), goal?, id? }`. Content: `Created track1 — <name>` + counts.
+4. `board_add_track` — params `{ name(required), goal?, group?, id? }`. Content: `Created track1 — <name>` + counts.
 
-5. `board_edit` — params `{ target(required): 'board'|'track'|'node', track?, node?, title?, name?, goal?, before?, after?, depends_on? }`.
-   `target:'board'` needs `title`; `target:'track'` needs `track` plus at least one of `name`/`goal` (empty `goal` clears it);
-   `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`. `track` on a node edit is the
+5. `board_edit` — params `{ target(required): 'board'|'track'|'node', track?, node?, title?, name?, goal?, group?, detail?, before?, after?, depends_on?, parent? }`.
+   `target:'board'` needs `title`; `target:'track'` needs `track` plus at least one of `name`/`goal`/`group` (empty `goal`
+   clears it, empty `group` clears the project label);
+   `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`/`detail`/`group`/`parent`.
+   `parent` sets or clears (empty string) the one-level sub-step parent and must name a top-level node in the destination
+   track. `track` on a node edit is the
    destination track (the node is removed from its old track and inserted at `before`/`after`, else appended);
    `before` and `after` are mutually exclusive and must name a sibling in the destination track, never the node itself.
    `depends_on` replaces the list wholesale (`[]` clears), is validated against every node on the board, and entries that no
    longer exist are dropped with a `Dropped depends_on entries that are no longer on the board …` line. Bumps the node's `updated_at`, appends no
    event (identity/order changes are not status transitions). Content: node line + `Track: …` (+ `Moved <id> from <track>`).
 
-6. `board_delete` — params `{ node?: string, track?: string, cascade?: boolean }`. Exactly one of `node`/`track`. Deleting a node
+6. `board_comment` — params `{ node(required), body(required), author? }`. Appends one comment (`kind: "agent"`) to a node.
+   `body` is `\r\n`/`\r`-normalized, trimmed, multi-line and capped at `MAX_COMMENT_BODY` = 2000 characters; `author` is
+   collapsed to one line, capped at `MAX_COMMENT_AUTHOR` = 40 characters and defaults to `agent`. `@name` runs become
+   `mentions` (lowercase, deduplicated, at most `MAX_MENTIONS` = 8); the node keeps its newest `MAX_COMMENTS_PER_NODE` = 120
+   comments. Content: `Commented on <node> (<author>) — "<body, first 80 chars>" — N comment(s).`, plus `Mentions: …` and,
+   when old comments were trimmed, `Trimmed to the newest 120 comments.` The new comment is `agent_read_at: null` until read.
+
+7. `board_comments` — params `{ node(required), limit? }`. Prints one node's comments newest first: header
+   `Comments on <node> — N total`, then one `c<seq> · <age> · <author>[ · @mentions]` line per comment followed by its
+   body lines prefixed with four spaces. `limit` defaults to 20 and is clamped to 1–120; the header still reports the
+   total. An empty node answers `Comments on <node> — no comments yet.`
+
+8. `board_inbox` — params `{ mark?: boolean, limit?: integer }`. Lists every **unread** comment on the board with at least
+   one mention, newest first: header `Inbox — N unread comment(s) mention(s) an agent` (the true total, not the limited
+   count), then `c<seq> · <age> · <author> · <track>/<node> <title> — <body, first 80 chars>`. `limit` defaults to 20 and is
+   clamped to 1–100. `mark: true` stamps `agent_read_at` on exactly the returned comments and appends
+   `Marked N comment(s) as read.`; comments beyond the limit stay unread. With nothing unread:
+   `Inbox — no unread comments mention an agent.`
+
+9. `board_delete` — params `{ node?: string, track?: string, cascade?: boolean }`. Exactly one of `node`/`track`. Deleting a node
    strips every `depends_on` reference to it board-wide (reported as `Dropped N depends_on reference(s)`). Deleting a track
    requires `cascade: true` when it still has nodes; it removes the track and strips cross-track references to its node ids.
    No undo, no backup file (deletion is limited to rows inside the board JSON). Content: `Deleted <id> <title> from <track>` +
-   pruned-reference note + `Track: …` counts (track deletion reports board counts).
+   pruned-reference note + `Track: …` counts (track deletion reports board counts). A deleted node takes its comments with it.
 
-7. `board_attach_image` — params `{ node(required), path(required), label(required), alt? }`. `path` is resolved on the
+10. `board_attach_image` — params `{ node(required), path(required), label(required), alt? }`. `path` is resolved on the
    host (absolute, or relative to its working directory) and must name a regular, non-empty file of at most
    `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` bytes (4 MiB); the type is sniffed from magic bytes and must be PNG, JPEG,
    GIF or WebP. SVG is refused on purpose (it is a same-origin script vector). `label` (≤ 60 chars) is the caption;
@@ -177,7 +206,7 @@ board is empty say so and show the `board_add_track` hint. `track` filters to on
    no-op. Content: `Attached <id> to <track>/<node> — "<label>" (N images).` or `Already attached <id> …`. Errors:
    unreadable/empty/non-regular file, file > 4 MiB, unsupported type, 9th image on the node.
 
-8. `board_detach_image` — params `{ node(required), id(required: 16 lowercase hex) }`. Removes one reference from the
+11. `board_detach_image` — params `{ node(required), id(required: 16 lowercase hex) }`. Removes one reference from the
    node and leaves the asset file on disk, so another node (or a later re-attach of the same bytes) can keep using the
    id; removing the last reference drops `node.images`. Content: `Detached <id> from <track>/<node> (N images).`
    Errors: unknown node, malformed id, or an id the node does not reference (the error lists the node's known ids).
@@ -726,7 +755,6 @@ full width, grows with its content, and the whole page is the only thing that sc
   vertical scroller.
 - Visual evidence: `docs/evidence/node-detail-scroll-{before,after,after-bottom}.png`, rendered from the real
   `client.js` with React 19 in headless Chrome at 980×900 (light theme).
-
 ## v1.18: create a card on the track page (2026-12-02)
 
 The overview no longer creates nodes. `TrackCard` has no `+` button and no `AddCardForm` render path;
@@ -779,3 +807,98 @@ headless Chrome at 980×1100 (light theme, 2× scale). They use the same fixture
 2-second `rgb(37, 99, 235) solid 2px` outline, the five-second confirmation line, and a root `scrollTop`
 of 371 from `scrollIntoView({ block: 'center' })`. The DSH shell chrome is not part of the capture, and the
 running desktop app/installed plugin was not touched.
+## v1.18: comments + browser write path (2026-12-02)
+
+Issue #18. The host data layer and tools landed as #14, the three `POST` routes as #15, and the three browser
+write surfaces across #16/#17 (create a card, edit the detail, post a comment); `package.json` ships the whole
+feature set as **1.18.0**. The issue text expected a `v1.16` heading, but `v1.16` already names project grouping
+on this sheet, so the section uses the shipped version.
+
+### Comment model
+
+A node may carry `comments[]`; the board carries the global `comment_seq` that numbers them.
+
+```json
+{
+  "id": "c12",
+  "at": "2026-12-02T11:30:00.000Z",
+  "author": "you",
+  "kind": "human",
+  "body": "@agent the loss curve is flat after step 40k\ncan you check the LR?",
+  "mentions": ["agent"],
+  "agent_read_at": null
+}
+```
+
+- **Ids**: `c<seq>` (`COMMENT_ID_PATTERN = /^c[1-9]\d*$/`), allocated from `board.comment_seq` and never reused while
+  stored. `normalizeBoard` raises the sequence to at least the highest stored id so a hand-edited or older file cannot
+  hand out an id that is already visible.
+- **Writing**: only `board_comment` (tools) and `POST /exp-board/comment` (browser) append. Tools write
+  `kind: "agent"` / default `author: "agent"`; the browser route writes `kind: "human"` / default `author: "you"`.
+  `kind` is fixed by the writer, not a request field.
+- **Limits**: `MAX_COMMENT_BODY` = 2000 characters after `\r\n`/`\r` → `\n` and trim; `MAX_COMMENT_AUTHOR` = 40
+  characters after whitespace collapse; `MAX_MENTIONS` = 8; `MAX_COMMENTS_PER_NODE` = 120 per node. Adding a 121st
+  comment drops the oldest and the tool reports `Trimmed to the newest 120 comments.`
+- **Mentions**: parsed from the body with `/(?<![\w.@])@([A-Za-z][A-Za-z0-9_-]{0,31})/gu` — an `@` starts a mention
+  only at the start of the body or after a character that is not a word character, a dot or another `@`. So
+  `a@b.com` and `x@@agent` mention nobody; `@Agent,` mentions `agent`. Names are lowercased, deduplicated and capped
+  at eight. Reading a hand-edited file re-parses `mentions` from `body` and ignores a stored list.
+- **Unread**: `mentions.length > 0 && agent_read_at === null`. An invalid/missing stored timestamp is coerced to
+  `null`, so a malformed value cannot hide an unread mention forever. `board_inbox { mark: true }` stamps
+  `agent_read_at` only on the comments it returned; beyond `limit` stays unread.
+- **Normalization**: `normalizeComments` keeps only valid entries (id matches, non-empty body), drops duplicate ids,
+  re-sorts by sequence and keeps the newest 120; `node.comments` is omitted when empty. A deleted node takes its
+  comments with it; comment ids are not referenced anywhere else, so there is no dangling reference to clean up.
+- **Visibility**: the compact `board_view` prints no comment text — only a header suffix ` · N unread mention(s)`
+  when any unread mention exists (scoped to the filtered track when `track` is set). `full: true` adds
+  `comments: N (M unread)` under the node. Read bodies with
+  `board_comments` (newest first, total in the header) or `board_inbox` (unread mentioning only, board-wide).
+
+### Write routes
+
+Three exact routes are registered next to `GET /exp-board/state` and `GET /exp-board/asset`. All accept only `POST`,
+require `application/json` (a `charset=utf-8` parameter is allowed), reject `sec-fetch-site: cross-site`, pass the
+same `ctx.connection.requestRejection(req)` admission gate first, and cap the body at `MAX_ROUTE_BODY` = 65536 bytes.
+Unknown fields are dropped by `routeInput`; the accepted keys are:
+
+| Route | Body keys | `200` body | Shared validator |
+| --- | --- | --- | --- |
+| `POST /exp-board/node` | `track`, `title` (required); `status`, `summary`, `next`, `detail`, `group`, `parent`, `after` | `{ ok:true, track:<track id>, node:<node> }` | `createNode`, exactly `board_add_node` |
+| `POST /exp-board/detail` | `node`, `detail` | `{ ok:true, node }` | `setNodeDetail`, `board_update`'s replacement (empty clears) |
+| `POST /exp-board/comment` | `node`, `body`; `author` | `{ ok:true, comment }` | `appendComment`, `kind:"human"`, default author `you` |
+
+Validator and body failures use the shared `{ ok:false, error:{ code, message } }` envelope with
+`cache-control: no-store`; the admission gate and the wrong-method answer end with an empty body:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `200` | — | write succeeded (`application/json; charset=utf-8`) |
+| `400` | `invalid` | body is not valid JSON, read/aborted failure, or a validator error (message identical to the tool's) |
+| `401` / other | — | the connection-policy gate rejected the request; the gate's status (non-numeric mapped to `403`), empty body |
+| `403` | `forbidden` | `sec-fetch-site: cross-site` |
+| `404` | `not_found` | unknown track or node (`BoardTargetError`) |
+| `405` | — | any method other than `POST`; `allow: POST`, empty body |
+| `413` | `too_large` | body larger than 65536 bytes; the request is destroyed after the response |
+| `415` | `unsupported_media` | content type is not `application/json` (optionally `charset=utf-8`) |
+
+### Shared write path and race rule
+
+The browser and the agent tools write the **same** file through the **same** `writeState`. The browser cannot
+write JSON directly: every route validates through the shared host validator (`createNode`, `setNodeDetail`,
+`appendComment`), so a route write and a tool write enforce identical limits and error strings.
+
+- Every handler first `await`s the complete request body (bounded, 64 KiB), then runs **one synchronous block**:
+  `readBoardOrFail()` → validate/mutate → `writeState()`. No `await` may be inserted between the read and the
+  write; a second request that arrives while the first is still buffering its body must not be overwritten with a
+  stale board. The tools follow the same read → mutate → write synchronously, so tool calls cannot interleave
+  either. There is still no cross-process lock — the one Host process is the only writer.
+- `tests/host/routes.test.js` pins this: two route writes paused mid-body, a tool call in between, then both bodies
+  finish; every write survives exactly once.
+- No optimistic UI: after a successful route call the client asks the panel to refresh, and the existing 3 s poll
+  repaints from the host. The POST response is not merged into local state.
+
+### Verification
+
+`npm test` (`node --test`) on the docs-only branch: **146 pass, 0 fail** (Node v26.3.0); the comment and route
+behaviour itself is covered by `tests/host/comments.test.js` and `tests/host/routes.test.js` (added by #14/#15),
+not by this change.

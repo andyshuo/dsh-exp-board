@@ -7,16 +7,17 @@ user-invocable: true
 
 # 實驗看板(Experiment Board)
 
-> skill v1.15 · plugin `@local/dsh-exp-board` ≥ 1.15（圖片工具自 1.15 起；1.14.3 及以前只有文字）· 資料檔 `~/.dsh/experiment-board/state.json`
+> skill v1.18 · plugin `@local/dsh-exp-board` ≥ 1.18（留言／提及自 1.17 起、頁面寫入自 1.18 起，圖片自 1.15 起；1.14.3 及以前只有文字）· 資料檔 `~/.dsh/experiment-board/state.json`
 
 左側欄(工作區清單上方)的看板圖示，點開是整頁，三層：**看板頁**(全部 track 鳥瞰；每條線預設只顯示「最近完成 → 目前進行」兩張卡，點「顯示全部」才展開整條) → **track 頁**(點 track 標題：目標、這條線的依賴關係圖（由上往下堆疊，不用左右滾）——圖下不再重複節點列，點卡片就是節點頁——加上狀態歷史) → **節點頁**(點節點：summary、多行 detail、下一步/blocker、依賴與被依賴、狀態時間軸)。
 
-單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面八個工具改它，不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
+單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面十一個工具改它；使用者則是從頁面寫入（新增卡片、改 detail、留言），不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
 
 ## 什麼時候一定要用
 
 - 使用者交代一件會跨多個階段、或多條實驗線、或跨多次 session 的實驗(訓練、評估、scaling、資料前處理、I/O 瓶頸、多視角 pipeline…)→ 先建 track 與階段節點，之後每次推進都更新。
 - 每次要回覆使用者「實驗進度」之前 → 先 `board_view` 確認現況，不要憑記憶講。
+- **每次準備回覆使用者之前（任何回覆，不只實驗進度）→ 先 `board_inbox`**：看板上可能有人留言給你，沒讀就等於漏接使用者指令。
 - 遇到卡住(OOM、bug、資料缺失、等外部資源、等別人)→ 立刻把該節點改成 `blocked`，blocker 寫進 `next`。
 - 一個階段完成且可驗收 → `done`；開始下一階段 → 把那個節點改成 `active`。
 
@@ -25,21 +26,24 @@ user-invocable: true
 ## 資料模型
 
 - track：`id`(`track1`…)、`name`、`goal`、`group`（選填專案名，≤40 字）。
-- node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`、`images[]`（`{ id, label, added_at }`，每節點最多 8 張，用 `board_attach_image` 掛）。
+- node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`、`images[]`（`{ id, label, added_at }`，每節點最多 8 張，用 `board_attach_image` 掛）、`comments[]`（`{ id, at, author, kind, body, mentions[], agent_read_at }`，每節點最新 120 則；用留言工具讀寫，不要自己改）。
 - status：`done` | `active` | `blocked` | `todo`；`board_add_node` 不給 `status` 就是 `todo`。
 - **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
 - **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
-- 資料檔裡另有 `version`、看板 `title`、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
+- 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
 
-## 工具（六個文字工具 + 兩個圖片工具）
+## 工具（九個文字工具 + 兩個圖片工具）
 
 | 工具 | 參數 | 用途 |
 | --- | --- | --- |
-| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `depends_on` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
+| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `group`、`depends_on`、`images`、`comments` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
 | `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組 |
-| `board_add_node` | `{ track, title, id?, after?, status?, summary?, next?, depends_on?, detail?, group? }` | 新增階段節點（`status` 預設 `todo`；`depends_on` 與 `group` 都能在建立時指定） |
+| `board_add_node` | `{ track, title, id?, after?, status?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`depends_on` 與 `group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
 | `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group` |
-| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group? }` | 改名、換 track、調順序、換依賴、換分組（`target: "track"` 改專案 group，`target: "node"` 改卡片 group）。`target` **必填** |
+| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group?, parent? }` | 改名、換 track、調順序、換依賴、換分組、改子步驟父節點（`parent: ""` 清除）。`target` **必填** |
+| `board_comment` | `{ node, body, author? }` | 在節點留一則留言（plugin ≥ 1.18）。`body` 去頭尾空白、可多行、≤2000 字；`author` ≤40 字、預設 `agent`；`@名字` 會解析成 mention（最多 8 個、轉小寫） |
+| `board_comments` | `{ node, limit? }` | 讀一個節點的全部留言，新到舊（含 id、時間、作者、mentions、完整多行 body）。`limit` 預設 20、夾在 1–120；`board_view { full: true }` 只看得到留言數 |
+| `board_inbox` | `{ mark?, limit? }` | 全板**未讀的 mention 留言**（有任何 `@名字` 且 `agent_read_at` 還是 null），新到舊。`limit` 預設 20、夾在 1–100；`mark: true` 只把這次回傳的標成已讀，超出 limit 的維持未讀 |
 | `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`） |
 | `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
@@ -97,6 +101,28 @@ board_edit { target: "node", node: "t2-2", depends_on: ["t1-2"] }
 - `Error: Track track4 still has 2 nodes. Delete them with board_delete { node, … } or pass "cascade": true …`
 - `Error: board_update node "t9-9" not found…` → 先 `board_view` 拿正確 id。
 - `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` → 你的依賴成環了；改 `depends_on` 讓圖是單向的（分支可以，環不行）。
+- `Error: board_comment "body" must not be empty.` → 去頭尾空白後是空的；正文至少要有字。
+- `Error: board_comment "body" is 2001 characters; a comment is at most 2000 characters.` → 留言太長，裁短或把長內容放 `detail`。
+- `Error: board_comment "author" is 41 characters; an author name is at most 40 characters.`
+- `Error: Unknown node "t9-9".` → 先 `board_view` 拿正確節點 id。
+- `Error: "t1-1" has sub-steps and cannot become a sub-step itself.` → 這張卡底下還有子步驟，不能同時當別人的子步驟；先處理它的子步驟。
+- `Error: "t1-1" still has sub-steps: t1-2, t1-3. Delete them first with board_delete { node, … } or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.` → 先刪子步驟，或把子步驟的 `parent` 清掉。
+- `Error: "t1-1" is already a sub-step; only one level of sub-steps is allowed.` → 父節點本身已是子步驟；子步驟只能一層。
+
+## 別人可能會在看板上寫字給你（留言與 inbox）
+
+plugin ≥ 1.18 起，使用者可以直接從頁面新增卡片、編輯自己的 detail、在節點頁留言，也可以在留言裡打 `@agent`。這些寫入和你的工具改的是**同一份** `state.json`：不用另外去讀網頁，也**不要**手改 JSON。
+
+- **`board_inbox` 是全 board 的未讀提及**：任何 `@名字`（不只 `@agent`）且還沒被讀過的留言，新到舊。每行長相：
+  `c4 · 12m ago · you · track1/t1-2 Train Baseline — @agent 看一下 loss 曲線`。
+- **每次準備回覆使用者之前，先跑一次 `board_inbox`**（不是只有實驗進度問題才跑）。有未讀就把它當成使用者的指令／問題讀過再回；回覆時用**一行**交代「看板上還有 N 條未讀」。真的處理完再用 `board_inbox { mark: true }` 蓋已讀——它只標這次回傳的留言，超出 `limit` 的維持未讀。
+- **讀某個節點的全部留言**用 `board_comments { node }`（預設 20 筆、最多 120）；`board_view { full: true }` 只在節點下多印 `comments: N (M unread)`，看不到內容。
+- **要回覆使用者時，把結論用 `board_comment { node, body }` 寫回那個節點**，讓使用者在頁面上看得到；**不要**只在對話裡講。適用於裁決、下一步、回答 `@agent` 的問題，不是每句閒聊。
+- 使用者在頁面上的留言會存成 `kind: "human"`、預設 `author: "you"`；你用工具寫的是 `kind: "agent"`、預設 `author: "agent"`（`author` 可覆寫、≤40 字）。
+- 留言 `body`：去頭尾空白、可多行、**≤2000 字**；每個節點只留**最新 120 則**，id 是全域遞增的 `c1`、`c2`…，刪節點時一起消失。
+- **mention 規則**：`@` 後面接英文字母開頭、最多 32 字（可含數字、`_`、`-`），且 `@` 的前一個字元不能是文字、`.` 或 `@`——所以 `a@b.com`、`x@@agent` 不算，`@Agent,` 算 `agent`。轉小寫、去重、最多 8 個。
+- **未讀的定義**：這則留言有 mention，且 `agent_read_at` 還是 `null`。沒有 mention 的留言不進 inbox，但仍可用 `board_comments` 讀到。
+- 三層分工：**數字／條件放 `detail`（≤4000 字）、趨勢放 `images`、來回討論放留言（≤2000 字）**；不要把同一段話貼在三個地方，也不要把 raw log 貼進留言。
 
 ## 分支與多對多連線
 
@@ -213,8 +239,9 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 **5. 回覆使用者之前（每次都一樣）**
 
 1. `board_view` 確認現況（真的要看細節才 `board_view { track }` 或 `full: true`）。
-2. 開頭**三行**講高層：哪條線在做什麼、卡在哪、下一步。細節留在看板與 `detail`，不要貼 raw log。
-3. 結尾若狀態有變，再確認一次已寫入（寫入工具的回傳就是證據，見最後一節）。
+2. `board_inbox` 看有沒有未讀提及；有就當使用者指令讀過再回，並用一行交代「看板上還有 N 條未讀」；處理完再 `mark: true`。
+3. 開頭**三行**講高層：哪條線在做什麼、卡在哪、下一步。細節留在看板與 `detail`，不要貼 raw log；結論用 `board_comment` 寫回節點。
+4. 結尾若狀態有變，再確認一次已寫入（寫入工具的回傳就是證據，見最後一節）。
 
 **6. 什麼時候不要用看板**
 
@@ -231,6 +258,8 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 6. **不要刪使用者沒叫你刪的東西**：`board_delete` 只用在建錯的節點、重構看板、或使用者明確要求。刪 track 前先 `board_view` 確認。
 7. **`detail` 是累積的深層紀錄，用 `append_detail` 加，不要用 `detail` 整欄覆蓋**（覆蓋是靜默的、救不回來）；只有要把整段筆記重寫/清空時才用 `detail`。
 8. **有結果數據就寫進 `detail`，有趨勢就掛一張圖**：數字 + 條件 + 解讀，然後 `board_attach_image`；不要讓結果只活在 log 檔或對話裡（見「結果數據與視覺化」）。
+9. **三層分工**：數字與條件放 `detail`（≤4000）、趨勢放 `images`、來回討論放留言（≤2000）；`summary`/`next` 仍是一句 ≤280。不要把同一段話貼在三個地方。
+10. **一層子步驟只用 `parent`，不要用 `depends_on` 假裝包含關係**：`depends_on` = 依賴順序；`parent` = 這張卡屬於哪張卡。父節點必須是同一 track 的頂層節點；有子步驟的節點不能再當別人的子步驟。
 
 ## 建議流程
 
@@ -257,15 +286,16 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 **回覆使用者之前**
 
 1. `board_view`（真的要細節才 `board_view { track }` 或看 detail）。
-2. 開頭三行講高層：哪條線在做什麼、卡在哪、下一步。細節留在看板與 log，不要貼 raw log。
+2. `board_inbox`：有未讀提及就讀完再回，回覆帶一行未讀數，處理完 `mark: true`。
+3. 開頭三行講高層：哪條線在做什麼、卡在哪、下一步。細節留在看板與 log，不要貼 raw log。
 
 ## 看板在哪、怎麼讓使用者看到
 
 - Plugin：`@local/dsh-exp-board`（原始碼 `/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board`）。
 - GUI：左側欄(工作區清單上方)看板圖示 → 整頁；看板每 3 秒輪詢，所以**你呼叫完工具後使用者不用做任何事**，最多重新整理一次頁面。
-- 你想確認寫進去了：`board_view { full: true }` 會多印 `depends_on` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
-  依賴一行 `  depends_on: t1-2`；沒有 `detail`／`depends_on` 的節點就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
-  最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
+- 你想確認寫進去了：`board_view { full: true }` 會多印 `depends_on`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
+  依賴一行 `  depends_on: t1-2`、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
+  精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會縮排在父節點下面、父節點行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
 - **狀態歷史（events）沒有工具能讀**：`board_view` 看不到，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。
 - 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
   - `board_add_track` → `Created track4 — <name>` ＋ `Board: … nodes (…)`
@@ -273,3 +303,6 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
   - `board_update` / `board_edit` → 該節點一行 ＋ **該 track** 統計 `Track: <name> — N nodes (…)`（warning 接在這行後面）
   - `board_delete` → `Deleted track4 — <name> (3 nodes)`（單數 `(1 node)`；或 `Deleted t4-1 Title from <track>`）＋
     可能多兩行 `Removed N history entries for its nodes.` / `Removed 1 history entry for t4-1.` 與 `Dropped 1 depends_on reference to its nodes.` ＋ `Board: …`
+  - `board_comment` → `Commented on t1-2 (agent) — "<body 前 80 字>" — N comments.`，有 mention 再加一行 `Mentions: agent`，超過 120 則加 `Trimmed to the newest 120 comments.`
+  - `board_comments` → `Comments on t1-2 — N total`（空節點 `… — no comments yet.`），下面每則 `c2 · 12m ago · you · @agent` ＋ 四空格縮排的多行 body
+  - `board_inbox` → `Inbox — N unread comments mention an agent` ＋ 每則 `c4 · 12m ago · you · track1/t1-1 Data Prep — <body 前 80 字>`；`mark: true` 再加 `Marked N comments as read.`；沒有未讀是 `Inbox — no unread comments mention an agent.`

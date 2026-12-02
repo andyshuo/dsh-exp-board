@@ -22,21 +22,27 @@ Track 2: Dataset B (Scaling)
 - **卡片分組（組框）**：節點可帶 `group`（≤40 字，例如「Phase 1」「Baseline」「Ablation」）。同一個 group 的卡片會被框在同一個**分組框**裡，框上有標題、節點數與狀態計數，可以**整框折疊**；沒設 group 的節點落在最後的「未分組」框。DAG 在每個框內各自排版，箭頭照樣跨框量測，所以「上一階段 → 下一階段」的連線不會被框切斷。
 - **專案分組（track 分組）**：track 也可帶 `group`（≤40 字，例如 `C1`、`C2`）。同一個 group 的 track 會收在一個**可折疊的專案標題**下（標題顯示 group 名稱、track 數與折疊箭頭），沒設 group 的 track 落在最後的「未分組」區；整張板都沒有 group 時維持原本的平面多欄 grid，所以分組是 opt-in、不影響舊看板。
 - **分支與多對多連線**：一個節點可以同時指向多個節點（分支）、也可以被多個節點指向（匯合）；`depends_on` 可以指向任何 track 的節點。工具會拒絕成環的依賴（`would create a cycle`），看板永遠是單向的 DAG。
+- **子步驟（`parent`，只有一層）**：子步驟用 `parent` 表達一層，父節點必須是同一 track 的頂層節點；有子步驟的節點不能變成別人的子步驟，也不能在還有子步驟時被刪除（先刪子步驟，或用 `board_edit { target: "node", node: <child>, parent: "" }` 清掉）。`parent` 表達「這張卡屬於哪張卡」，`depends_on` 表達「依賴順序」，兩者可以並存。
 - **三層頁面深度（breadcrumb + 返回上一層）**：
   1. **看板頁**：全部 track 的鳥瞰圖；
   2. **track 頁**（點 track 標題）：目標、狀態統計、**這條線的完整依賴關係圖**（每張mini卡有標題、狀態、更新時間），加一句提示，加上這條線的狀態變更歷史——節點列已移除，因為圖上點一張卡就能進去看全文；
   3. **節點頁**（點節點）：狀態、summary、**多行詳細記錄（detail）**、下一步／blocker、它依賴誰、誰依賴它、以及這個節點的狀態時間軸（含待在前一個狀態多久）。
   節點頁的 detail 是這次新增的「深層資訊」：可以寫試過什麼、決策、關鍵數字、失敗模式，上限 4000 字、保留換行。
 - **節點頁可以掛圖片（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；節點頁在 detail 之後顯示圖片與圖說，卡片與展開面板不顯示縮圖。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
-- **八個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
+- **你也可以直接在頁面上寫**：track 頁標題旁的 `+ 新增卡片` 可以新增卡片（表單會顯示 Track 名稱，標題、狀態、一句摘要）；新增成功會把新卡標藍框 2 秒、滾到它，並在 5 秒內顯示「已建立 …・位置：本 track 最後」。節點頁的 `編輯` 可以改自己的 detail；節點頁下方可以留言，輸入 `@agent` 就會進 agent 的 inbox。留言會以你的名字（`kind: "human"`、author `you`）和 agent 的留言存在同一份資料裡，頁面每 3 秒輪詢看到最新內容。
+  提醒：`@agent` **不是即時推送**——agent 是在每次回覆前用 `board_inbox` 讀取，所以回覆時會順便帶到你留的話；沒有 agent 在跑的時候，留言會維持未讀。
+- **十一個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
 
 | 工具 | 用途 |
 | --- | --- |
 | `board_view` | 讀整張板子（可只讀一個 track），回傳緊湊文字；`full: true` 連 `detail` 與依賴一起看 |
 | `board_update` | 更新某節點的 `status` / `summary` / `next` / `detail` / `append_detail`（`detail` 覆蓋、`append_detail` 附加，上限 4000 字） |
-| `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、可一起寫入 `detail`；會蓋 `created_at`） |
+| `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的頂層父節點做子步驟、可一起寫入 `detail`；會蓋 `created_at`） |
 | `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤） |
-| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `detail`、改 track 的專案 `group`、改節點卡片的 `group` |
+| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `parent`（一層子步驟，`""` 清除）、改 `detail`、改 track 的專案 `group`、改節點卡片的 `group` |
+| `board_comment` | 在節點留一則留言（`body` ≤2000 字、可多行；`author` ≤40、預設 `agent`；`@名字` 解析成 mention） |
+| `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |
+| `board_inbox` | 全板未讀的 mention 留言（有 `@名字` 且還沒被讀），新到舊；`mark: true` 把這次回傳的標已讀 |
 | `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點的狀態歷史） |
 | `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存） |
 | `board_detach_image` | 移除一張圖的參照（檔案留在 `assets/`，不會被刪；id 從 `board_view { full: true }` 拿） |
@@ -51,7 +57,7 @@ Track 2: Dataset B (Scaling)
 
 在 DSH Desktop 的 Plugin Manager 用「安裝 bundle」指向這個目錄，或在對話裡請 agent 呼叫
 `plugin_manager({ action: 'install_bundle', target: '/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board' })`。
-裝好後重新整理頁面，左側欄（工作區清單上方）會多一個看板圖示，點它就切到整頁看板；agent 端會多出八個 `board_*` 工具。
+裝好後重新整理頁面，左側欄（工作區清單上方）會多一個看板圖示，點它就切到整頁看板；agent 端會多出十一個 `board_*` 工具。
 
 ## Agent 怎麼學會用它(skill)
 
@@ -59,7 +65,8 @@ Track 2: Dataset B (Scaling)
 `~/.dsh/skills/experiment-board/SKILL.md`。DSH 會即時掃描這個目錄，新開的 session 在 skill 目錄裡就看得到
 `experiment-board`；agent 在「實驗跨多階段、要回報實驗進度、遇到 OOM／卡住」時會自己載入，裡面有：
 
-- 八個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`、圖片）；
+- 十一個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`、圖片、留言）；
+- 留言與 inbox 規則：`@agent`／`@名字` 的解析、未讀的定義，以及**每次回覆前先跑 `board_inbox`** 的動作規範；
 - 寫法紀律：`summary` 一句狀態（≤280 字、帶一個關鍵數字）、`next` 一定是動作或 blocker、
   `detail` 才放深層紀錄（≤4000 字、多行、不准貼 raw log）、一個節點＝一個可驗收階段；
 - 流程：建立看板 → 推進階段 → 卡住改 blocked → 回覆使用者前先 `board_view` 並用三行高層摘要開頭；
@@ -89,8 +96,8 @@ Track 2: Dataset B (Scaling)
 
 ## 檔案
 
-- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、八個工具
-- `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢
+- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、三個寫入 `POST`（node／detail／comment）、十一個工具
+- `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢、新增卡片、detail 編輯、留言 composer
 - `locale/{en,zh}.json` — 外掛在 Plugin Manager 的標題與說明
 - `docs/DETAIL.md` — 實作細節與邊界情況
 
