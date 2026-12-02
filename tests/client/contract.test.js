@@ -1084,7 +1084,7 @@ describe('track-page card creation', () => {
 
   /** Open the add-card form on a track page and return the flushed tree. */
   function openAddForm(board, trackPage) {
-    const add = labelledStarting(trackPage, 'Add card to ');
+    const add = labelledStarting(trackPage, 'Add a card — ');
     assert.equal(add.length, 1, 'the track page has exactly one add-card button');
     return { tree: board.click(add[0]), add: add[0] };
   }
@@ -1097,7 +1097,7 @@ describe('track-page card creation', () => {
         0,
         'no inline add-card form on the overview',
       );
-      assert.equal(labelledStarting(board.tree, 'Add card to ').length, 0);
+      assert.equal(labelledStarting(board.tree, 'Add a card').length, 0);
       assert.equal(labelled(board.tree, 'Add a card').length, 0);
     } finally {
       board.dispose();
@@ -1111,10 +1111,10 @@ describe('track-page card creation', () => {
       const opened = openAddForm(board, trackPage);
 
       assert.equal(opened.add.props['aria-expanded'], 'false');
-      assert.equal(opened.add.props['aria-label'], 'Add card to “Baseline”');
+      assert.equal(opened.add.props['aria-label'], 'Add a card — Baseline');
       assert.match(textOf(opened.add), /Add a card/);
 
-      const button = labelledStarting(opened.tree, 'Add card to ')[0];
+      const button = labelledStarting(opened.tree, 'Add a card — ')[0];
       assert.equal(button.props['aria-expanded'], 'true');
       const form = findAll(opened.tree, (element) => element.props && element.props['data-add-card']);
       assert.equal(form.length, 1, 'the form is rendered above the dependency map');
@@ -1241,9 +1241,9 @@ describe('track-page card creation', () => {
     });
     try {
       const trackPage = openBaseline(board, '開啟 track 頁面 — ');
-      const add = labelledStarting(trackPage, '新增卡片到');
+      const add = labelledStarting(trackPage, '新增卡片 — ');
       assert.equal(add.length, 1);
-      assert.equal(add[0].props['aria-label'], '新增卡片到「Baseline」');
+      assert.equal(add[0].props['aria-label'], '新增卡片 — 「Baseline」');
       const opened = board.click(add[0]);
       assert.match(textOf(opened), /\+ 新增卡片/);
       const form = findAll(opened, (element) => element.props && element.props['data-add-card'])[0];
@@ -1262,6 +1262,126 @@ describe('track-page card creation', () => {
       board.click(create);
       const settled = await board.settle();
       assert.match(textOf(settled), /已建立 t1-3「新卡片」· 位置：本 track 最後/);
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('label in name (WCAG 2.5.3)', () => {
+  /**
+   * The visible label of a control whose whole content is plain text. Leading
+   * and trailing decoration glyphs (`+`, chevrons, em arrows) are not words.
+   */
+  function plainVisibleLabel(node) {
+    const children = node.props && Array.isArray(node.props.children) ? node.props.children : [];
+    if (children.length === 0) return '';
+    if (!children.every((child) => child && child.type === '#text')) return '';
+    return children
+      .map((child) => child.text)
+      .join(' ')
+      .replace(/\s+/gu, ' ')
+      .replace(/^[+\u2039\u203a\u25b8\u25be\u2715\u2192\s]+|[+\u2039\u203a\u25b8\u25be\u2715\u2192\s]+$/gu, '')
+      .trim();
+  }
+
+  /** Buttons and links that carry both an aria-label and a plain visible label. */
+  function labelledTextControls(tree) {
+    const controls = [];
+    walk(tree, (node) => {
+      if (!node.props || typeof node.props['aria-label'] !== 'string') return;
+      const isControl =
+        node.type === 'button' ||
+        node.type === 'a' ||
+        node.props.role === 'button' ||
+        node.props.role === 'link';
+      if (!isControl) return;
+      const visible = plainVisibleLabel(node);
+      if (visible) controls.push({ visible, ariaLabel: node.props['aria-label'] });
+    });
+    return controls;
+  }
+
+  /** WCAG 2.5.3: the accessible name contains the visible label text. */
+  function assertLabelInName(tree, page) {
+    const offenders = labelledTextControls(tree).filter(
+      ({ visible, ariaLabel }) => !ariaLabel.includes(visible),
+    );
+    assert.deepEqual(offenders, [], `${page}: every aria-label contains its visible text`);
+  }
+
+  function openTrack(board, prefix) {
+    const link = labelled(board.tree, `${prefix}Baseline`);
+    assert.equal(link.length, 1, 'the Baseline track link is on the board');
+    return board.click(link[0]);
+  }
+
+  /** The add-card control, found by its visible words rather than its label. */
+  function addCardControl(trackPage, visible) {
+    const matches = findAll(
+      trackPage,
+      (node) => node.type === 'button' && textOf(node).includes(visible),
+    );
+    assert.equal(matches.length, 1, `one "${visible}" button on the track page`);
+    return matches[0];
+  }
+
+  test('the track add button starts with the visible "Add a card", then names the track', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = openTrack(board, 'Open track page — ');
+      const add = addCardControl(trackPage, 'Add a card');
+      assert.equal(add.props['aria-label'], 'Add a card — Baseline');
+      assert.match(textOf(add), /Add a card/);
+      assert.ok(add.props['aria-label'].startsWith('Add a card'), 'the visible words come first');
+      assert.ok(add.props['aria-label'].includes('Baseline'));
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the Chinese track add button starts with 新增卡片 and quotes the track', async () => {
+    const board = await renderBoard(fixtureBoard(), { locale: 'zh' });
+    try {
+      const trackPage = openTrack(board, '開啟 track 頁面 — ');
+      const add = addCardControl(trackPage, '新增卡片');
+      assert.equal(add.props['aria-label'], '新增卡片 — 「Baseline」');
+      assert.match(textOf(add), /新增卡片/);
+      assert.ok(add.props['aria-label'].startsWith('新增卡片'), 'the visible words come first');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('every plain-text control on the English pages keeps its visible label in the name', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const overview = board.tree;
+      const trackPage = openTrack(board, 'Open track page — ');
+      const addForm = board.click(addCardControl(trackPage, 'Add a card'));
+      const nodePage = board.click(labelled(trackPage, 'Open node page — Tune schedule')[0]);
+
+      assertLabelInName(overview, 'board page');
+      assertLabelInName(trackPage, 'track page');
+      assertLabelInName(addForm, 'add-card form');
+      assertLabelInName(nodePage, 'node page');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('every plain-text control on the Chinese pages keeps its visible label in the name', async () => {
+    const board = await renderBoard(fixtureBoard(), { locale: 'zh' });
+    try {
+      const overview = board.tree;
+      const trackPage = openTrack(board, '開啟 track 頁面 — ');
+      const addForm = board.click(addCardControl(trackPage, '新增卡片'));
+      const nodePage = board.click(labelled(trackPage, '開啟節點頁面 — Tune schedule')[0]);
+
+      assertLabelInName(overview, 'board page');
+      assertLabelInName(trackPage, 'track page');
+      assertLabelInName(addForm, 'add-card form');
+      assertLabelInName(nodePage, 'node page');
     } finally {
       board.dispose();
     }

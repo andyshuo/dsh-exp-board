@@ -334,7 +334,8 @@ mutation paths, and a hand-edited file is normalized on read.
   history from `events` (newest first, at most 30 entries). A deletion event (`to: 'deleted'`) is shown as
   `Done → 已刪除` (`Deleted` in English), never as a move back into Todo.
 - **Create a card (track page, v1.18)**: the track page header carries a `+ 新增卡片` button
-  (`+ ${t('add_card')}`, localized `aria-label` `add_card_in` with the track name, `aria-expanded`) that opens
+  (`+ ${t('add_card')}`, localized `aria-label` `add_card_in` with the visible text first and the track
+  name after, `aria-expanded`) that opens
   `AddCardForm` above the node graph. Its first line is always `Track: <name>`; it has a required title
   (`maxLength` 160), a status select (default `todo`), and an optional summary (`maxLength` 280). `Enter` submits,
   `Esc`/Cancel closes, and the submit button is disabled while the title is blank or the POST is in flight. It

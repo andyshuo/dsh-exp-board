@@ -1499,3 +1499,37 @@ fixture, revision pair (`origin/main` 94095db vs this branch) and viewport: a bo
 
 **Verification** — `node --check index.js`, `node --check client.js`, `node --test`: **285 pass, 0 fail**
 (267 on the rebased `main` at 94095db + 18 new: 13 host, 5 client).
+
+## WCAG 2.5.3 label in name: the add-card label leads with its visible text (#52) (2026-12-03)
+
+The track page's `+ Add a card` / `+ 新增卡片` button announced `Add card to “<track>”` /
+`新增卡片到「<track>」` as its accessible name. A voice-control user saying the visible words
+("Add a card") could not reach it: `Add a card` is not a substring of `Add card to …`. The label is now
+`Add a card — <track>` / `新增卡片 — 「<track>」`: the visible text first, the track name as the supplement.
+
+- Only the two localized `add_card_in` templates change; `aria-label` and `title` still go through
+  `tpl(t('add_card_in'), { name })`. No visible copy changes.
+- Scan of the rest of the panel: every other interactive control with a plain visible label already has
+  that text in its accessible name (Refresh, Back, filter/collapse-all, show-all/focus-only, map fold rows
+  and all-levels button, notify chip, orphan-image toggle); icon-only controls keep a descriptive label and
+  have no visible text to include. Card/tile controls with `role="button"` name the node/track title, which
+  is their visible label; their full rendered card text (status, age, summary) is deliberately not part of
+  the accessible name. No other label needed a change.
+- Tests: four new cases in the `label in name (WCAG 2.5.3)` suite of `tests/client/contract.test.js`: the
+  English and Chinese add buttons start with their visible words and then name the track; and a scan of the
+  board, track, add-form and node pages in both locales finds no plain-text control whose `aria-label` drops
+  its visible label. The existing add-card assertions now pin `Add a card — Baseline` /
+  `新增卡片 — 「Baseline」`.
+- Red→green: with the old templates the four new cases are **0 pass / 4 fail** (the scan reports
+  `{ visible: "Add a card", ariaLabel: "Add card to “Baseline”" }`); with the new templates they are
+  **4 pass / 0 fail**.
+- Verification: `node --check client.js`; `npm test` on Node v26.3.0 → **289 pass, 0 fail**
+  (285 on the rebased `main` 1087a83 + 4 new client cases).
+- Visual evidence: `docs/evidence/label-in-name-{before,after}.png`, rendered from the real `client.js` for
+  `main` 1087a83 and this branch with the committed stub React into static HTML, screenshotted in headless
+  Chrome at 980×1100 (light theme, 2× scale) with the clock frozen. The two captures are byte-identical
+  (`sha256 266400e6…a992fb`) because the change is non-visual by design: the visible header, wording and
+  layout do not move. The actual change is the accessible name, recorded from Chrome's
+  `Accessibility.getFullAXTree` in `docs/evidence/label-in-name-ax.txt`: the track-page button changes from
+  `Add card to “Baseline”` to `Add a card — Baseline` (zh: `新增卡片到「Baseline」` →
+  `新增卡片 — 「Baseline」`) and every other button name is unchanged.
