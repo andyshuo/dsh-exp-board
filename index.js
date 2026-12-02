@@ -44,6 +44,7 @@ const ROUTE_EVENT_LIMIT = 20;
 const MAX_TEXT = 280;
 const MAX_DETAIL = 4000;
 const MAX_GROUP = 40;
+const MAX_PARENT = 40;
 const MAX_TITLE = 160;
 const MAX_GOAL = 400;
 const MAX_LISTED_IDS = 40;
@@ -102,6 +103,12 @@ function normalizeDetail(value) {
 function normalizeGroup(value) {
   const group = collapse(value);
   return group.length > MAX_GROUP ? group.slice(0, MAX_GROUP) : group;
+}
+
+/** Stored `parent`: trimmed; over-long ids are truncated so hand-edited files load. */
+function normalizeParent(value) {
+  const parent = value.trim();
+  return parent.length > MAX_PARENT ? parent.slice(0, MAX_PARENT) : parent;
 }
 
 /**
@@ -277,6 +284,7 @@ function normalizeNode(raw, index) {
   const updatedAt = text(node.updated_at) || null;
   const detail = normalizeDetail(text(node.detail));
   const group = normalizeGroup(text(node.group));
+  const parent = normalizeParent(text(node.parent));
   const normalized = {
     id: text(node.id) || `node-${index + 1}`,
     title: text(node.title) || text(node.id) || `Node ${index + 1}`,
@@ -288,6 +296,7 @@ function normalizeNode(raw, index) {
   };
   if (detail !== '') normalized.detail = detail;
   if (group !== '') normalized.group = group;
+  if (parent !== '') normalized.parent = parent;
   const images = normalizeImages(node.images);
   if (images.length > 0) normalized.images = images;
   const comments = normalizeComments(node.comments);
@@ -706,6 +715,58 @@ function parseGroup(value, label, field = 'group') {
   return group;
 }
 
+/**
+ * One `parent` value: a node id of at most 40 characters, trimmed. An empty
+ * string clears the field; an over-long id is rejected rather than truncated.
+ */
+function parseParent(value, label) {
+  if (typeof value !== 'string') throw new Error(`${label} "parent" must be a string.`);
+  const parent = value.trim();
+  if (parent.length > MAX_PARENT) {
+    throw new Error(
+      `${label} "parent" is ${parent.length} characters; a parent node id is at most ${MAX_PARENT} characters.`,
+    );
+  }
+  return parent;
+}
+
+/** Whether one node is a sub-step (it carries a non-empty `parent`). */
+function isSubStep(node) {
+  return typeof node.parent === 'string' && node.parent !== '';
+}
+
+/** Every node on the board whose `parent` is `nodeId`, board order. */
+function subStepsOf(board, nodeId) {
+  const children = [];
+  for (const track of board.tracks) {
+    for (const node of track.nodes) if (node.parent === nodeId) children.push(node);
+  }
+  return children;
+}
+
+/**
+ * Validate one `parent` argument for a node that will live in `track`.
+ * `nodeId` is the child's id, used for the self-reference guard. A parent must
+ * be a known node of the same track and must itself be top-level, so the
+ * hierarchy stays one level deep. Returns the parent id, or `''` when the
+ * empty value clears/omits the field.
+ */
+function parseNodeParent(value, nodeId, track, label) {
+  const parentId = parseParent(value, label);
+  if (parentId === '') return '';
+  if (parentId === nodeId) throw new Error(`${label} "parent" cannot name the node itself.`);
+  const parent = track.nodes.find(node => node.id === parentId);
+  if (parent === undefined) {
+    throw new Error(
+      `Unknown "parent" node "${parentId}" in track "${track.id}". Known node ids: ${listIds(track.nodes.map(node => node.id))}.`,
+    );
+  }
+  if (isSubStep(parent)) {
+    throw new Error(`"${parentId}" is already a sub-step; only one level of sub-steps is allowed.`);
+  }
+  return parentId;
+}
+
 /** A status value; missing/empty/null -> `undefined`. */
 function parseStatus(value, label) {
   if (value === undefined || value === null || value === '') return undefined;
@@ -918,7 +979,7 @@ function boardViewTool() {
   return {
     name: 'board_view',
     description:
-      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. Pass "track" to read a single track, and "full" to also print each node\'s depends_on and deep notes.',
+      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. Sub-steps are indented under their parent and the parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s depends_on and deep notes.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -945,6 +1006,51 @@ function boardViewTool() {
   };
 }
 
+/** One level of sub-steps: children by parent id, and which nodes render as children. */
+function subStepTree(track) {
+  const byId = new Map(track.nodes.map(node => [node.id, node]));
+  const children = new Map();
+  const childIds = new Set();
+  for (const node of track.nodes) {
+    const parentId = typeof node.parent === 'string' ? node.parent : '';
+    if (parentId === '' || parentId === node.id) continue;
+    const parent = byId.get(parentId);
+    if (parent === undefined) continue;
+    // A sub-step cannot own sub-steps; a deeper reference renders top-level.
+    if (isSubStep(parent) && parent.parent !== parent.id) continue;
+    if (!children.has(parentId)) children.set(parentId, []);
+    children.get(parentId).push(node);
+    childIds.add(node.id);
+  }
+  return { children, childIds };
+}
+
+/** Full-view extra lines for one node, indented under its own line. */
+function appendDetailLines(lines, node, indent, images) {
+  if (typeof node.group === 'string' && node.group !== '') {
+    lines.push(`${indent}group: ${node.group}`);
+  }
+  if (Array.isArray(node.depends_on) && node.depends_on.length > 0) {
+    lines.push(`${indent}depends_on: ${node.depends_on.join(', ')}`);
+  }
+  if (images.length > 0) {
+    lines.push(`${indent}images: ${images.map(image => `${image.id} "${image.label}"`).join(', ')}`);
+  }
+  const comments = Array.isArray(node.comments) ? node.comments : [];
+  if (comments.length > 0) {
+    const unreadComments = comments.filter(isUnreadComment).length;
+    lines.push(`${indent}comments: ${comments.length} (${unreadComments} unread)`);
+  }
+  if (typeof node.detail === 'string' && node.detail !== '') {
+    for (const detailLine of node.detail.split('\n')) lines.push(`${indent}| ${detailLine}`);
+  }
+}
+
+/** ` (N sub-steps)` for a parent line; the compact and full views share it. */
+function subStepSuffix(count) {
+  return count > 0 ? ` (${count} sub-steps)` : '';
+}
+
 /** The text produced by `board_view`. `full` adds group, depends_on and detail. */
 function formatView(board, filter, full = false) {
   if (board.tracks.length === 0) {
@@ -969,26 +1075,17 @@ function formatView(board, filter, full = false) {
       lines.push('- (no nodes yet — add one with board_add_node { track, title })');
       continue;
     }
+    const { children, childIds } = subStepTree(track);
     for (const node of track.nodes) {
+      if (childIds.has(node.id)) continue;
       const images = imagesOf(node);
-      lines.push(nodeLine(node, full ? 0 : images.length));
-      if (!full) continue;
-      if (typeof node.group === 'string' && node.group !== '') {
-        lines.push(`  group: ${node.group}`);
-      }
-      if (Array.isArray(node.depends_on) && node.depends_on.length > 0) {
-        lines.push(`  depends_on: ${node.depends_on.join(', ')}`);
-      }
-      if (images.length > 0) {
-        lines.push(`  images: ${images.map(image => `${image.id} "${image.label}"`).join(', ')}`);
-      }
-      const comments = Array.isArray(node.comments) ? node.comments : [];
-      if (comments.length > 0) {
-        const unreadComments = comments.filter(isUnreadComment).length;
-        lines.push(`  comments: ${comments.length} (${unreadComments} unread)`);
-      }
-      if (typeof node.detail === 'string' && node.detail !== '') {
-        for (const detailLine of node.detail.split('\n')) lines.push(`  | ${detailLine}`);
+      const subSteps = children.get(node.id) ?? [];
+      lines.push(`${nodeLine(node, full ? 0 : images.length)}${subStepSuffix(subSteps.length)}`);
+      if (full) appendDetailLines(lines, node, '  ', images);
+      for (const child of subSteps) {
+        const childImages = imagesOf(child);
+        lines.push(`  ${nodeLine(child, full ? 0 : childImages.length)}`);
+        if (full) appendDetailLines(lines, child, '    ', childImages);
       }
     }
   }
@@ -1134,6 +1231,7 @@ function createNode(board, input, label = 'board_add_node') {
   const next = supplied(input, 'next') ? parseNext(input.next, label) : '';
   const detail = supplied(input, 'detail') ? parseDetail(input.detail, label) : '';
   const group = supplied(input, 'group') ? parseGroup(input.group, label) : '';
+  const parent = supplied(input, 'parent') ? parseNodeParent(input.parent, id, track, label) : '';
   const dependsOn = supplied(input, 'depends_on') ? parseDependsOn(input.depends_on, board) : undefined;
 
   let index = track.nodes.length;
@@ -1152,6 +1250,7 @@ function createNode(board, input, label = 'board_add_node') {
   if (dependsOn !== undefined) node.depends_on = dependsOn;
   if (detail !== '') node.detail = detail;
   if (group !== '') node.group = group;
+  if (parent !== '') node.parent = parent;
   const stamp = nowIso();
   node.created_at = stamp;
   node.updated_at = stamp;
@@ -1165,7 +1264,7 @@ function boardAddNodeTool() {
   return {
     name: 'board_add_node',
     description:
-      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "depends_on" optionally names node ids anywhere on the board, including other tracks.',
+      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "parent" optionally names a top-level node in the same track to make this node one of its sub-steps (max 40 characters); sub-steps render indented under the parent, only one level is allowed, and a node that already has sub-steps cannot become one. "depends_on" optionally names node ids anywhere on the board, including other tracks.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1184,6 +1283,11 @@ function boardAddNodeTool() {
         group: {
           type: 'string',
           description: 'Optional short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty is ignored.',
+        },
+        parent: {
+          type: 'string',
+          description:
+            'Optional top-level node id in the same track; this node becomes one of its sub-steps (max 40 characters, one level only). Empty is ignored.',
         },
         depends_on: {
           type: 'array',
@@ -1264,7 +1368,7 @@ function boardEditTool() {
   return {
     name: 'board_edit',
     description:
-      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track, moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), or rewrites its deep notes and short group label. Status, summary and next step belong to board_update.',
+      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track, moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), sets or clears its "parent" (one level of sub-steps, same track only, empty clears), or rewrites its deep notes and short group label. Status, summary and next step belong to board_update.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1283,6 +1387,11 @@ function boardEditTool() {
         goal: { type: 'string', description: 'target=track: new one-line goal (max 400 characters). Empty string clears it.' },
         before: { type: 'string', description: 'target=node: node id in the destination track to place this node before.' },
         after: { type: 'string', description: 'target=node: node id in the destination track to place this node after.' },
+        parent: {
+          type: 'string',
+          description:
+            'target=node: make this node a sub-step of this top-level node in the same track (max 40 characters, one level only). Empty string clears it.',
+        },
         depends_on: {
           type: 'array',
           items: { type: 'string' },
@@ -1338,9 +1447,9 @@ function boardEditTool() {
       }
 
       if (!supplied(input, 'node')) throw new Error('board_edit target=node needs "node".');
-      if (!['title', 'track', 'before', 'after', 'depends_on', 'detail', 'group'].some(key => supplied(input, key))) {
+      if (!['title', 'track', 'before', 'after', 'parent', 'depends_on', 'detail', 'group'].some(key => supplied(input, key))) {
         throw new Error(
-          'board_edit target=node needs at least one of "title", "track", "before", "after", "depends_on", "detail" or "group".',
+          'board_edit target=node needs at least one of "title", "track", "before", "after", "parent", "depends_on", "detail" or "group".',
         );
       }
       if (supplied(input, 'before') && supplied(input, 'after')) {
@@ -1352,6 +1461,30 @@ function boardEditTool() {
       const moving = supplied(input, 'track');
       const destination = moving ? findTrack(board, requireText(input, 'track', label, 120)) : found.track;
       const notes = [];
+
+      const parentSupplied = supplied(input, 'parent');
+      const changingTrack = moving && destination !== found.track;
+      const childrenBefore = parentSupplied || changingTrack ? subStepsOf(board, nodeId) : [];
+      let nextParent;
+      if (parentSupplied) {
+        nextParent = parseNodeParent(input.parent, nodeId, destination, label);
+        if (nextParent !== '' && childrenBefore.length > 0) {
+          throw new Error(`"${nodeId}" has sub-steps and cannot become a sub-step itself.`);
+        }
+      }
+      if (changingTrack) {
+        if (childrenBefore.length > 0) {
+          throw new Error(`"${nodeId}" has sub-steps; delete them or clear their parent before moving it to another track.`);
+        }
+        if (nextParent === undefined) {
+          const currentParent = typeof node.parent === 'string' ? node.parent : '';
+          if (currentParent !== '' && !destination.nodes.some(other => other.id === currentParent)) {
+            throw new Error(
+              `"${nodeId}" is a sub-step in track "${found.track.id}"; clear its parent or set a "parent" in the destination track before moving it.`,
+            );
+          }
+        }
+      }
 
       if (supplied(input, 'title')) node.title = requireText(input, 'title', label, MAX_TITLE);
 
@@ -1365,6 +1498,11 @@ function boardEditTool() {
         const group = parseGroup(input.group, label);
         if (group === '') delete node.group;
         else node.group = group;
+      }
+
+      if (parentSupplied) {
+        if (nextParent === '') delete node.parent;
+        else node.parent = nextParent;
       }
 
       const beforeId = supplied(input, 'before') ? requireText(input, 'before', label, 120) : '';
@@ -1558,7 +1696,7 @@ function boardDeleteTool() {
   return {
     name: 'board_delete',
     description:
-      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it; deleting a non-empty track requires "cascade": true. There is no undo, so retire work that really happened with board_update instead of deleting it.',
+      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it, but a node that still has sub-steps cannot be deleted until they are deleted or re-parented; deleting a non-empty track requires "cascade": true. There is no undo, so retire work that really happened with board_update instead of deleting it.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1597,6 +1735,12 @@ function boardDeleteTool() {
       if (hasNode) {
         const nodeId = requireText(input, 'node', label, 120);
         const { track, node } = findNode(board, nodeId);
+        const children = subStepsOf(board, nodeId);
+        if (children.length > 0) {
+          throw new Error(
+            `"${nodeId}" still has sub-steps: ${listIds(children.map(child => child.id))}. Delete them first with board_delete { node, ... } or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`,
+          );
+        }
         track.nodes.splice(nodeIndex(track, nodeId), 1);
         const pruned = stripDependency(nodeId);
         const eventsBefore = board.events.length;
@@ -2166,7 +2310,7 @@ export function apply(ctx) {
     {
       path: NODE_ROUTE_PATH,
       label: 'exp-board: node route',
-      keys: ['track', 'title', 'status', 'summary', 'next', 'detail', 'group', 'after'],
+      keys: ['track', 'title', 'status', 'summary', 'next', 'detail', 'group', 'parent', 'after'],
       mutate: nodeRouteMutation,
     },
     {

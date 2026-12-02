@@ -636,3 +636,58 @@ User: 「the current arrows insdie the detealid page are too tight」(附圖:tra
 - 間距:`MINI_GAP = 30` 拆成 `MINI_COLUMN_GAP = 30`(同層卡片水平間距)與 `MINI_ROW_GAP = 68`(`-mini-flow` 的 `rowGap`,匯流排要有地方走);外框 `padding` `2px 0` → `2px 3px`,第一張卡左側的 3px 狀態邊框不再被切掉(附圖左緣可見的裁切)。
 - harness:新增 `.scratch/arrows-harness.js`(vm 沙箱 + 假 rect,三層、一次扇出、兩個交錯的下一層來源)**14/14**:扇出共用同一條匯流排且圓角、對齊對是直線、兩個來源拿到 199/216 兩條不同匯流排、匯流排高度落在層間空隙內、沒有退回 bezier、箭尖 2px、`rowGap 68` / `gap 30` / 外框 inset;舊 `mini-harness` 的「cables 是 bezier」斷言改成「直角 + 有圓角、沒有 ` C `」→ 10/10。`tests/client/contract.test.js` 加兩條常數斷言(防止有人把 68 改回去);`npm test` 88/88。
 - 未驗證(一如既往):真實瀏覽器的像素結果,只能靠上面的量測斷言 + 使用者目視。
+
+## Node parent: one level of sub-steps (2026-12-02)
+
+A node may now name one `parent` node in the same track, turning it into a sub-step card. The hierarchy is
+deliberately one level deep: a parent may own many sub-steps, a sub-step owns none. `depends_on` keeps its
+old board-wide/cross-track meaning; parent and dependency are independent and may coexist.
+
+**Data**
+
+- Optional `parent: string` (node id) on a node. `normalizeNode` trims it and drops the key when empty; a
+  stored value longer than 40 characters is truncated at 40 so a hand-edited file still loads. Tool input
+  chooses **reject** for over-long values (mirroring `group`: stored values truncate, writes validate):
+  `<tool> "parent" is N characters; a parent node id is at most 40 characters.`
+- `board_add_node` accepts `parent`; an empty/blank value is ignored. `board_edit target=node` accepts
+  `parent`; an empty string clears the key. Both share `parseNodeParent`, so the tool and
+  `POST /exp-board/node` (which now forwards `parent`) enforce the same rules.
+- `MAX_PARENT = 40`, `normalizeParent`, `parseParent`, `isSubStep`, `subStepsOf`, `parseNodeParent`.
+
+**Validation (host only; the client never validates)**
+
+- The parent must be a known node of the same track, otherwise:
+  `Unknown "parent" node "<id>" in track "<track>". Known node ids: …`
+- `parent === node.id` is rejected: `<tool> "parent" cannot name the node itself.`
+- If the named parent is itself a sub-step: `"<id>" is already a sub-step; only one level of sub-steps is allowed.`
+- If the node being given a parent already has sub-steps:
+  `"<id>" has sub-steps and cannot become a sub-step itself.`
+- `board_delete` refuses a node that still has sub-steps, lists their ids and both ways out:
+  `"<id>" still has sub-steps: <child ids>. Delete them first with board_delete { node, ... } or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`
+- Moves that would break the same-track invariant are refused: a sub-step cannot move to another track
+  without clearing/replacing its parent, and a parent with sub-steps cannot leave its track. Reordering
+  (`before`/`after`) inside the same track is unaffected.
+- All checks run before `writeState`, so a rejected call leaves the state file byte-identical.
+
+**`board_view`**
+
+- A valid sub-step is printed directly under its parent, its node line indented by two spaces; the parent
+  line ends with ` (N sub-steps)` (always plural, including N=1). This holds for the compact and `full`
+  views. In `full`, the sub-step's `group` / `depends_on` / `images` / `comments` / `detail` lines are
+  indented under the sub-step (four spaces, `    | line`), while the parent's stay at two spaces.
+- The track node count and status tally still count every node, sub-steps included. Orphan or two-level
+  references in a hand-edited file render as top-level nodes instead of disappearing.
+- `subStepTree`, `appendDetailLines`, `subStepSuffix`, `formatView`.
+
+**Tools/routes**: `board_view`, `board_add_node`, `board_edit` and `board_delete` descriptions document the
+field, the one-level limit, the same-track rule and the delete/move restrictions. `POST /exp-board/node`
+forwards `parent`. No client (`client.js`), locale, README, skill or package-version changes here; the UI is
+a separate ticket (#22).
+
+**Verification**
+
+- `node --check index.js`; `npm test` (Node v26.3.0, `node --test`): **134/134 pass, 0 fail** (120 existing +
+  14 new in `tests/host/node-parent.test.js`).
+- Mutation evidence: removing the `isSubStep(parent)` check in `parseNodeParent` made the one-level test
+  fail (`Missing expected rejection`); restoring the check returned it to green, and the restored
+  `index.js` was byte-identical to the pre-mutation copy.
