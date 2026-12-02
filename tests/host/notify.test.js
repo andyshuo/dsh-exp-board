@@ -167,7 +167,7 @@ test('POST /exp-board/notify-target validates both fields with 400 invalid', asy
   assert.deepEqual(readBytes(box.stateFile), before);
 });
 
-test('POST /exp-board/notify-target answers 405, 415 and 403 like the other write routes', async t => {
+test('POST /exp-board/notify-target answers 405, 415, 403, 413 and 401 like the other write routes', async t => {
   const box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());
   const before = readBytes(box.stateFile);
@@ -191,6 +191,13 @@ test('POST /exp-board/notify-target answers 405, 415 and 403 like the other writ
   );
   assert.equal(crossSite.statusCode, 403);
   assert.equal(payloadOf(crossSite).error.code, 'forbidden');
+
+  const oversized = makeWriteRequest(NOTIFY, null, { chunks: [Buffer.alloc(65537, 0x20)] });
+  ({ response, done } = requestRoute(box, NOTIFY, oversized));
+  await done;
+  assert.equal(response.statusCode, 413);
+  assert.equal(payloadOf(response).error.code, 'too_large');
+  assert.equal(oversized.destroyed, true);
 
   box.setRejection(401);
   request = makeWriteRequest(NOTIFY, { sessionId: 's', title: 't' });
@@ -236,17 +243,10 @@ test('a human @agent comment wakes the target once with a bounded data notice', 
   assert.equal(stored.tracks[0].nodes[1].comments.at(-1).body, normalizedBody);
 });
 
-test('the tool path also pushes, and no target / no mention / agent author push nothing', async t => {
-  // Tool path with a target.
-  let box = createSandbox(t);
-  seedBoard(box.stateFile, boardWithTarget());
-  let pushed = fakeSessionController(box, async () => ({ agent: { steer: message => pushed.push(message) } }));
-  await box.call('board_comment', { node: 't1-1', body: '@agent from the tool', author: 'you' });
-  assert.equal(pushed.length, 1);
-  assert.match(messageText(pushed[0]), /^\[exp-board\] Track 1: Dataset A \/ Data Prep /u);
-
+test('only a human comment pushes; no target / no mention / agent-kind or agent-author do not', async t => {
+  let pushed;
   // No target.
-  box = createSandbox(t);
+  let box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());
   pushed = fakeSessionController(box, async () => ({ agent: { steer: message => pushed.push(message) } }));
   await post(box, COMMENT, { node: 't1-2', body: '@agent nobody listens', author: 'Ada' });
@@ -260,12 +260,83 @@ test('the tool path also pushes, and no target / no mention / agent author push 
   await post(box, COMMENT, { node: 't1-2', body: '@someone else', author: 'Ada' });
   assert.equal(pushed.length, 0);
 
-  // Agent-authored comment.
+  // Agent-authored comment (pinned kind) and spoofed author spellings.
   box = createSandbox(t);
   seedBoard(box.stateFile, boardWithTarget());
   pushed = fakeSessionController(box, async () => ({ agent: { steer: message => pushed.push(message) } }));
   await box.call('board_comment', { node: 't1-2', body: '@agent note to self' });
   assert.equal(pushed.length, 0);
+
+  box = createSandbox(t);
+  seedBoard(box.stateFile, boardWithTarget());
+  pushed = fakeSessionController(box, async () => ({ agent: { steer: message => pushed.push(message) } }));
+  await post(box, COMMENT, { node: 't1-2', body: '@agent spoofed case', author: 'Agent' });
+  assert.equal(pushed.length, 0);
+
+  box = createSandbox(t);
+  seedBoard(box.stateFile, boardWithTarget());
+  pushed = fakeSessionController(box, async () => ({ agent: { steer: message => pushed.push(message) } }));
+  await box.call('board_comment', { node: 't1-2', body: '@agent authored by lead', author: 'lead' });
+  assert.equal(pushed.length, 0);
+});
+
+test('a synchronous steer throw is recorded with paths and tokens sanitized', async t => {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, boardWithTarget());
+  fakeSessionController(box, async () => ({
+    agent: {
+      steer() {
+        throw new Error(
+          'restore failed: ENOENT /Users/kuotsaishuo/.dsh/state/sessions/abc/session.jsonl (token sk-abc123456)',
+        );
+      },
+    },
+  }));
+
+  const response = await post(box, COMMENT, { node: 't1-2', body: '@agent sanitize', author: 'Ada' });
+  assert.equal(response.statusCode, 200);
+  const stored = readBoard(box.stateFile);
+  assert.equal(stored.notify_last.ok, false);
+  assert.match(stored.notify_last.error, /<path>/u);
+  assert.match(stored.notify_last.error, /<token>/u);
+  assert.doesNotMatch(stored.notify_last.error, /\/Users|sk-abc123456/u);
+  assert.ok(stored.notify_last.error.length <= 200);
+});
+
+test('a failed wake-up clears the cooldown and a later success clears the error', async t => {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, boardWithTarget());
+  fakeSessionController(box, async () => {
+    throw new Error('session is busy');
+  });
+
+  await post(box, COMMENT, { node: 't1-2', body: '@agent first attempt', author: 'Ada' });
+  let board = readBoard(box.stateFile);
+  assert.equal(board.notify_last.ok, false);
+  assert.equal('notify_last_push_at' in board, false);
+
+  const pushed = fakeSessionController(box, async () => ({ agent: { steer: message => pushed.push(message) } }));
+  await post(box, COMMENT, { node: 't1-2', body: '@agent second attempt', author: 'Ada' });
+  assert.equal(pushed.length, 1);
+  board = readBoard(box.stateFile);
+  assert.equal(board.notify_last.ok, true);
+  assert.equal('error' in board.notify_last, false);
+});
+
+test('a resolveAgent that never settles cannot hang the comment request', async t => {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, boardWithTarget());
+  fakeSessionController(box, () => new Promise(() => {}));
+
+  const started = Date.now();
+  const response = await post(box, COMMENT, { node: 't1-2', body: '@agent stuck resume', author: 'Ada' });
+  const elapsed = Date.now() - started;
+  assert.equal(response.statusCode, 200);
+  assert.ok(elapsed >= 4_500 && elapsed < 7_000, `request answered after ${elapsed} ms`);
+  const board = readBoard(box.stateFile);
+  assert.equal(board.tracks[0].nodes[1].comments.at(-1).body, '@agent stuck resume');
+  assert.equal(board.notify_last.ok, false);
+  assert.match(board.notify_last.error, /timed out/u);
 });
 
 test('an unavailable target session leaves the comment in place and records the failure', async t => {
@@ -275,8 +346,9 @@ test('an unavailable target session leaves the comment in place and records the 
     throw new Error('session "session-1" is archived');
   });
 
-  const result = await box.call('board_comment', { node: 't1-2', body: '@agent still recorded', author: 'Ada' });
-  assert.match(result.content, /^Commented on t1-2 \(Ada\)/u);
+  const response = await post(box, COMMENT, { node: 't1-2', body: '@agent still recorded', author: 'Ada' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(payloadOf(response).comment.body, '@agent still recorded');
 
   const board = readBoard(box.stateFile);
   assert.equal(board.tracks[0].nodes[1].comments.at(-1).body, '@agent still recorded');

@@ -28,7 +28,7 @@ import { dirname, join, resolve } from 'node:path';
 
 export const name = 'exp-board';
 
-export const inject = ['connection', 'webServer', 'tools', 'sessionController'];
+export const inject = ['connection', 'webServer', 'tools'];
 
 const ROUTE_PATH = '/exp-board/state';
 const ASSET_ROUTE_PATH = '/exp-board/asset';
@@ -65,6 +65,7 @@ const MAX_COMMENTS_PER_NODE = 120;
 const MAX_NOTIFY_SESSION_ID = 200;
 const MAX_NOTIFY_TITLE = 120;
 const NOTIFY_COOLDOWN_MS = 10_000;
+const NOTIFY_PUSH_TIMEOUT_MS = 5_000;
 const MAX_WAKE_MESSAGE = 400;
 const MAX_WAKE_BODY = 200;
 const WAKE_PREFIX = '[exp-board] ';
@@ -152,7 +153,7 @@ function normalizeNotifyTarget(raw) {
   return {
     session_id: sessionId.length > MAX_NOTIFY_SESSION_ID ? sessionId.slice(0, MAX_NOTIFY_SESSION_ID) : sessionId,
     title: normalizeNotifyTitle(text(raw.title)),
-    updated_at: text(raw.updated_at),
+    updated_at: text(raw.updated_at).slice(0, 40),
   };
 }
 
@@ -163,7 +164,7 @@ function normalizeNotifyLast(raw) {
   const at = text(raw.at);
   if (at === '') return undefined;
   const error = text(raw.error);
-  return error === '' ? { at, ok: raw.ok } : { at, ok: raw.ok, error };
+  return error === '' ? { at, ok: raw.ok } : { at, ok: raw.ok, error: error.slice(0, 200) };
 }
 
 /**
@@ -1081,7 +1082,7 @@ function wakeText(track, node, comment) {
 function planNotify(board, node, comment) {
   const target = board.notify_target;
   if (target === undefined) return null;
-  if (comment.author === 'agent') return null;
+  if (comment.kind === 'agent' || String(comment.author).toLowerCase() === 'agent') return null;
   if (!Array.isArray(comment.mentions) || !comment.mentions.includes('agent')) return null;
   const now = Date.now();
   const lastPush = Date.parse(board.notify_last_push_at ?? '');
@@ -1105,12 +1106,37 @@ function wakeMessage(textContent) {
   };
 }
 
+/**
+ * Strip absolute paths and obvious tokens from a recorded wake-up error before
+ * it reaches state.json and the unauthenticated same-origin state payload.
+ */
+function sanitizeNotifyError(value) {
+  return describe(value)
+    .slice(0, 200)
+    .replace(/(?:\/[\w.@-]+){2,}/gu, '<path>')
+    .replace(/\b(sk-[A-Za-z0-9]{6,}|gh[pous]_[A-Za-z0-9]{10,})\b/gu, '<token>')
+    .slice(0, 200);
+}
+
+/** Settle with `promise`, or reject after `ms` so a stuck resume cannot hang a request. */
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** Record the last wake-up result for the header chip; never fails the caller. */
 function recordNotifyLast(ok, error) {
   try {
     const state = readBoardOrFail();
     const last = { at: nowIso(), ok };
-    if (!ok) last.error = (error === '' ? 'wake-up failed' : error).slice(0, 500);
+    if (!ok) {
+      last.error = sanitizeNotifyError(error === '' ? 'wake-up failed' : error);
+      // A failed attempt must not burn the cooldown: the next comment may retry.
+      delete state.board.notify_last_push_at;
+    }
     state.board.notify_last = last;
     writeState(state.board);
   } catch {
@@ -1131,7 +1157,11 @@ async function deliverNotify(ctx, plan) {
     if (controller === null || controller === undefined || typeof controller.resolveAgent !== 'function') {
       throw new Error('sessionController.resolveAgent is not available');
     }
-    const found = await controller.resolveAgent(plan.sessionId);
+    const found = await withTimeout(
+      controller.resolveAgent(plan.sessionId),
+      NOTIFY_PUSH_TIMEOUT_MS,
+      'wake-up timed out',
+    );
     if (found !== null && typeof found === 'object' && 'error' in found && found.error !== undefined && found.error !== null) {
       throw found.error instanceof Error ? found.error : new Error(describe(found.error));
     }
