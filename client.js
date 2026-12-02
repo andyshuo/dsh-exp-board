@@ -188,6 +188,18 @@ window.__ModuleLoader__.load({
         images: 'Images',
         image_one: '{n} image',
         image_count: '{n} images',
+        comments: 'Comments',
+        no_comments: 'No comments yet — write one below to leave a note for the agent.',
+        comment_placeholder: 'Write a comment; type @agent to ask the agent to look.',
+        post_comment: 'Comment',
+        mention_agent: '@agent',
+        edit_detail: 'Edit',
+        save: 'Save',
+        cancel: 'Cancel',
+        comment_failed: 'Could not post the comment: {message}',
+        detail_failed: 'Could not save the detail: {message}',
+        detail_hint: 'Up to 4000 characters; multiple lines are fine.',
+        comment_author_you: 'you',
       },
       zh: {
         'meta.title': '實驗看板',
@@ -282,6 +294,18 @@ window.__ModuleLoader__.load({
         images: '圖片',
         image_one: '{n} 張圖',
         image_count: '{n} 張圖',
+        comments: '留言',
+        no_comments: '還沒有留言 — 在下面寫一則，留話給 Agent。',
+        comment_placeholder: '寫留言；輸入 @agent 讓 Agent 來看。',
+        post_comment: '留言',
+        mention_agent: '@agent',
+        edit_detail: '編輯',
+        save: '儲存',
+        cancel: '取消',
+        comment_failed: '留言送出失敗：{message}',
+        detail_failed: '詳細內容儲存失敗：{message}',
+        detail_hint: '最多 4000 字，可多行。',
+        comment_author_you: '你',
       },
     };
 
@@ -452,6 +476,52 @@ window.__ModuleLoader__.load({
     function ageOf(iso, now) {
       const ms = Date.parse(text(iso));
       return Number.isFinite(ms) ? Math.max(0, now - ms) : null;
+    }
+
+    /** POST JSON to a board write route; a server error message wins over "HTTP n". */
+    async function postJson(path, payload) {
+      const response = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (error) {
+        body = null;
+      }
+      const failure = record(body) && record(body.error) ? text(body.error.message) : '';
+      if (!response.ok || (record(body) && body.ok === false)) {
+        throw new Error(failure || `HTTP ${response.status}`);
+      }
+      return body;
+    }
+
+    /**
+     * Split a comment body into plain-text and @mention runs for rendering. A
+     * mention starts at the beginning or after a character outside [\w.@], so
+     * an email address or a doubled @ is never highlighted. Each run becomes
+     * its own React element; comment bodies never go through innerHTML.
+     */
+    function mentionParts(body) {
+      const value = text(body);
+      const parts = [];
+      const mention = /@[A-Za-z][A-Za-z0-9_-]{0,31}/g;
+      let last = 0;
+      let match;
+      while ((match = mention.exec(value)) !== null) {
+        const at = match.index;
+        const before = at > 0 ? value[at - 1] : '';
+        if (before !== '' && /[\w.@]/.test(before)) continue;
+        if (at > last) parts.push({ text: value.slice(last, at) });
+        parts.push({ text: match[0], mention: true });
+        last = at + match[0].length;
+      }
+      if (last < value.length) parts.push({ text: value.slice(last) });
+      return parts;
     }
 
     function boardOf(payload) {
@@ -2244,6 +2314,29 @@ window.__ModuleLoader__.load({
       const created = ageText(numOr(ageOf(node.created_at, now), null), t);
       const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
       const trackName = text(track.name) || text(track.id) || t('untitled_track');
+      // Newest first; a missing or unparseable timestamp keeps array order and
+      // a newer array index wins so equal-timestamp comments stay newest-first.
+      const comments = list(node.comments)
+        .filter(record)
+        .map((comment, index) => ({ comment, index }))
+        .sort((left, right) => {
+          const leftAt = Date.parse(text(left.comment.at));
+          const rightAt = Date.parse(text(right.comment.at));
+          const leftValue = Number.isFinite(leftAt) ? leftAt : -Infinity;
+          const rightValue = Number.isFinite(rightAt) ? rightAt : -Infinity;
+          if (leftValue !== rightValue) return rightValue - leftValue;
+          return right.index - left.index;
+        })
+        .map((entry) => entry.comment);
+
+      const [editingDetail, setEditingDetail] = React.useState(false);
+      const [detailDraft, setDetailDraft] = React.useState(detail);
+      const [savingDetail, setSavingDetail] = React.useState(false);
+      const [detailError, setDetailError] = React.useState('');
+      const [commentDraft, setCommentDraft] = React.useState('');
+      const [postingComment, setPostingComment] = React.useState(false);
+      const [commentError, setCommentError] = React.useState('');
+      const commentRef = React.useRef(null);
 
       const entries = [];
       list(props.tracks).forEach((each) => {
@@ -2321,6 +2414,69 @@ window.__ModuleLoader__.load({
         .filter(record)
         .filter((event) => text(event.node) === nodeId);
 
+      const startEdit = () => {
+        setDetailDraft(detail);
+        setDetailError('');
+        setEditingDetail(true);
+      };
+
+      const cancelEdit = () => {
+        setEditingDetail(false);
+        setDetailError('');
+        setDetailDraft(detail);
+      };
+
+      const saveDetail = async () => {
+        if (savingDetail || !nodeId) return;
+        setSavingDetail(true);
+        setDetailError('');
+        try {
+          await postJson('/exp-board/detail', { node: nodeId, detail: detailDraft });
+          setEditingDetail(false);
+          if (typeof props.onRefresh === 'function') props.onRefresh();
+        } catch (error) {
+          setDetailError(text(error && error.message) || String(error));
+        } finally {
+          setSavingDetail(false);
+        }
+      };
+
+      const insertMention = () => {
+        const field = commentRef.current;
+        const value = commentDraft;
+        const start = field && Number.isFinite(field.selectionStart) ? field.selectionStart : value.length;
+        const end = field && Number.isFinite(field.selectionEnd) ? field.selectionEnd : value.length;
+        const from = Math.max(0, Math.min(start, end));
+        const to = Math.max(start, end);
+        const next = `${value.slice(0, from)}@agent ${value.slice(to)}`;
+        setCommentDraft(next);
+        if (field) {
+          setTimeout(() => {
+            try {
+              field.focus();
+              field.setSelectionRange(from + 7, from + 7);
+            } catch (error) {
+              /* an element that cannot hold a selection still received the text */
+            }
+          }, 0);
+        }
+      };
+
+      const postComment = async () => {
+        if (postingComment || !nodeId || commentDraft.trim() === '') return;
+        setPostingComment(true);
+        setCommentError('');
+        try {
+          await postJson('/exp-board/comment', { node: nodeId, body: commentDraft });
+          setCommentDraft('');
+          if (typeof props.onRefresh === 'function') props.onRefresh();
+        } catch (error) {
+          setCommentError(text(error && error.message) || String(error));
+        } finally {
+          setPostingComment(false);
+        }
+      };
+
       return h(
         'div',
         {},
@@ -2375,30 +2531,267 @@ window.__ModuleLoader__.load({
           { style: { marginBottom: 12 } },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 } },
-            h('span', { style: metaLabelStyle() }, t('detail_heading')),
-            detail
-              ? h('span', { style: { fontSize: fs('meta'), color: T.text3, ...NUM } }, tpl(t('detail_chars'), { n: detail.length }))
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'baseline',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 4,
+              },
+            },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 } },
+              h('span', { style: metaLabelStyle() }, t('detail_heading')),
+              (editingDetail ? detailDraft : detail)
+                ? h(
+                    'span',
+                    { style: { fontSize: fs('meta'), color: T.text3, ...NUM } },
+                    tpl(t('detail_chars'), { n: (editingDetail ? detailDraft : detail).length }),
+                  )
+                : null,
+            ),
+            !editingDetail && nodeId
+              ? h(
+                  'button',
+                  { type: 'button', onClick: startEdit, title: t('edit_detail'), style: buttonStyle(false) },
+                  t('edit_detail'),
+                )
               : null,
           ),
+          editingDetail
+            ? h(
+                'div',
+                {},
+                h('textarea', {
+                  value: detailDraft,
+                  maxLength: 4000,
+                  'aria-label': t('detail_heading'),
+                  onChange: (event) => setDetailDraft(text(event && event.target && event.target.value)),
+                  onKeyDown: (event) => {
+                    if (!event) return;
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      cancelEdit();
+                      return;
+                    }
+                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault();
+                      void saveDetail();
+                    }
+                  },
+                  style: {
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    minHeight: 140,
+                    resize: 'vertical',
+                    font: 'inherit',
+                    fontSize: fs('body'),
+                    lineHeight: 1.6,
+                    color: T.text,
+                    background: T.bg,
+                    border: `1px solid ${T.border}`,
+                    borderRadius: 6,
+                    padding: '7px 9px',
+                  },
+                }),
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 5 } },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => void saveDetail(),
+                      disabled: savingDetail,
+                      style: {
+                        ...buttonStyle(false),
+                        opacity: savingDetail ? 0.55 : 1,
+                        cursor: savingDetail ? 'default' : 'pointer',
+                      },
+                    },
+                    t('save'),
+                  ),
+                  h('button', { type: 'button', onClick: cancelEdit, style: buttonStyle(false) }, t('cancel')),
+                ),
+                h('div', { style: { fontSize: fs('meta'), color: T.text3, marginTop: 3 } }, t('detail_hint')),
+                detailError
+                  ? h(
+                      'div',
+                      { role: 'alert', style: { fontSize: fs('meta'), color: T.red, marginTop: 4 } },
+                      tpl(t('detail_failed'), { message: detailError }),
+                    )
+                  : null,
+              )
+            : h(
+                'div',
+                {
+                  className: `${PREFIX}-wrap`,
+                  style: {
+                    whiteSpace: 'pre-wrap',
+                    fontSize: fs('title'),
+                    lineHeight: 1.7,
+                    color: detail ? T.text : T.text3,
+                    background: T.sunken,
+                    border: `1px solid ${T.border}`,
+                    borderRadius: 6,
+                    padding: '7px 9px',
+                    maxHeight: 360,
+                    overflowY: 'auto',
+                  },
+                },
+                detail || t('detail_empty'),
+              ),
+        ),
+        h(
+          'div',
+          { style: { marginBottom: 12 } },
           h(
             'div',
             {
-              className: `${PREFIX}-wrap`,
               style: {
-                whiteSpace: 'pre-wrap',
-                fontSize: fs('title'),
-                lineHeight: 1.7,
-                color: detail ? T.text : T.text3,
-                background: T.sunken,
-                border: `1px solid ${T.border}`,
-                borderRadius: 6,
-                padding: '7px 9px',
-                maxHeight: 360,
-                overflowY: 'auto',
+                display: 'flex',
+                alignItems: 'baseline',
+                justifyContent: 'space-between',
+                gap: 8,
+                marginBottom: 4,
               },
             },
-            detail || t('detail_empty'),
+            h('span', { style: metaLabelStyle() }, t('comments')),
+            comments.length
+              ? h('span', { style: { fontSize: fs('meta'), color: T.text3, ...NUM } }, String(comments.length))
+              : null,
+          ),
+          comments.length
+            ? h(
+                'div',
+                {},
+                comments.map((comment, index) => {
+                  const author = text(comment.author) || t('comment_author_you');
+                  const at = ageText(numOr(ageOf(comment.at, now), null), t);
+                  return h(
+                    'div',
+                    {
+                      key: `comment-${text(comment.id) || 'id'}-${index}`,
+                      style: {
+                        background: T.sunken,
+                        border: `1px solid ${T.border}`,
+                        borderRadius: 6,
+                        padding: '6px 9px',
+                        marginBottom: 6,
+                      },
+                    },
+                    h(
+                      'div',
+                      {
+                        style: {
+                          display: 'flex',
+                          alignItems: 'baseline',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                          marginBottom: 3,
+                        },
+                      },
+                      h('span', { style: { fontSize: fs('meta'), fontWeight: 600, color: T.text } }, author),
+                      at ? h('span', { style: { fontSize: fs('meta'), color: T.text3, ...NUM } }, at) : null,
+                    ),
+                    h(
+                      'div',
+                      {
+                        className: `${PREFIX}-wrap`,
+                        style: { whiteSpace: 'pre-wrap', fontSize: fs('body'), lineHeight: 1.6, color: T.text },
+                      },
+                      mentionParts(text(comment.body)).map((part, partIndex) =>
+                        part.mention
+                          ? h(
+                              'span',
+                              {
+                                key: `part-${partIndex}`,
+                                className: `${PREFIX}-mention`,
+                                'data-mention': part.text,
+                                style: { fontWeight: 600, color: T.text },
+                              },
+                              part.text,
+                            )
+                          : h('span', { key: `part-${partIndex}` }, part.text),
+                      ),
+                    ),
+                  );
+                }),
+              )
+            : h(
+                'div',
+                { style: { fontSize: fs('meta'), color: T.text3, marginBottom: 6 } },
+                t('no_comments'),
+              ),
+          h(
+            'div',
+            {},
+            h('textarea', {
+              ref: commentRef,
+              value: commentDraft,
+              placeholder: t('comment_placeholder'),
+              maxLength: 2000,
+              'aria-label': t('comment_placeholder'),
+              onChange: (event) => setCommentDraft(text(event && event.target && event.target.value)),
+              onKeyDown: (event) => {
+                if (event && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  void postComment();
+                }
+              },
+              style: {
+                width: '100%',
+                boxSizing: 'border-box',
+                minHeight: 64,
+                resize: 'vertical',
+                font: 'inherit',
+                fontSize: fs('body'),
+                lineHeight: 1.55,
+                color: T.text,
+                background: T.bg,
+                border: `1px solid ${T.border}`,
+                borderRadius: 6,
+                padding: '6px 8px',
+              },
+            }),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, flexWrap: 'wrap' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: insertMention,
+                  title: t('mention_agent'),
+                  style: { ...buttonStyle(false), fontFamily: MONO },
+                },
+                t('mention_agent'),
+              ),
+              h('span', { style: { flex: 1 } }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => void postComment(),
+                  disabled: postingComment || commentDraft.trim() === '',
+                  style: {
+                    ...buttonStyle(false),
+                    opacity: postingComment || commentDraft.trim() === '' ? 0.55 : 1,
+                    cursor: postingComment || commentDraft.trim() === '' ? 'default' : 'pointer',
+                  },
+                },
+                t('post_comment'),
+              ),
+            ),
+            commentError
+              ? h(
+                  'div',
+                  { role: 'alert', style: { fontSize: fs('meta'), color: T.red, marginTop: 4 } },
+                  tpl(t('comment_failed'), { message: commentError }),
+                )
+              : null,
           ),
         ),
         images.length
@@ -2822,6 +3215,7 @@ window.__ModuleLoader__.load({
             events,
             onOpenNode: openNode,
             onOpenTrack: () => openTrack(text(currentNode.track && currentNode.track.id)),
+            onRefresh: refresh,
           }),
         );
       } else if (atTrack) {
