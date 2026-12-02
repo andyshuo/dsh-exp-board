@@ -6,7 +6,7 @@ and `client.js`; where prose and code disagree, the code wins.
 Two halves, no build step:
 
 - `index.js` — Host ESM module. Exports `name = 'exp-board'`,
-  `inject = ['connection', 'webServer', 'tools']`, `apply(ctx)`.
+  `inject = ['connection', 'webServer', 'tools', 'workingDirectory']`, `apply(ctx)`.
   Owns the board file, the HTTP routes (two reads, three writes) and the eleven agent tools.
 - `client.js` — browser module registered through
   `window.__ModuleLoader__.load({ id: '@local/dsh-exp-board', factory })`.
@@ -115,7 +115,7 @@ and every failure throws a plain `Error` whose message names the offending field
 | `board_comments` | `node` | `limit` (default 20, clamped 1–120) |
 | `board_inbox` | — | `mark` (stamp returned comments as read), `limit` (default 20, clamped 1–100) |
 | `board_delete` | `node` xor `track` | `cascade` |
-| `board_attach_image` | `node`, `path`, `label` | `alt` (validated, not stored) |
+| `board_attach_image` | `node`, `path`, `label` | `alt` (validated, not stored), `cwd` (absolute base for a relative `path`; default is the Session working directory) |
 | `board_detach_image` | `node`, `id` | — |
 
 All eleven return the canonical value `{ content: string }` and render it as one text block. Board and node
@@ -123,7 +123,9 @@ outputs are compact by design — the model re-reads them every turn, so they ca
 summary and the next step, never history. The three comment tools are the exception: `board_comments` and
 `board_inbox` return comment bodies, and `board_comment` echoes the new comment's first 80 characters.
 
-`board_attach_image` sniffs magic bytes (PNG/JPEG/GIF/WebP only; SVG is refused on purpose), rejects files
+`board_attach_image` takes an absolute `path` as typed and resolves a relative `path` from the Session's working
+directory (or an explicit absolute `cwd`), never from the Host process directory; a failed relative read names the
+typed value and its base. It sniffs magic bytes (PNG/JPEG/GIF/WebP only; SVG is refused on purpose), rejects files
 over `MAX_IMAGE_BYTES = 4 * 1024 * 1024` and nodes already holding `MAX_IMAGES = 8` references, stores the
 bytes once at `<state dir>/assets/<id>.<ext>`, and keeps only `{ id, label, added_at }` in the state file
 (`label` is required, ≤60 characters; `alt` is validated, ≤200, but not persisted). Attaching the same bytes

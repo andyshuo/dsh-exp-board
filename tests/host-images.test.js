@@ -29,6 +29,7 @@ const WEBP = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.from([0x24, 0x
 
 let dir = '';
 let stateFile = '';
+let sessionDir = '';
 let harness;
 
 function idOf(bytes) {
@@ -52,6 +53,9 @@ function createHarness() {
       },
     },
     connection: { requestRejection: () => undefined },
+    // The Session working directory is where a relative image path resolves;
+    // each test sets it, and it deliberately differs from process.cwd().
+    workingDirectory: { get: () => sessionDir },
     effect(fn) {
       return fn();
     },
@@ -60,10 +64,16 @@ function createHarness() {
   return { ctx, tools, routes };
 }
 
-function invoke(name, args) {
+function invoke(name, args, exec) {
   const tool = harness.tools.get(name);
   assert.ok(tool, `missing tool ${name}`);
-  return tool.execute(args);
+  return tool.execute(args, exec);
+}
+
+// The execution context the real host hands a tool: the agent owns the Session
+// whose recorded working directory is the base for a relative path.
+function sessionExec() {
+  return { agent: { session: {} }, signal: new AbortController().signal };
 }
 
 function writeStateFile(board) {
@@ -136,6 +146,7 @@ beforeEach(() => {
   mkdirSync(scratch, { recursive: true });
   dir = mkdtempSync(join(scratch, 'host-images-'));
   stateFile = join(dir, 'state.json');
+  sessionDir = dir;
   process.env.EXP_BOARD_FILE = stateFile;
   harness = createHarness();
 });
@@ -164,6 +175,70 @@ test('attach stores a content-addressed PNG at 0644 and reports the count', asyn
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, 'image');
   assert.equal(events[0].node, 't1-1');
+});
+
+test('a relative path resolves from the Session working directory', async () => {
+  await seed();
+  mkdirSync(join(dir, 'runs', 'c5'), { recursive: true });
+  const source = join(dir, 'runs', 'c5', 'loss.png');
+  writeFileSync(source, PNG);
+  const id = idOf(PNG);
+
+  const result = await invoke(
+    'board_attach_image',
+    { node: 't1-1', path: 'runs/c5/loss.png', label: 'loss' },
+    sessionExec(),
+  );
+
+  assert.match(result.content, new RegExp(`Attached ${id} to track1/t1-1`));
+  assert.deepEqual(readFileSync(join(dir, 'assets', `${id}.png`)), PNG);
+});
+
+test('a missing relative path error names the typed path and its base', async () => {
+  await seed();
+
+  await assert.rejects(
+    invoke(
+      'board_attach_image',
+      { node: 't1-1', path: 'demo-c5/out/loss_warmup.png', label: 'loss' },
+      sessionExec(),
+    ),
+    error => {
+      assert.match(error.message, /cannot read "demo-c5\/out\/loss_warmup\.png" \(resolved from /);
+      assert.ok(error.message.includes(`(resolved from ${sessionDir})`), error.message);
+      return true;
+    },
+  );
+});
+
+test('an explicit cwd names the base for a relative path', async () => {
+  await seed();
+  const plots = join(dir, 'plots');
+  mkdirSync(plots);
+  writeFileSync(join(plots, 'curve.png'), PNG);
+  const id = idOf(PNG);
+
+  const result = await invoke(
+    'board_attach_image',
+    { node: 't1-1', path: 'curve.png', cwd: plots, label: 'curve' },
+    sessionExec(),
+  );
+
+  assert.match(result.content, new RegExp(`Attached ${id} to track1/t1-1`));
+  assert.ok(statSync(join(dir, 'assets', `${id}.png`)).isFile());
+});
+
+test('a relative path outside the base resolves transparently', async () => {
+  await seed();
+  sessionDir = join(dir, 'workspace');
+  mkdirSync(sessionDir);
+  const source = join(dir, 'outside.png');
+  writeFileSync(source, PNG);
+  const id = idOf(PNG);
+
+  const result = await invoke('board_attach_image', { node: 't1-1', path: '../outside.png', label: 'outside' }, sessionExec());
+
+  assert.match(result.content, new RegExp(`Attached ${id} to track1/t1-1`));
 });
 
 test('identical bytes reuse one asset and only add a second reference', async () => {
