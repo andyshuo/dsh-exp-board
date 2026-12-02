@@ -41,7 +41,10 @@ window.__ModuleLoader__.load({
     /** Horizontal space between two level columns, wide enough to route edges. */
     const COLUMN_GAP = 44;
     const MINI_COLUMN_WIDTH = 240;
-    const MINI_GAP = 30;
+    /** Horizontal space between two cards of the track map. */
+    const MINI_COLUMN_GAP = 30;
+    /** Vertical room between two levels: the edge bus needs to fit in it. */
+    const MINI_ROW_GAP = 68;
 
     /** Single-line budgets for a node tile, so a long summary cannot widen it. */
     const TILE_TITLE_MAX = 312;
@@ -608,6 +611,80 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * Route lanes for the vertical map. Edges that leave the same level share
+     * one horizontal bus, and every distinct source gets its own bus height
+     * inside the gap between the two rows, so a fan-out never collapses into a
+     * single thick line. An edge that skips a level keeps the plain curve: a bus
+     * would run straight across the cards of the level in between.
+     */
+    function busLanes(entries) {
+      const lanes = new Array(entries.length).fill(null);
+      const rows = new Map();
+      entries.forEach((entry, index) => {
+        const key = Math.round(entry.a.bottom);
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push(index);
+      });
+      rows.forEach((indices) => {
+        const sources = [];
+        indices.forEach((index) => {
+          const left = entries[index].a.left;
+          if (sources.every((known) => Math.abs(known - left) > 1)) sources.push(left);
+        });
+        sources.sort((left, right) => left - right);
+        const top = Math.max(...indices.map((index) => entries[index].a.bottom));
+        const bottom = Math.min(...indices.map((index) => Math.min(entries[index].b.top, entries[index].a.bottom + MINI_ROW_GAP)));
+        if (!(bottom - top > 8)) return;
+        indices.forEach((index) => {
+          const entry = entries[index];
+          if (entry.b.top - entry.a.bottom > MINI_ROW_GAP + 8) return;
+          lanes[index] = {
+            top,
+            bottom,
+            lane: Math.max(0, sources.findIndex((left) => Math.abs(left - entry.a.left) <= 1)),
+            laneCount: sources.length,
+          };
+        });
+      });
+      return lanes;
+    }
+
+    /**
+     * Orthogonal route for the vertical map: down out of the source, along the
+     * source's bus line, then straight down into the target's top edge, with the
+     * two corners rounded. A pair that shares a centre is one straight line.
+     */
+    function edgeGeometryBus(sourceRect, targetRect, origin, corridor) {
+      const x1 = sourceRect.left - origin.left + sourceRect.width / 2;
+      const y1 = sourceRect.bottom - origin.top + 3;
+      const x2 = targetRect.left - origin.left + targetRect.width / 2;
+      const tipY = targetRect.top - origin.top - 2;
+      const endY = tipY - 9;
+      if (endY - y1 < 10) return null;
+      const arrow = `M ${px(x2)} ${px(tipY)} L ${px(x2 - 5.5)} ${px(tipY - 9)} L ${px(x2 + 5.5)} ${px(tipY - 9)} Z`;
+      if (Math.abs(x2 - x1) < 1) {
+        return { d: `M ${px(x1)} ${px(y1)} L ${px(x2)} ${px(endY)}`, arrow };
+      }
+      const span = Math.max(0, corridor.bottom - corridor.top);
+      const count = Math.max(1, corridor.laneCount);
+      const busY =
+        count === 1
+          ? corridor.top - origin.top + span / 2
+          : corridor.top - origin.top + (span * (corridor.lane + 1)) / (count + 1);
+      const direction = x2 > x1 ? 1 : -1;
+      const radius = Math.min(6, Math.abs(x2 - x1) / 2, Math.abs(busY - y1) / 2, Math.abs(endY - busY) / 2);
+      const d = [
+        `M ${px(x1)} ${px(y1)}`,
+        `L ${px(x1)} ${px(busY - radius)}`,
+        `Q ${px(x1)} ${px(busY)} ${px(x1 + direction * radius)} ${px(busY)}`,
+        `L ${px(x2 - direction * radius)} ${px(busY)}`,
+        `Q ${px(x2)} ${px(busY)} ${px(x2)} ${px(busY + radius)}`,
+        `L ${px(x2)} ${px(endY)}`,
+      ].join(' ');
+      return { d, arrow };
+    }
+
     function sameEdges(left, right) {
       if (!Array.isArray(left) || !Array.isArray(right)) return false;
       if (left.length !== right.length) return false;
@@ -639,7 +716,7 @@ window.__ModuleLoader__.load({
             setPaths((previous) => (Array.isArray(previous) && previous.length === 0 ? previous : []));
             return;
           }
-          const next = [];
+          const wanted = [];
           pairs.forEach((pair) => {
             const source = tileRefs.current[pair[0]];
             const target = tileRefs.current[pair[1]];
@@ -649,7 +726,18 @@ window.__ModuleLoader__.load({
             const a = source.getBoundingClientRect();
             const b = target.getBoundingClientRect();
             if (!(a.width > 0) || !(b.width > 0)) return;
-            const geometry = vertical ? edgeGeometryVertical(a, b, origin) : edgeGeometry(a, b, origin);
+            wanted.push({ pair, a, b });
+          });
+          const lanes = vertical ? busLanes(wanted) : null;
+          const next = [];
+          wanted.forEach((entry, index) => {
+            const { pair, a, b } = entry;
+            const lane = lanes ? lanes[index] : null;
+            const geometry = lane
+              ? edgeGeometryBus(a, b, origin, lane)
+              : vertical
+                ? edgeGeometryVertical(a, b, origin)
+                : edgeGeometry(a, b, origin);
             if (!geometry) return;
             next.push({ key: `${pair[0]}>${pair[1]}`, from: pair[0], ...geometry });
           });
@@ -1936,7 +2024,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { style: { padding: '2px 0' } },
+          { style: { padding: '2px 3px' } },
           h(
             'div',
             {
@@ -1946,7 +2034,7 @@ window.__ModuleLoader__.load({
                 position: 'relative',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: MINI_GAP,
+                rowGap: MINI_ROW_GAP,
               },
             },
           h(EdgeLayer, { edges: paths, dimmed: false, statusOf }),
@@ -1961,7 +2049,7 @@ window.__ModuleLoader__.load({
                   zIndex: 1,
                   display: 'flex',
                   flexWrap: 'wrap',
-                  gap: MINI_GAP,
+                  gap: MINI_COLUMN_GAP,
                 },
               },
               column.items.map((offset) => {

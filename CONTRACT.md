@@ -69,6 +69,10 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
 - `depends_on` optional array of node ids **anywhere on the board** (cross-track allowed); the flow graph only draws
   same-track pairs, the node page resolves both directions board-wide. Default: sequential
   (each node points at the previous one) when `depends_on` is absent.
+- `images` optional array of `{ id, label, added_at }` references, at most `MAX_IMAGES` = 8 per node. `id` is 16
+  lowercase hex characters (the first 16 of the image's sha256), `label` is the caption (≤ 60 chars) and `added_at`
+  an ISO timestamp. The bytes do not live in the JSON: they are stored once under `<state dir>/assets/` (see
+  "Node images and the asset route"). Attach/detach them with `board_attach_image` / `board_detach_image`.
 - At most one `active` node per track is the intended convention; the writer does NOT enforce it but reports a
   warning when a second one appears.
 - `events` capped at the newest 200. `updated_at` = time of the last successful write.
@@ -99,6 +103,20 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
 - Unreadable/corrupt board file must NOT 500: answer `200` with `ok:true`, empty board, and an
   `error: "<message>"` field so the panel can show it.
 
+### `GET /exp-board/asset?id=<id>` (v1.15)
+
+Serves one image from `<state dir>/assets/`; it is a separate exact route, registered next to the state route.
+
+| Item | Value |
+| --- | --- |
+| Path | `/exp-board/asset` (`ctx.webServer.register({ kind:'exact', path })`) |
+| Query | `id` = exactly 16 lowercase hex characters; validated before any file lookup, so `..` / `/` never reach a path |
+| Method | `GET`; anything else `405` with `allow: GET` and an empty body |
+| Success | `200`, `content-type` from the stored bytes' magic (one of `image/png`, `image/jpeg`, `image/gif`, `image/webp`), `content-length`, `x-content-type-options: nosniff`, `cache-control: public, max-age=31536000, immutable` |
+| Bad id | `400 application/json` `{ ok:false, error:"missing asset id" }` or `{ ok:false, error:"asset id must be 16 lowercase hex characters" }` |
+| Unknown | `404 application/json` `{ ok:false, error:"unknown asset <id>" }` for a missing file, an unreadable file, or bytes that are not one of the four accepted types |
+| Guard | the same `ctx.connection.requestRejection(req)` admission gate as the state route, before the method check; a rejection ends the request with that status and no body |
+
 ## Agent tools (Host)
 
 Registered globally through `ctx.tools.register(...)` exactly like the timeline package (plain object, no
@@ -107,7 +125,9 @@ Registered globally through `ctx.tools.register(...)` exactly like the timeline 
 render: (_a, v) => [{ type:'text', text: v.content }] }`.
 
 1. `board_view` — params `{ track?: string, full?: boolean }`. Content: compact plain-text board (one `summary` line per
-   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node), e.g.
+   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node). With `full`
+   unset, a node with images gets ` | N image(s)` appended to its line; `full: true` instead prints
+   `images: <id> "<label>", …` so the ids for `board_detach_image` are reachable from the tool, e.g.
 
 ```
 Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 todo)
@@ -147,9 +167,44 @@ board is empty say so and show the `board_add_track` hint. `track` filters to on
    No undo, no backup file (deletion is limited to rows inside the board JSON). Content: `Deleted <id> <title> from <track>` +
    pruned-reference note + `Track: …` counts (track deletion reports board counts).
 
+7. `board_attach_image` — params `{ node(required), path(required), label(required), alt? }`. `path` is resolved on the
+   host (absolute, or relative to its working directory) and must name a regular, non-empty file of at most
+   `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` bytes (4 MiB); the type is sniffed from magic bytes and must be PNG, JPEG,
+   GIF or WebP. SVG is refused on purpose (it is a same-origin script vector). `label` (≤ 60 chars) is the caption;
+   `alt` (≤ 200 chars) is validated but **not persisted** — the stored shape is exactly `{ id, label, added_at }`, so
+   the client uses `label` as the alt text. The bytes are written once to `<state dir>/assets/<id>.<ext>` and the
+   node keeps a reference, at most `MAX_IMAGES` = 8 per node. Re-attaching the same bytes to the same node is a
+   no-op. Content: `Attached <id> to <track>/<node> — "<label>" (N images).` or `Already attached <id> …`. Errors:
+   unreadable/empty/non-regular file, file > 4 MiB, unsupported type, 9th image on the node.
+
+8. `board_detach_image` — params `{ node(required), id(required: 16 lowercase hex) }`. Removes one reference from the
+   node and leaves the asset file on disk, so another node (or a later re-attach of the same bytes) can keep using the
+   id; removing the last reference drops `node.images`. Content: `Detached <id> from <track>/<node> (N images).`
+   Errors: unknown node, malformed id, or an id the node does not reference (the error lists the node's known ids).
+
 Tool names are global; prefix descriptions with "Experiment board:" and tell the model: keep `summary` to one
 sentence, never paste logs, mark `blocked` only with a concrete blocker in `next`, mark `active` when work is
 actually in flight, update the existing node instead of adding a duplicate.
+
+## Node images and the asset route (v1.15)
+
+- Storage: `<state dir>/assets/<id>.<ext>`. `<state dir>` is the directory of the board file (`EXP_BOARD_FILE`, else
+  `$DSH_HOME/experiment-board`, else `~/.dsh/experiment-board`); `id` is the first 16 hex characters of
+  `sha256(bytes)`; `ext` is `png`, `jpg` (JPEG), `gif` or `webp`. Files are written atomically
+  (`asset.tmp-<pid>-<hex>` → chmod 0644 → rename) and stored once: identical bytes share one id across nodes.
+- **Only references live in `state.json`.** A node carries `{ id, label, added_at }` — never a file name, path, MIME
+  type, size or the bytes. The client polls `GET /exp-board/state` every 3 s, so the board payload stays small and
+  stable as images are added; the id addresses the immutable bytes, which is also why the asset route may answer
+  `immutable` for a year.
+- Limits: `MAX_IMAGES` = 8 per node, `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` (4 MiB) per file, `label` ≤ 60 characters,
+  `alt` ≤ 200 characters (validated but not stored). The accepted type is decided from the file's magic bytes: PNG,
+  JPEG, GIF or WebP; SVG and everything else is refused.
+- Deletion: `board_detach_image` removes the reference only. No tool deletes an asset file and there is no orphan
+  cleanup or GC route, so a removed image's bytes stay in `assets/` (and can be reattached by hash later).
+- Client: the node page renders one `figure` per valid reference after the detail block (`img` src
+  `/exp-board/asset?id=<id>`, `alt` = label, `loading="lazy"`, `max-width:100%`, `max-height:320px`,
+  `object-fit:contain`; caption = label + relative `added_at` age). Cards and the in-card peek panel show no
+  thumbnails; a node without `images` renders the previous DOM.
 
 ## Client UI (left rail entry + main page)
 
@@ -171,6 +226,11 @@ actually in flight, update the existing node instead of adding a duplicate.
   and fills a detail panel (title, status, summary, next, last updated, track). Filter dims non-`active`/non-
   `blocked` nodes to 30 % opacity (do NOT hide them, so adjacency stays readable) while keeping arrows visible.
   Page variant lays the cards out in `repeat(auto-fit, minmax(520px, 1fr))` and pads wider.
+- Node-page images (v1.15): when `node.images` holds at least one valid reference, `NodePage` renders an images
+  block after the detail box: one `figure` per image, `img` from `GET /exp-board/asset?id=<id>` with `alt` = the
+  stored `label`, `loading="lazy"`, `max-width:100%`, `max-height:320px`, `object-fit:contain`, and a `figcaption`
+  with the label plus the relative age of `added_at`. Cards and the in-card peek panel render no thumbnails; a node
+  without images keeps the previous DOM exactly.
 - Status colors: `done` = `--dsw-static-green-500`, `active` = `--dsw-static-blue-500` (subtle pulse ok),
   `blocked` = `--dsw-static-red-500`, `todo` = `--dsw-alias-bg-layer-3` with `--dsw-alias-border-l1` border.
   Text `--dsw-alias-label-primary/-secondary/-tertiary`; surfaces `--dsw-alias-bg-layer-2/-3`; borders
@@ -566,3 +626,13 @@ when to use it (one project with several tracks), the opt-in rendering and the u
 - `.scratch/locale-parity.mjs` 2/2: the two metadata JSON files and the two 88-key UI dictionaries match.
 - Regressions: dag 28/28, expand 27/27, density 20/20, mini 10/10, group 16/16, focus 13/13, v12 35/35,
   host node-group harness all-pass, host cycle harness all-pass.
+
+## v1.17: track-map arrows that can be followed (2026-12-02)
+
+User: 「the current arrows insdie the detealid page are too tight」(附圖:track 頁的迷你分支圖,四層)。問題不是顏色(上一版已改 2px 狀態色),是**幾何**:兩個水平之間只有 30px 走線空間,舊 `edgeGeometryVertical` 用 `bend = max(10, (y2-y1)/2)` 的 S 形曲線,曲線幾乎貼著卡片下緣;同一個來源扇出到六個目標時,六條曲線從同一點出發、在同一高度攤平,重疊成一條粗線,箭頭又只離卡片 6px。
+
+- 走線改成**直角匯流排**(`busLanes()` + `edgeGeometryBus()`):依來源層級(`Math.round(rect.bottom)`)分組,同層每個不同來源(`rect.left` ±1px)各拿一條匯流排高度 `corridor.top + span*(lane+1)/(laneCount+1)`;路徑 `M x1 y1 → 垂直 → Q 圓角(6px) → 水平匯流排 → Q 圓角 → 垂直 → 卡片上緣`。扇出因此是一把梳子,不是一條糊線;左右對稱的(同一中心 x)直接畫直線;跨層的邊(跳過一層)維持舊 `edgeGeometryVertical()` 的曲線,因為匯流排會橫過中間那層的卡片。
+- 箭頭:兩條路線共用同一個實心箭頭 `M x tip L x-5.5 tip-9 L x+5.5 tip-9 Z`,`tip = targetRect.top - 2`,路徑終點在 `tip-9`,所以箭尖離卡片 2px(舊版 6px),不再壓在邊框上。
+- 間距:`MINI_GAP = 30` 拆成 `MINI_COLUMN_GAP = 30`(同層卡片水平間距)與 `MINI_ROW_GAP = 68`(`-mini-flow` 的 `rowGap`,匯流排要有地方走);外框 `padding` `2px 0` → `2px 3px`,第一張卡左側的 3px 狀態邊框不再被切掉(附圖左緣可見的裁切)。
+- harness:新增 `.scratch/arrows-harness.js`(vm 沙箱 + 假 rect,三層、一次扇出、兩個交錯的下一層來源)**14/14**:扇出共用同一條匯流排且圓角、對齊對是直線、兩個來源拿到 199/216 兩條不同匯流排、匯流排高度落在層間空隙內、沒有退回 bezier、箭尖 2px、`rowGap 68` / `gap 30` / 外框 inset;舊 `mini-harness` 的「cables 是 bezier」斷言改成「直角 + 有圓角、沒有 ` C `」→ 10/10。`tests/client/contract.test.js` 加兩條常數斷言(防止有人把 68 改回去);`npm test` 88/88。
+- 未驗證(一如既往):真實瀏覽器的像素結果,只能靠上面的量測斷言 + 使用者目視。

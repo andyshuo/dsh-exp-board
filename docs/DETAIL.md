@@ -7,7 +7,7 @@ Two halves, no build step:
 
 - `index.js` — Host ESM module. Exports `name = 'exp-board'`,
   `inject = ['connection', 'webServer', 'tools']`, `apply(ctx)`.
-  Owns the board file, the HTTP route and the six agent tools.
+  Owns the board file, the HTTP routes and the eight agent tools.
 - `client.js` — browser module registered through
   `window.__ModuleLoader__.load({ id: '@local/dsh-exp-board', factory })`.
   Injects `slots`, `locale`, `layout`; registers the left-rail entry and the full page it opens.
@@ -23,10 +23,14 @@ Two halves, no build step:
 | Events | newest 200 kept, appended only when `status` changes |
 | Missing file | empty board; first write creates the directory |
 | Corrupt file | the route answers `200 ok:true` with an empty board plus `error: "board file is not valid JSON (<path>): <msg>"`; a write refuses instead of overwriting the unreadable file |
+| Asset dir | `<state dir>/assets/`, next to the board file; one file per content hash (`<id>.<ext>`), mode 0644, written temp → rename |
+| Asset refs | `node.images[] = { id, label, added_at }`; no file name, path, MIME or size is stored (the panel polls every 3 s, so the payload stays small and stable) |
 
-Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group? }` —
+Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group?, images? }` —
 `created_at` is stamped by `board_add_node`, preserved by `board_update`/`board_edit`, and falls back to
-`updated_at` for files written before v1.2. `detail` is dropped when empty.
+`updated_at` for files written before v1.2. `detail` is dropped when empty. `images` is an optional array of
+`{ id, label, added_at }` references, at most `MAX_IMAGES = 8` per node; the bytes live in `assets/` and only the
+reference enters the JSON.
 Track shape: `{ id, name, goal, group?, nodes[] }` — `group` is the optional project label (≤40 characters).
 Tracks sharing it render under one collapsible heading on the board page; an absent label falls into the
 trailing "Ungrouped" section. `normalizeBoard` preserves the stored label verbatim; the 40-character cap is a
@@ -55,6 +59,18 @@ The route sits behind the same loopback/credential admission as every other DSH 
 unauthenticated `curl` from the same machine answers `401`, while the app page's own fetches are
 admitted. That is intentional: the panel is the only consumer.
 
+### `GET /exp-board/asset?id=<id>`
+
+| Item | Value |
+| --- | --- |
+| Path | `/exp-board/asset`, `kind:'exact'`, registered next to the state route |
+| Query | `id` = exactly 16 lowercase hex characters; validated before any file lookup |
+| Method | `GET`; anything else `405` with `Allow: GET` |
+| Success | `200`, content type from the file's magic bytes (`image/png` / `image/jpeg` / `image/gif` / `image/webp`), `content-length`, `x-content-type-options: nosniff`, `cache-control: public, max-age=31536000, immutable` |
+| Bad id | `400 application/json` with `missing asset id` or `asset id must be 16 lowercase hex characters` |
+| Unknown | `404 application/json` `unknown asset <id>` for a missing file, an unreadable file, or bytes that are not one of the four types |
+| Guard | same `ctx.connection.requestRejection(req)` admission gate as the state route |
+
 ## Tools
 
 Registered globally through `ctx.tools.register(plainObjectDefinition)` — one `ctx.effect` per tool.
@@ -70,10 +86,20 @@ and every failure throws a plain `Error` whose message names the offending field
 | `board_add_track` | `name` | `goal`, `group` (project label), `id` |
 | `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail` |
 | `board_delete` | `node` xor `track` | `cascade` |
+| `board_attach_image` | `node`, `path`, `label` | `alt` (validated, not stored) |
+| `board_detach_image` | `node`, `id` | — |
 
-All six return the canonical value `{ content: string }` and render it as one text block. Content is
+All eight return the canonical value `{ content: string }` and render it as one text block. Content is
 compact by design — the model re-reads it every turn, so it carries node ids, status, one-sentence
 summary and the next step, never history.
+
+`board_attach_image` sniffs magic bytes (PNG/JPEG/GIF/WebP only; SVG is refused on purpose), rejects files
+over `MAX_IMAGE_BYTES = 4 * 1024 * 1024` and nodes already holding `MAX_IMAGES = 8` references, stores the
+bytes once at `<state dir>/assets/<id>.<ext>`, and keeps only `{ id, label, added_at }` in the state file
+(`label` is required, ≤60 characters; `alt` is validated, ≤200, but not persisted). Attaching the same bytes
+to the same node is a no-op. `board_detach_image` removes the reference and leaves the file on disk — no tool
+deletes assets and there is no orphan cleanup. Outputs: `Attached <id> to <track>/<node> — "<label>" (N images).`,
+`Already attached <id> …`, `Detached <id> from <track>/<node> (N images).`
 
 `summary` and `next` are capped at 280 characters with embedded newlines collapsed to a space, so a
 log dump is rejected by length instead of being silently stored. `detail` is the opposite: multi-line is
@@ -182,7 +208,10 @@ transitions, and a row that no longer exists has nowhere to point.
   one-line summary, next step, update age, a `detail` badge, depends-on ids), then that track's status
   history from `events` (newest first, at most 30 entries).
 - Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` with
-  `white-space: pre-wrap` on the sunken surface (with a hint when empty), the next step or blocker, the
+  `white-space: pre-wrap` on the sunken surface (with a hint when empty), an images block when `node.images`
+  holds valid references (one `figure` per image after the detail box: `GET /exp-board/asset?id=<id>`, `alt` =
+  label, `loading="lazy"`, contain at max 320 px, caption = label + relative age; cards and the in-card peek
+  panel show no thumbnails), the next step or blocker, the
   nodes it depends on, the nodes that depend on it (resolved board-wide, both clickable and labelled with
   the counterpart title, plus the foreign track name for cross-track entries), and its own status timeline
   with the time spent in the previous status. Branches are readable in both directions: fan-out on the
@@ -201,7 +230,9 @@ A track with more than two nodes opens **focused**: `TrackCard` picks the last `
 
 The track page renders `TrackGraph` (`client.js`, `function TrackGraph`) directly under the header: a read-only DAG of that track. Tiles are `-mini-node` cards (240 px wide, status colour on the left border, `role="button"`, `aria-label` = `open_node`): the title (2-line clamp, 15 px/600), then a meta row with the mono id, the status word in the status colour and the updated age.
 
-The map is **stacked, not sideways**: `graph.columns` become rows top-to-bottom (`-mini-flow` = `flex-direction: column`, one `-mini-row` per level), each row a `flex-wrap` strip, and the cable is the vertical twin of the board one (`edgeGeometryVertical`: bottom-centre of the source → top-centre of the target, bezier + downward filled head, 2 px in the source-status colour) measured by the same `useEdgePaths` (pass `vertical = true`). A 14-node chain becomes 14 stacked rows and a wide branch wraps inside the page width — no horizontal scrolling, which was the user's complaint ("你這一條還要我滾"). Clicking or pressing Enter/Space on a tile opens that node's page.
+The map is **stacked, not sideways**: `graph.columns` become rows top-to-bottom (`-mini-flow` = `flex-direction: column`, `rowGap: MINI_ROW_GAP` = 68 px, one `-mini-row` per level with `gap: MINI_COLUMN_GAP` = 30 px), each row a `flex-wrap` strip. A 14-node chain becomes 14 stacked rows and a wide branch wraps inside the page width — no horizontal scrolling, which was the user's complaint ("你這一條還要我滾").
+
+The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` groups the edges by source level (same `Math.round(rect.bottom)`), gives every distinct source of that level its own bus height inside the gap (`top + span*(lane+1)/(laneCount+1)`) and hands the geometry to `edgeGeometryBus()`, which draws down out of the source, along that bus with two 6 px rounded corners (`Q`), then straight down into the target's top edge. A fan-out therefore reads as one clean comb instead of one thick line, and two sources never share a bus. Aligned pairs (same centre x) collapse to a single straight drop. A pair that skips a level falls back to `edgeGeometryVertical()` (the old bezier), because a bus would run across the cards of the level in between. Both variants finish with the same filled head: `M x tip L x-5.5 tip-9 L x+5.5 tip-9 Z`, tip 2 px above the target card. Clicking or pressing Enter/Space on a tile opens that node's page.
 
 **The map replaces the node list.** When a track has more than one node the page shows only the map plus a one-line hint (`map_hint`: click a card for its full text or open its detail page); the old per-row summary/next/Depends list is gone, because everything it showed lives on the node page and the summary lives on the card. A single-node track still renders one ordinary row (there is no graph to draw), and an empty track keeps the `empty_track` line.
 
@@ -247,7 +278,10 @@ the tools actually throw. The skill is not part of the Host or Client module —
   *pages* do follow `depends_on` across tracks and label each edge with its title),
   no per-node owner/assignee, and the history views read the last 200 stored events, so an old node's
   status timeline eventually scrolls out.
-- `detail` is a single text field: no attachments, no per-note timestamps, no append-only notes list.
+- `detail` is a single text field (node images are separate attachments, not inline in `detail`): no per-note
+  timestamps and no append-only notes list.
+- Image assets are never deleted: `board_detach_image` drops only the reference, there is no orphan cleanup or
+  GC route, so removed bytes stay in `assets/`.
 - The panel has no optimistic update: after an agent write the next poll (≤3 s) repaints it.
 - Node ids are immutable: `board_edit` cannot renumber a node, so deleting and re-adding is the only way
   to change an id, and that loses the node's events.

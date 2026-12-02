@@ -484,6 +484,18 @@ describe('board render', () => {
       const miniCards = labelledStarting(trackPage, 'Open node page — ');
       assert.equal(miniCards.length, 5, 'the map shows every node');
 
+      const map = findAll(
+        trackPage,
+        (node) => node.props && typeof node.props.className === 'string' && node.props.className.endsWith('-mini-flow'),
+      );
+      assert.equal(map.length, 1, 'the map has exactly one flow box');
+      assert.equal(map[0].props.style.rowGap, 68, 'levels leave room for the edge bus');
+      const mapRow = findAll(
+        trackPage,
+        (node) => node.props && typeof node.props.className === 'string' && node.props.className.endsWith('-mini-row'),
+      )[0];
+      assert.equal(mapRow.props.style.gap, 30, 'cards inside a level keep the column gap');
+
       const openNode = labelled(trackPage, 'Open node page — Tune schedule');
       assert.equal(openNode.length, 1);
 

@@ -51,6 +51,11 @@ const MAX_IMAGES = 8;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_LABEL = 60;
 const MAX_IMAGE_ALT = 200;
+const MAX_COMMENT_BODY = 2000;
+const MAX_COMMENT_AUTHOR = 40;
+const MAX_MENTIONS = 8;
+const MAX_COMMENTS_PER_NODE = 120;
+const COMMENT_ID_PATTERN = /^c[1-9]\d*$/u;
 const ASSET_DIRECTORY = 'assets';
 const ASSET_ID_PATTERN = /^[0-9a-f]{16}$/u;
 const ASSET_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
@@ -127,6 +132,109 @@ function imagesOf(node) {
   return Array.isArray(node.images) ? node.images : [];
 }
 
+/* -------------------------------------------------------------------------- */
+/* comments                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/** A stored comment body: `\r\n`/`\r` unified to `\n` and trimmed. */
+function normalizeCommentBody(value) {
+  return value.replace(/\r\n?/gu, '\n').trim();
+}
+
+/**
+ * Mentions parsed from a body: lowercase, deduplicated, at most eight. An `@`
+ * only starts a mention at the start of the body or after a character that is
+ * not a word character, a dot or another `@`, so `a@b.com` and `x@@agent` do
+ * not mention anyone while `@Agent,` mentions `agent`.
+ */
+function parseMentions(body) {
+  const mentions = [];
+  for (const match of body.matchAll(/(?<![\w.@])@([A-Za-z][A-Za-z0-9_-]{0,31})/gu)) {
+    const mention = match[1].toLowerCase();
+    if (mentions.includes(mention)) continue;
+    mentions.push(mention);
+    if (mentions.length >= MAX_MENTIONS) break;
+  }
+  return mentions;
+}
+
+/** Numeric sequence behind a comment id (`c14` -> 14), or 0 for an unreadable id. */
+function commentSeq(id) {
+  return COMMENT_ID_PATTERN.test(id) ? Number(id.slice(1)) : 0;
+}
+
+/** A comment is unread only while it mentions someone and no agent has read it yet. */
+function isUnreadComment(comment) {
+  return comment.mentions.length > 0 && comment.agent_read_at === null;
+}
+
+/** One stored comment, coerced to the canonical shape; `null` when it cannot be shown. */
+function normalizeComment(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = text(raw.id);
+  if (!COMMENT_ID_PATTERN.test(id)) return null;
+  const body = normalizeCommentBody(text(raw.body)).slice(0, MAX_COMMENT_BODY);
+  if (body === '') return null;
+  const kind = text(raw.kind) === 'human' ? 'human' : 'agent';
+  const author = collapse(text(raw.author)).slice(0, MAX_COMMENT_AUTHOR) || (kind === 'human' ? 'you' : 'agent');
+  // A malformed read timestamp must not hide an unread mention forever.
+  const readAt = text(raw.agent_read_at);
+  const readAtValid = readAt !== '' && Number.isFinite(Date.parse(readAt));
+  return {
+    id,
+    at: text(raw.at),
+    author,
+    kind,
+    body,
+    mentions: parseMentions(body),
+    agent_read_at: readAtValid ? readAt : null,
+  };
+}
+
+/** Stored comments: valid entries only, duplicate ids dropped, newest 120 kept. */
+function normalizeComments(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const comments = [];
+  for (const raw of value) {
+    const comment = normalizeComment(raw);
+    if (comment === null || seen.has(comment.id)) continue;
+    seen.add(comment.id);
+    comments.push(comment);
+  }
+  comments.sort((left, right) => commentSeq(left.id) - commentSeq(right.id));
+  return comments.slice(-MAX_COMMENTS_PER_NODE);
+}
+
+/** Highest comment sequence in a list of comments, or 0. */
+function highestCommentSeq(comments) {
+  return comments.reduce((highest, comment) => Math.max(highest, commentSeq(comment.id)), 0);
+}
+
+/** Newest comment first: ids grow globally, so the numeric sequence is the order. */
+function newestCommentFirst(left, right) {
+  return commentSeq(right.id) - commentSeq(left.id);
+}
+
+/** One-line body summary for an output line: whitespace collapsed, cut at 80 characters. */
+function commentSummary(body) {
+  const oneLine = collapse(body);
+  return oneLine.length > 80 ? `${oneLine.slice(0, 80)}…` : oneLine;
+}
+
+/** Unread mentioning comments across the given tracks. */
+function unreadMentionCount(tracks) {
+  let count = 0;
+  for (const track of tracks) {
+    for (const node of track.nodes) {
+      for (const comment of Array.isArray(node.comments) ? node.comments : []) {
+        if (isUnreadComment(comment)) count += 1;
+      }
+    }
+  }
+  return count;
+}
+
 /** Escape one literal string for use inside a RegExp. */
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -160,7 +268,7 @@ function relativeTime(iso) {
 
 /** The board used whenever there is no readable file yet. */
 function emptyBoard() {
-  return { version: 1, title: EMPTY_TITLE, updated_at: null, tracks: [], events: [] };
+  return { version: 1, title: EMPTY_TITLE, comment_seq: 0, updated_at: null, tracks: [], events: [] };
 }
 
 /** One stored node, coerced to the canonical shape. */
@@ -182,6 +290,8 @@ function normalizeNode(raw, index) {
   if (group !== '') normalized.group = group;
   const images = normalizeImages(node.images);
   if (images.length > 0) normalized.images = images;
+  const comments = normalizeComments(node.comments);
+  if (comments.length > 0) normalized.comments = comments;
   // An empty `depends_on` is treated as absent so the UI's sequential default
   // (each node points at the previous one) still draws edges.
   if (Array.isArray(node.depends_on)) {
@@ -210,6 +320,7 @@ function normalizeBoard(raw) {
   const board = {
     version: 1,
     title: text(raw.title) || EMPTY_TITLE,
+    comment_seq: 0,
     updated_at: text(raw.updated_at) || null,
     tracks: [],
     events: [],
@@ -232,6 +343,14 @@ function normalizeBoard(raw) {
     .filter(event => event !== null && typeof event === 'object' && !Array.isArray(event))
     .map(normalizeEvent)
     .slice(-MAX_EVENTS);
+  // The sequence must stay ahead of every stored comment id, or a new comment
+  // would reuse an id that is already visible on a node.
+  const storedSeq = Number.isInteger(raw.comment_seq) && raw.comment_seq > 0 ? raw.comment_seq : 0;
+  const existingSeq = board.tracks.reduce((highest, track) => {
+    const comments = track.nodes.flatMap(node => (Array.isArray(node.comments) ? node.comments : []));
+    return Math.max(highest, highestCommentSeq(comments));
+  }, 0);
+  board.comment_seq = Math.max(storedSeq, existingSeq);
   return board;
 }
 
@@ -299,6 +418,7 @@ function writeState(board) {
   const next = {
     version: 1,
     title: board.title,
+    comment_seq: Number.isInteger(board.comment_seq) && board.comment_seq > 0 ? board.comment_seq : 0,
     updated_at: nowIso(),
     tracks: board.tracks,
     events: board.events.slice(-MAX_EVENTS),
@@ -597,6 +717,12 @@ function parseStatus(value, label) {
   return status;
 }
 
+/** A list limit: non-numbers use the default, everything else is clamped and floored. */
+function parseLimit(value, fallback, min, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
 /** An explicit node id (`t1-4`, `ablation-2`, …). */
 function parseNodeId(value, label) {
   if (typeof value !== 'string') throw new Error(`${label} "id" must be a string.`);
@@ -710,6 +836,66 @@ function duplicateActiveWarning(track, node) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* comment writing                                                            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Validate and append one comment to a node. Mutates `board` and `node` only;
+ * the caller writes the board. `options.kind` and `options.defaultAuthor` let
+ * the tool (agent) and a future browser route (human) share this one validator.
+ * @returns {{ comment: object, trimmed: boolean }}
+ */
+function appendComment(board, node, input, options = {}) {
+  const label = options.label ?? 'board_comment';
+  const kind = options.kind ?? 'agent';
+  const defaultAuthor = options.defaultAuthor ?? 'agent';
+
+  if (typeof input.body !== 'string') throw new Error(`${label} "body" must not be empty.`);
+  const body = normalizeCommentBody(input.body);
+  if (body === '') throw new Error(`${label} "body" must not be empty.`);
+  if (body.length > MAX_COMMENT_BODY) {
+    throw new Error(
+      `${label} "body" is ${body.length} characters; a comment is at most ${MAX_COMMENT_BODY} characters.`,
+    );
+  }
+
+  let author = defaultAuthor;
+  if (supplied(input, 'author')) {
+    if (typeof input.author !== 'string') throw new Error(`${label} "author" must be a string.`);
+    author = collapse(input.author);
+    if (author.length > MAX_COMMENT_AUTHOR) {
+      throw new Error(
+        `${label} "author" is ${author.length} characters; an author name is at most ${MAX_COMMENT_AUTHOR} characters.`,
+      );
+    }
+    if (author === '') author = defaultAuthor;
+  }
+
+  const at = nowIso();
+  const seq = (Number.isInteger(board.comment_seq) ? board.comment_seq : 0) + 1;
+  board.comment_seq = seq;
+  const comment = {
+    id: `c${seq}`,
+    at,
+    author,
+    kind,
+    body,
+    mentions: parseMentions(body),
+    agent_read_at: null,
+  };
+  const comments = Array.isArray(node.comments) ? node.comments : [];
+  comments.push(comment);
+  let trimmed = false;
+  if (comments.length > MAX_COMMENTS_PER_NODE) {
+    comments.splice(0, comments.length - MAX_COMMENTS_PER_NODE);
+    trimmed = true;
+  }
+  node.comments = comments;
+  node.updated_at = at;
+  return { comment, trimmed };
+}
+
+/* -------------------------------------------------------------------------- */
 /* tool output contract                                                       */
 /* -------------------------------------------------------------------------- */
 
@@ -770,8 +956,10 @@ function formatView(board, filter, full = false) {
   }
   const tracks = filter === null ? board.tracks : [filter];
   const { total, counts } = tally(tracks);
+  const unread = unreadMentionCount(tracks);
+  const mentionSuffix = unread > 0 ? ` · ${unread} unread mention${unread === 1 ? '' : 's'}` : '';
   const lines = [
-    `${board.title} — updated ${relativeTime(board.updated_at)} · ${total} node${total === 1 ? '' : 's'} (${countsText(counts)})`,
+    `${board.title} — updated ${relativeTime(board.updated_at)} · ${total} node${total === 1 ? '' : 's'} (${countsText(counts)})${mentionSuffix}`,
   ];
   for (let index = 0; index < tracks.length; index += 1) {
     const track = tracks[index];
@@ -793,6 +981,11 @@ function formatView(board, filter, full = false) {
       }
       if (images.length > 0) {
         lines.push(`  images: ${images.map(image => `${image.id} "${image.label}"`).join(', ')}`);
+      }
+      const comments = Array.isArray(node.comments) ? node.comments : [];
+      if (comments.length > 0) {
+        const unreadComments = comments.filter(isUnreadComment).length;
+        lines.push(`  comments: ${comments.length} (${unreadComments} unread)`);
       }
       if (typeof node.detail === 'string' && node.detail !== '') {
         for (const detailLine of node.detail.split('\n')) lines.push(`  | ${detailLine}`);
@@ -1225,6 +1418,141 @@ function boardEditTool() {
   };
 }
 
+/* -------------------------------------------------------------------------- */
+/* comment tools                                                              */
+/* -------------------------------------------------------------------------- */
+
+/** `board_comment` — append one comment, with @mentions, to a node. */
+function boardCommentTool() {
+  return {
+    name: 'board_comment',
+    description:
+      'Experiment board: leave one comment on a node, optionally mentioning an agent with @name. The body is trimmed, may be multi-line (max 2000 characters) and its @mentions are parsed case-insensitively. "author" defaults to "agent" (max 40 characters). A node keeps its newest 120 comments. Read a node\'s comments with board_comments and unread mentions across the board with board_inbox.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string', description: 'Node id to comment on, e.g. "t1-2".' },
+        body: { type: 'string', description: 'Comment text: multi-line, 1–2000 characters after trimming.' },
+        author: {
+          type: 'string',
+          description: 'Optional author name (max 40 characters); defaults to "agent".',
+        },
+      },
+      required: ['node', 'body'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_comment';
+      const nodeId = requireText(input, 'node', label, 120);
+      const state = readBoardOrFail();
+      const board = state.board;
+      const { node } = findNode(board, nodeId);
+      const { comment, trimmed } = appendComment(board, node, input, { label, kind: 'agent', defaultAuthor: 'agent' });
+      writeState(board);
+
+      const count = node.comments.length;
+      const lines = [
+        `Commented on ${node.id} (${comment.author}) — "${commentSummary(comment.body)}" — ${count} comment${count === 1 ? '' : 's'}.`,
+      ];
+      if (comment.mentions.length > 0) lines.push(`Mentions: ${comment.mentions.join(', ')}`);
+      if (trimmed) lines.push(`Trimmed to the newest ${MAX_COMMENTS_PER_NODE} comments.`);
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
+/** `board_comments` — the newest comments of one node, newest first. */
+function boardCommentsTool() {
+  return {
+    name: 'board_comments',
+    description:
+      'Experiment board: read one node\'s comments, newest first, with id, age, author, @mentions and the full body. Use "limit" (default 20, clamped to 1–120) to cap the list; the total count is printed in the header. Read unread mentions across the whole board with board_inbox.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string', description: 'Node id, e.g. "t1-2".' },
+        limit: { type: 'integer', description: 'How many comments to print (default 20, clamped to 1–120).' },
+      },
+      required: ['node'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_comments';
+      const nodeId = requireText(input, 'node', label, 120);
+      const limit = parseLimit(input.limit, 20, 1, MAX_COMMENTS_PER_NODE);
+      const state = readBoardOrFail();
+      const { node } = findNode(state.board, nodeId);
+      const comments = (Array.isArray(node.comments) ? node.comments : []).slice().sort(newestCommentFirst);
+      if (comments.length === 0) return { content: `Comments on ${node.id} — no comments yet.` };
+
+      const lines = [`Comments on ${node.id} — ${comments.length} total`];
+      for (const comment of comments.slice(0, limit)) {
+        const mentions = comment.mentions.length > 0 ? ` · ${comment.mentions.map(mention => `@${mention}`).join(' ')}` : '';
+        lines.push(`${comment.id} · ${relativeTime(comment.at)} · ${comment.author}${mentions}`);
+        for (const bodyLine of comment.body.split('\n')) lines.push(`    ${bodyLine}`);
+      }
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
+/** `board_inbox` — unread comments that mention an agent, newest first. */
+function boardInboxTool() {
+  return {
+    name: 'board_inbox',
+    description:
+      'Experiment board: list the unread comments that mention an agent anywhere on the board, newest first. Each line shows the node and a one-line body summary. Use "limit" (default 20, clamped to 1–100) to cap the list, and "mark": true to stamp the returned comments as read so they leave the inbox; comments beyond the limit stay unread.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        mark: { type: 'boolean', description: 'Stamp the returned comments as read. Defaults to false.' },
+        limit: { type: 'integer', description: 'How many comments to return (default 20, clamped to 1–100).' },
+      },
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const mark = input.mark === true;
+      const limit = parseLimit(input.limit, 20, 1, 100);
+      const state = readBoardOrFail();
+      const board = state.board;
+
+      const unread = [];
+      for (const track of board.tracks) {
+        for (const node of track.nodes) {
+          for (const comment of Array.isArray(node.comments) ? node.comments : []) {
+            if (isUnreadComment(comment)) unread.push({ track, node, comment });
+          }
+        }
+      }
+      if (unread.length === 0) return { content: 'Inbox — no unread comments mention an agent.' };
+      unread.sort((left, right) => newestCommentFirst(left.comment, right.comment));
+      const selected = unread.slice(0, limit);
+
+      const lines = [
+        `Inbox — ${unread.length} unread comment${unread.length === 1 ? '' : 's'} mention${unread.length === 1 ? 's' : ''} an agent`,
+      ];
+      for (const { track, node, comment } of selected) {
+        lines.push(
+          `${comment.id} · ${relativeTime(comment.at)} · ${comment.author} · ${track.id}/${node.id} ${node.title} — ${commentSummary(comment.body)}`,
+        );
+      }
+      if (mark) {
+        const now = nowIso();
+        for (const { comment } of selected) comment.agent_read_at = now;
+        writeState(board);
+        lines.push(`Marked ${selected.length} comment${selected.length === 1 ? '' : 's'} as read.`);
+      }
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
 /** `board_delete` — remove one node or one track. */
 function boardDeleteTool() {
   return {
@@ -1527,6 +1855,7 @@ function statePayload() {
     board: {
       version: 1,
       title: board.title,
+      comment_seq: board.comment_seq,
       updated_at: board.updated_at,
       tracks: board.tracks,
       events: board.events.slice(-ROUTE_EVENT_LIMIT),
@@ -1803,7 +2132,7 @@ function detailRouteMutation(board, input) {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Register the board and asset routes and the eight `board_*` tools.
+ * Register the board and asset routes and the eleven `board_*` tools.
  * @param {object} ctx - plugin context.
  */
 export function apply(ctx) {
@@ -1842,6 +2171,9 @@ export function apply(ctx) {
     [boardAddNodeTool(), 'exp-board: board_add_node tool'],
     [boardAddTrackTool(), 'exp-board: board_add_track tool'],
     [boardEditTool(), 'exp-board: board_edit tool'],
+    [boardCommentTool(), 'exp-board: board_comment tool'],
+    [boardCommentsTool(), 'exp-board: board_comments tool'],
+    [boardInboxTool(), 'exp-board: board_inbox tool'],
     [boardDeleteTool(), 'exp-board: board_delete tool'],
     [boardAttachImageTool(), 'exp-board: board_attach_image tool'],
     [boardDetachImageTool(), 'exp-board: board_detach_image tool'],
