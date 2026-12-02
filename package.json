@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-exp-board",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "private": true,
   "description": "Agent-maintained experiment board: tracks, stage nodes with status/summary/next step/deep notes, grouped drill-down cards in the left sidebar.",
   "type": "module",
