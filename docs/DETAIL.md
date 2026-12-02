@@ -407,9 +407,9 @@ The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` 
   throwing; and `client.js` contains no `dangerouslySetInnerHTML`.
 - `detail-tables.test.js` pins the pipe-table parser: a header + delimiter + body renders `table`/`th`/`td` with no
   pipe or delimiter left; the delimiter sets `textAlign` (left/center/right); outer pipes are optional and cells are
-  trimmed; pipes without a delimiter row stay pre-wrap text; markup in a cell stays text; an unclosed table runs to
-  the end; a blank line ends the table; a short row is padded to the header width; a fenced table stays code; a
-  header-only table renders; and CRLF input matches LF.
+  trimmed; pipes without a delimiter row stay pre-wrap text; markup in a cell stays text while paired backticks in a
+  cell become inline `code`; an unclosed table runs to the end; a blank line ends the table; a short row is padded to
+  the header width; a fenced table stays code; a header-only table renders; and CRLF input matches LF.
 - The poll contract is asserted too: one request to `/exp-board/state`, `cache: 'no-store'`,
   `accept: application/json`, and an `AbortSignal`. The test unmounts the tree so the poll timer does not
   outlive the process.

@@ -991,15 +991,17 @@ same no-HTML rule (React elements only; `dangerouslySetInnerHTML` still unused).
 - Cells are split on `|` inside the optional outer pipes and trimmed; a row shorter than the header is padded with
   empty cells to the header width. Each cell is `border: 1px solid` (theme border), `padding: '4px 8px'`, and
   `textAlign` from its delimiter cell (`:--` left, `:-:` center, `--:` right, plain `---` left). No syntax colouring.
-- Cell text is plain text: markup like `<b>x</b>` renders as those characters, not as an element.
+- Cell text is plain text: markup like `<b>x</b>` renders as those characters, not as an element. Paired backticks
+  inside a cell become inline `<code>` through the same helper the plain chunks use, so a cell reads like the rest of
+  the detail.
 - A table inside a ```` ``` ```` fence is part of the code block and never becomes a table (fences are scanned first).
 - Only the node page's read-only branch is affected; the edit textarea, host tools/routes, the 4000-character cap and
   card previews are untouched.
-- Tests: `tests/client/detail-tables.test.js` (13 cases: header/body rows → `table`/`th`/`td` with no pipe left,
+- Tests: `tests/client/detail-tables.test.js` (14 cases: header/body rows → `table`/`th`/`td` with no pipe left,
   multiple body rows, alignment→`textAlign`, no outer pipes + trimming, pipes without a delimiter stay text, markup in
   a cell stays text, unclosed table to the end, a blank line ends the table, short-row padding to header width, a
-  fenced table stays code, header-only table, CRLF input, no `dangerouslySetInnerHTML`).
-- Verification: `npm test` (Node v26.3.0): **232/232 pass, 0 fail** (11 suites). Mutation evidence: disabling table
+  fenced table stays code, header-only table, CRLF input, inline code in a cell, no `dangerouslySetInnerHTML`).
+- Verification: `npm test` (Node v26.3.0): **233/233 pass, 0 fail** (11 suites). Mutation evidence: disabling table
   detection took 9 cases red; dropping the delimiter-row requirement took the "pipes without a delimiter" case red.
   Each mutation was reverted and the suite returned to green.
 - Visual evidence: `docs/evidence/node-detail-pipetable-{before,after}.png`, real `client.js` with React 19 in

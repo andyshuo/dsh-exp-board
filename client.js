@@ -3200,6 +3200,39 @@ window.__ModuleLoader__.load({
       let pending = [];
       const inlinePattern = /`([^`\n]+)`/g;
 
+      // Paired backticks on one line become <code>; everything else is text.
+      // Shared by the plain chunks and by table cells, so a cell reads like the
+      // rest of the detail.
+      const inlineParts = (chunk, keyPrefix) => {
+        const parts = [];
+        let cursor = 0;
+        inlinePattern.lastIndex = 0;
+        let match = inlinePattern.exec(chunk);
+        while (match) {
+          if (match.index > cursor) parts.push(chunk.slice(cursor, match.index));
+          parts.push(
+            h(
+              'code',
+              {
+                key: `${keyPrefix}-inline-${match.index}`,
+                style: {
+                  fontFamily: MONO,
+                  fontSize: 'inherit',
+                  color: T.text,
+                  background: T.sunken,
+                  padding: '0 4px',
+                },
+              },
+              match[1],
+            ),
+          );
+          cursor = match.index + match[0].length;
+          match = inlinePattern.exec(chunk);
+        }
+        if (cursor < chunk.length) parts.push(chunk.slice(cursor));
+        return parts;
+      };
+
       // GFM pipe-table helpers. A block is a table only when the header line is
       // followed by a delimiter row (pipes with only dashes and optional
       // colons); a line that merely contains `|` stays pre-wrap text otherwise.
@@ -3247,11 +3280,12 @@ window.__ModuleLoader__.load({
         const renderRow = (cells, tag, rowKey) => {
           const out = [];
           for (let column = 0; column < columns; column += 1) {
+            const value = cells[column] === undefined ? '' : cells[column];
             out.push(
               h(
                 tag,
                 { key: `${rowKey}-${column}`, style: cellStyle(spec.aligns[column]) },
-                cells[column] === undefined ? '' : cells[column],
+                inlineParts(value, `${rowKey}-${column}`),
               ),
             );
           }
@@ -3279,36 +3313,10 @@ window.__ModuleLoader__.load({
       };
 
       const plainBlock = (chunk) => {
-        const parts = [];
-        let cursor = 0;
-        inlinePattern.lastIndex = 0;
-        let match = inlinePattern.exec(chunk);
-        while (match) {
-          if (match.index > cursor) parts.push(chunk.slice(cursor, match.index));
-          parts.push(
-            h(
-              'code',
-              {
-                key: `detail-inline-${blockIndex}-${match.index}`,
-                style: {
-                  fontFamily: MONO,
-                  fontSize: 'inherit',
-                  color: T.text,
-                  background: T.sunken,
-                  padding: '0 4px',
-                },
-              },
-              match[1],
-            ),
-          );
-          cursor = match.index + match[0].length;
-          match = inlinePattern.exec(chunk);
-        }
-        if (cursor < chunk.length) parts.push(chunk.slice(cursor));
         return h(
           'div',
           { key: `detail-text-${blockIndex}`, style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
-          parts,
+          inlineParts(chunk, `detail-${blockIndex}`),
         );
       };
 

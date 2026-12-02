@@ -435,6 +435,23 @@ describe('node page pipe-table rendering', () => {
     }
   });
 
+  test('paired backticks inside a cell render inline code, like the rest of the detail', async () => {
+    const target = node('t1-2', 'Sweep', {
+      detail: '| cmd | note |\n|---|---|\n| `lr=0.1` | ok |',
+    });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const cells = findAll(detailTables(page)[0], (element) => element.type === 'td');
+      const inline = findAll(cells[0], (element) => element.type === 'code');
+      assert.equal(inline.length, 1, 'the cell contains one inline code element');
+      assert.equal(textOf(inline[0]), 'lr=0.1');
+      assert.equal(textOf(cells[0]).includes('`'), false, 'no backtick survives in the cell');
+    } finally {
+      board.dispose();
+    }
+  });
+
   test('the client never reaches for dangerouslySetInnerHTML', async () => {
     const src = await import('node:fs').then(({ readFileSync }) => readFileSync(CLIENT, 'utf8'));
     assert.equal(src.includes('dangerouslySetInnerHTML'), false);
