@@ -26,8 +26,9 @@ user-invocable: true
 ## 資料模型
 
 - track：`id`(`track1`…)、`name`、`goal`、`group`（選填專案名，≤40 字）。
-- node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`、`images[]`（`{ id, label, added_at }`，每節點最多 8 張，用 `board_attach_image` 掛）、`comments[]`（`{ id, at, author, kind, body, mentions[], agent_read_at }`，每節點最新 120 則；用留言工具讀寫，不要自己改）。
+- node：`id`(`t1-2`…)、`title`、`status`、`kind`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`、`images[]`（`{ id, label, added_at }`，每節點最多 8 張，用 `board_attach_image` 掛）、`comments[]`（`{ id, at, author, kind, body, mentions[], agent_read_at }`，每節點最新 120 則；用留言工具讀寫，不要自己改）。
 - status：`done` | `active` | `blocked` | `todo`；`board_add_node` 不給 `status` 就是 `todo`。
+- `kind`（選填，**content kind**）：`setup` | `run` | `sweep` | `eval` | `comparison` | `incident` | `decision` | `deliverable`。它回答「這張卡回答什麼問題」，和「現在卡在哪」的 `status` 正交——同一個 `sweep` 可以是 `done`、`active` 或 `blocked`。舊板沒有 `kind` 就是沒有，工具照常讀寫；不要為了一致性回頭改歷史卡。
 - **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
 - **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
 - 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
@@ -36,11 +37,11 @@ user-invocable: true
 
 | 工具 | 參數 | 用途 |
 | --- | --- | --- |
-| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `group`、`depends_on`、`images`、`comments` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
-| `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組 |
-| `board_add_node` | `{ track, title, id?, after?, status?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`depends_on` 與 `group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
+| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；有 `kind` 時 id 後印 `[kind]`；`full: true` 才多印 `group`、`depends_on`、`kind`、`images`、`comments` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
+| `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組。`kind` 不在這裡改，用 `board_edit` |
+| `board_add_node` | `{ track, title, id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`kind`、`depends_on`、`detail`、`group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
 | `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group` |
-| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group?, parent? }` | 改名、換 track、調順序、換依賴、換分組、改子步驟父節點（`parent: ""` 清除）。`target` **必填** |
+| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group?, parent?, kind? }` | 改名、換 track、調順序、換依賴、換分組、改子步驟父節點（`parent: ""` 清除）、改／清 `kind`（`kind: ""` 清除）。`target: "track"` 改專案 group；`target` **必填** |
 | `board_comment` | `{ node, body, author? }` | 在節點留一則留言（plugin ≥ 1.18）。`body` 去頭尾空白、可多行、≤2000 字；`author` ≤40 字、預設 `agent`；`@名字` 會解析成 mention（最多 8 個、轉小寫） |
 | `board_comments` | `{ node, limit? }` | 讀一個節點的全部留言，新到舊（含 id、時間、作者、mentions、完整多行 body）。`limit` 預設 20、夾在 1–120；`board_view { full: true }` 只看得到留言數 |
 | `board_inbox` | `{ mark?, limit? }` | 全板**未讀的 mention 留言**（有任何 `@名字` 且 `agent_read_at` 還是 null），新到舊。`limit` 預設 20、夾在 1–100；`mark: true` 只把這次回傳的標成已讀，超出 limit 的維持未讀 |
@@ -60,7 +61,7 @@ user-invocable: true
 
 - `target: "board"` → `title`（板子標題）
 - `target: "track"` → `track`（必填，id 或完整名稱）＋ `name` / `goal` / `group`（`group: ""` 清除專案分組）
-- `target: "node"` → `node`（必填，**只吃節點 id**）＋ `title` / `track`（搬移）/ `before` / `after` / `depends_on` / `detail` / `group`（卡片框）
+- `target: "node"` → `node`（必填，**只吃節點 id**）＋ `title` / `track`（搬移）/ `before` / `after` / `depends_on` / `detail` / `group`（卡片框）/ `kind`（`""` 清除）
 
 參數型別：`track` 可傳 id（`track4`）或**完整 track 名稱**（`Skill Smoke Test`，必須完全相符）；`node` 只吃節點 id。
 
@@ -166,6 +167,26 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 - 建立時就分：`board_add_track { name: "C1 大型實驗", goal: "…", group: "C1" }`
 - 事後補分組：`board_edit { target: "track", track: "track1", group: "C1" }`；清除：`board_edit { target: "track", track: "track1", group: "" }`
 - track 的 group 是**扁平一層**的專案標籤，不做巢狀；node 的 `group` 是 track 卡片內的分組框（上一節），兩者互不影響。
+
+## 內容分類（kind）—— 這張卡回答什麼問題
+
+`kind` 是**內容分類**，和 `status`（現在卡在哪）正交：同一張 `sweep` 可以是 `done`、`active` 或 `blocked`。八個值：
+
+| kind | 這張卡回答什麼 |
+| --- | --- |
+| `setup` | 環境／資料／設定怎麼建的、凍結了什麼 |
+| `run` | 單次執行跑了什麼、結果一句話 |
+| `sweep` | 同一軸上的多個取值一起掃（lr、batch、解析度…），**不要拆成一堆 run 卡** |
+| `eval` | 一組 checkpoint／模型在評測集上的表現 |
+| `comparison` | 多個結果放在一起對齊比較（含顯著性／差異） |
+| `incident` | 出了什麼事、根因與代價 |
+| `decision` | 做了什麼決定、為什麼、代價是什麼 |
+| `deliverable` | 交付了什麼（報告、資料集、release） |
+
+- 建立時就寫：`board_add_node { track: "track1", title: "LR sweep", kind: "sweep", status: "active" }`
+- 事後補／改：`board_edit { target: "node", node: "t1-3", kind: "comparison" }`；清除：`kind: ""`
+- `board_update` **沒有** `kind`（狀態、summary、next、detail 用它）；未知的 kind 會被工具拒絕並列出八個合法值。
+- 沒設 `kind` 的舊卡輸出完全不變；不要為了一致性回頭改歷史卡。目前 `client.js` 卡片還不顯示 kind，它先出現在 `board_view`（id 後的 `[kind]`、`full: true` 的 `kind:` 行），UI badge 是後續版本。
 
 ## 卡片文字要短（看板是給人一眼掃的）
 
@@ -293,13 +314,13 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 
 - Plugin：`@local/dsh-exp-board`（原始碼 `/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board`）。
 - GUI：左側欄(工作區清單上方)看板圖示 → 整頁；看板每 3 秒輪詢，所以**你呼叫完工具後使用者不用做任何事**，最多重新整理一次頁面。
-- 你想確認寫進去了：`board_view { full: true }` 會多印 `depends_on`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
-  依賴一行 `  depends_on: t1-2`、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
+- 你想確認寫進去了：`board_view { full: true }` 會多印 `kind:`、`group`、`depends_on`、`images`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
+  依賴一行 `  depends_on: t1-2`、kind 一行 `  kind: sweep`（在 `depends_on` 之後）、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
   精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會縮排在父節點下面、父節點行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
 - **狀態歷史（events）沒有工具能讀**：`board_view` 看不到，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。
 - 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
   - `board_add_track` → `Created track4 — <name>` ＋ `Board: … nodes (…)`
-  - `board_add_node` → 該節點一行 `- status  id Title — summary → next` ＋ **全板**統計 `Board: N nodes (…)`
+  - `board_add_node` → 該節點一行 `- status  id [kind] Title — summary → next`（沒有 kind 時 `[kind]` 不會出現）＋ **全板**統計 `Board: N nodes (…)`
   - `board_update` / `board_edit` → 該節點一行 ＋ **該 track** 統計 `Track: <name> — N nodes (…)`（warning 接在這行後面）
   - `board_delete` → `Deleted track4 — <name> (3 nodes)`（單數 `(1 node)`；或 `Deleted t4-1 Title from <track>`）＋
     可能多兩行 `Removed N history entries for its nodes.` / `Removed 1 history entry for t4-1.` 與 `Dropped 1 depends_on reference to its nodes.` ＋ `Board: …`

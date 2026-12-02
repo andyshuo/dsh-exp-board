@@ -26,9 +26,11 @@ Two halves, no build step:
 | Asset dir | `<state dir>/assets/`, next to the board file; one file per content hash (`<id>.<ext>`), mode 0644, written temp → rename |
 | Asset refs | `node.images[] = { id, label, added_at }`; no file name, path, MIME or size is stored (the panel polls every 3 s, so the payload stays small and stable) |
 
-Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group?, images?, comments? }` —
+Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group?, kind?, images?, comments? }` —
 `created_at` is stamped by `board_add_node`, preserved by `board_update`/`board_edit`, and falls back to
-`updated_at` for files written before v1.2. `detail` is dropped when empty. `images` is an optional array of
+`updated_at` for files written before v1.2. `detail` is dropped when empty. `kind` is the optional content kind
+(`setup | run | sweep | eval | comparison | incident | decision | deliverable`, orthogonal to `status`); it is
+dropped when absent or unknown, so old files simply have no key. `images` is an optional array of
 `{ id, label, added_at }` references, at most `MAX_IMAGES = 8` per node; the bytes live in `assets/` and only the
 reference enters the JSON. `comments` is an optional array of `{ id, at, author, kind, body, mentions[],
 agent_read_at }`, newest 120 per node, numbered globally through `comment_seq` (see "Comments and the inbox").
@@ -104,11 +106,11 @@ and every failure throws a plain `Error` whose message names the offending field
 
 | Tool | Required | Optional |
 | --- | --- | --- |
-| `board_view` | — | `track` (id or exact name), `full` (adds `group`, `depends_on`, `images`, `comments` + full `detail`) |
+| `board_view` | — | `track` (id or exact name), `full` (adds `group`, `depends_on`, `kind`, `images`, `comments` + full `detail`) |
 | `board_update` | `node` | `status`, `summary`, `next`, `detail`, `append_detail` (at least one) |
-| `board_add_node` | `track`, `title` | `id`, `after`, `status`, `summary`, `next`, `depends_on[]`, `detail`, `group`, `parent` |
+| `board_add_node` | `track`, `title` | `id`, `after`, `status`, `kind`, `summary`, `next`, `depends_on[]`, `detail`, `group`, `parent` |
 | `board_add_track` | `name` | `goal`, `group` (project label), `id` |
-| `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail`, `parent` |
+| `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail`, `parent`, `kind` (empty clears) |
 | `board_comment` | `node`, `body` | `author` (≤40, default `agent`) |
 | `board_comments` | `node` | `limit` (default 20, clamped 1–120) |
 | `board_inbox` | — | `mark` (stamp returned comments as read), `limit` (default 20, clamped 1–100) |
@@ -206,8 +208,8 @@ normalized on read.
   the board body with `variant: 'page'`, which switches the header to include "Back to chat", widens the
   padding and lays the track cards out in a `repeat(auto-fit, minmax(520px, 1fr))` grid.
 - `board_view { full: true }` is the agent-side equivalent of the node page: it prints each node's
-  `depends_on` ids and its `detail` lines under the compact line, so deep notes and edges are verifiable from
-  the tool.
+  `kind`, `depends_on` ids and its `detail` lines under the compact line, so deep notes and edges are verifiable
+  from the tool. The compact line shows the kind as `id [kind]`; a node without one keeps the old line exactly.
 - Polls `GET /exp-board/state` every 3 s while the document is visible and every 15 s while hidden,
   with an 8 s `AbortController` timeout. The last good payload is kept on failure and the failure is
   announced in a banner, so a dropped request never blanks the board.

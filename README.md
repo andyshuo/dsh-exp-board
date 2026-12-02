@@ -21,6 +21,7 @@ Track 2: Dataset B (Scaling)
 - **track 頁面有依賴關係圖**：點進一條線，頁面最上方是這條線的迷你分支圖（一張卡就是一個節點，狀態色邊框），母女／分支／匯合的箭頭就畫在那裡——不用再回看板才看得到線。箭頭是**直角走線**：每個來源節點有自己的水平匯流排高度、圓角轉彎、箭頭停在卡片上緣 2px，分岔不會糊成一條粗線，上下對齊的節點則是一條直線。點迷你卡一樣可以進節點頁。
 - **卡片分組（組框）**：節點可帶 `group`（≤40 字，例如「Phase 1」「Baseline」「Ablation」）。同一個 group 的卡片會被框在同一個**分組框**裡，框上有標題、節點數與狀態計數，可以**整框折疊**；沒設 group 的節點落在最後的「未分組」框。DAG 在每個框內各自排版，箭頭照樣跨框量測，所以「上一階段 → 下一階段」的連線不會被框切斷。
 - **專案分組（track 分組）**：track 也可帶 `group`（≤40 字，例如 `C1`、`C2`）。同一個 group 的 track 會收在一個**可折疊的專案標題**下（標題顯示 group 名稱、track 數與折疊箭頭），沒設 group 的 track 落在最後的「未分組」區；整張板都沒有 group 時維持原本的平面多欄 grid，所以分組是 opt-in、不影響舊看板。
+- **節點內容分類（kind）**：節點可帶 `kind`（`setup` / `run` / `sweep` / `eval` / `comparison` / `incident` / `decision` / `deliverable`），標示「這張卡回答什麼問題」，和「現在卡在哪」的 `status` 正交——同一個 `sweep` 可以是 `done` 或 `blocked`。`board_view` 會在 id 後面印 `[sweep]`，`full: true` 多一行 `kind:`；沒設定 kind 的舊板輸出完全不變。
 - **分支與多對多連線**：一個節點可以同時指向多個節點（分支）、也可以被多個節點指向（匯合）；`depends_on` 可以指向任何 track 的節點。工具會拒絕成環的依賴（`would create a cycle`），看板永遠是單向的 DAG。
 - **子步驟（`parent`，只有一層）**：子步驟用 `parent` 表達一層，父節點必須是同一 track 的頂層節點；有子步驟的節點不能變成別人的子步驟，也不能在還有子步驟時被刪除（先刪子步驟，或用 `board_edit { target: "node", node: <child>, parent: "" }` 清掉）。`parent` 表達「這張卡屬於哪張卡」，`depends_on` 表達「依賴順序」，兩者可以並存。
 - **三層頁面深度（breadcrumb + 返回上一層）**：
@@ -35,11 +36,11 @@ Track 2: Dataset B (Scaling)
 
 | 工具 | 用途 |
 | --- | --- |
-| `board_view` | 讀整張板子（可只讀一個 track），回傳緊湊文字；`full: true` 連 `detail` 與依賴一起看 |
+| `board_view` | 讀整張板子（可只讀一個 track），回傳緊湊文字；節點有 `kind` 時 id 後印 `[kind]`，`full: true` 連 `detail`、依賴與 `kind:` 一起看 |
 | `board_update` | 更新某節點的 `status` / `summary` / `next` / `detail` / `append_detail`（`detail` 覆蓋、`append_detail` 附加，上限 4000 字） |
-| `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的頂層父節點做子步驟、可一起寫入 `detail`；會蓋 `created_at`） |
+| `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的頂層父節點做子步驟、可一起寫入 `detail` 與 `kind`；會蓋 `created_at`） |
 | `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤） |
-| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `parent`（一層子步驟，`""` 清除）、改 `detail`、改 track 的專案 `group`、改節點卡片的 `group` |
+| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `parent`（一層子步驟，`""` 清除）、改 `detail`、改 `kind`、改 track 的專案 `group`、改節點卡片的 `group` |
 | `board_comment` | 在節點留一則留言（`body` ≤2000 字、可多行；`author` ≤40、預設 `agent`；`@名字` 解析成 mention） |
 | `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |
 | `board_inbox` | 全板未讀的 mention 留言（有 `@名字` 且還沒被讀），新到舊；`mark: true` 把這次回傳的標已讀 |

@@ -47,6 +47,7 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
           "id": "t1-1",
           "title": "Data Prep",
           "status": "done",
+          "kind": "setup",
           "summary": "完成 1.2M frames 預處理與 shard 切分",
           "next": "進入訓練",
           "updated_at": "2026-12-02T13:50:00.000Z",
@@ -62,6 +63,14 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
 ```
 
 - `status` ∈ `done | active | blocked | todo` (lowercase). Anything else is rejected.
+- `kind` ∈ `setup | run | sweep | eval | comparison | incident | decision | deliverable` (lowercase), optional.
+  It is the **content kind** — the question this card answers — and is orthogonal to `status`, which says where the
+  card sits now: a `sweep` may be `done`, `active` or `blocked`. `normalizeKind` lowercases a stored value, keeps it
+  only when it is one of the eight, and otherwise drops it without error (old boards and hand-edited files simply
+  have no `kind`); tool arguments outside the list are rejected with the eight legal values in the message.
+  `board_edit` accepts an empty string to clear it. The field is not rendered by the client yet (#37), and
+  `POST /exp-board/node` does not accept `kind` — the browser write path drops keys outside its allow-list, so
+  `kind` is tool-only until the UI wires it.
 - `node.id` unique across the whole board. `track.id` unique. Track ids are `track<N>` by default; node ids are
   `<trackId-without-dash>-<N>` (e.g. `track1` → `t1-1`, `t2-3`).
 - `summary` one sentence, free text, **max 280 chars, newlines collapsed to a space**; it is a status, never a log.
@@ -130,7 +139,8 @@ Registered globally through `ctx.tools.register(...)` exactly like the timeline 
 render: (_a, v) => [{ type:'text', text: v.content }] }`.
 
 1. `board_view` — params `{ track?: string, full?: boolean }`. Content: compact plain-text board (one `summary` line per
-   node; `full: true` adds `group:`, `depends_on:`, `images:`, `comments:` and the `| `-prefixed `detail` lines under each
+   node; a node with a `kind` prints it in brackets right after its id; `full: true` adds `group:`, `depends_on:`, `kind:`,
+   `images:`, `comments:` and the `| `-prefixed `detail` lines under each
    node). With `full` unset, a node with images gets ` | N image(s)` appended to its line; `full: true` instead prints
    `images: <id> "<label>", …` so the ids for `board_detach_image` are reachable from the tool. When unread mentioning
    comments exist, the header gains ` · N unread mention(s)`; `full: true` prints `comments: N (M unread)` under the node, e.g.
@@ -138,13 +148,14 @@ render: (_a, v) => [{ type:'text', text: v.content }] }`.
 ```
 Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 todo)
 # Track 1: Dataset A (World Model Baseline) — 完成 camera-only baseline 訓練與閉環評估
-- done    t1-1 Data Prep — 完成 1.2M frames 預處理與 shard 切分 → 進入訓練
-- active  t1-2 Train Baseline — Val loss 0.42，預計 2 小時後收斂 → 存 checkpoint 並跑 eval
+- done    t1-1 [setup] Data Prep — 完成 1.2M frames 預處理與 shard 切分 → 進入訓練
+- active  t1-2 [run] Train Baseline — Val loss 0.42，預計 2 小時後收斂 → 存 checkpoint 並跑 eval
 - blocked t2-2 Scale Up — 卡在 CUDA OOM → 調整 gradient accumulation 與 FP8
 ```
 
-Include node ids, status word, title, summary, and `→ next` when set; one blank line between tracks; when the
-board is empty say so and show the `board_add_track` hint. `track` filters to one track (error on unknown id).
+A node without `kind` keeps the pre-kind line byte for byte. Include node ids, status word, title, summary, and
+`→ next` when set; one blank line between tracks; when the board is empty say so and show the `board_add_track`
+hint. `track` filters to one track (error on unknown id).
 
 2. `board_update` — params `{ node: string(required), status?: enum, summary?: string, next?: string, detail?: string, append_detail?: string, group?: string }`.
    `detail` replaces the field (empty clears); `append_detail` appends one block on a new line and keeps the old notes, and
@@ -153,16 +164,18 @@ board is empty say so and show the `board_add_track` hint. `track` filters to on
    updated single node line, then `Track: <name> — <counts>`; on a duplicate-`active` warning append
    `Warning: <other node id> is also active in this track.`
 
-3. `board_add_node` — params `{ track(required), title(required), id?, after?, status?, summary?, next?, depends_on?, detail?, group?, parent? }`.
-   `after` = insert after this node id (default append). Auto id when omitted. `parent` names a top-level node in the same
+3. `board_add_node` — params `{ track(required), title(required), id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }`.
+   `after` = insert after this node id (default append). Auto id when omitted. `kind` is one of the eight content kinds
+   and is ignored when omitted or empty. `parent` names a top-level node in the same
    track and makes this node one of its sub-steps (one level, #21). Content: created node line + board counts.
 
 4. `board_add_track` — params `{ name(required), goal?, group?, id? }`. Content: `Created track1 — <name>` + counts.
 
-5. `board_edit` — params `{ target(required): 'board'|'track'|'node', track?, node?, title?, name?, goal?, group?, detail?, before?, after?, depends_on?, parent? }`.
+5. `board_edit` — params `{ target(required): 'board'|'track'|'node', track?, node?, title?, name?, goal?, group?, detail?, before?, after?, depends_on?, parent?, kind? }`.
    `target:'board'` needs `title`; `target:'track'` needs `track` plus at least one of `name`/`goal`/`group` (empty `goal`
    clears it, empty `group` clears the project label);
-   `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`/`detail`/`group`/`parent`.
+   `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`/`detail`/`group`/`parent`/`kind`.
+   `kind` sets the content kind (empty string clears it; an unknown value is rejected with the eight legal values).
    `parent` sets or clears (empty string) the one-level sub-step parent and must name a top-level node in the destination
    track. `track` on a node edit is the
    destination track (the node is removed from its old track and inserted at `before`/`after`, else appended);

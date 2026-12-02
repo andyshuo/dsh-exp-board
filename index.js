@@ -39,6 +39,11 @@ const MAX_ROUTE_BODY = 65536;
 
 const EMPTY_TITLE = 'Research Tracks';
 const STATUSES = ['done', 'active', 'blocked', 'todo'];
+// Content kind: the question this card answers. Orthogonal to `status`, which
+// says where the card sits now — a `sweep` can be `done`, `active` or `blocked`.
+// A stored value outside this list is dropped by `normalizeKind`; old boards
+// and hand-edited files simply have no kind.
+const KINDS = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
 const MAX_EVENTS = 200;
 const ROUTE_EVENT_LIMIT = 20;
 const MAX_TEXT = 280;
@@ -103,6 +108,16 @@ function normalizeDetail(value) {
 function normalizeGroup(value) {
   const group = collapse(value);
   return group.length > MAX_GROUP ? group.slice(0, MAX_GROUP) : group;
+}
+
+/**
+ * Stored `kind`: a content kind from KINDS, else `''`. Hand-edited files and
+ * other writers may carry a value this version does not know; that is dropped
+ * instead of failing the whole read.
+ */
+function normalizeKind(value) {
+  const kind = collapse(value).toLowerCase();
+  return KINDS.includes(kind) ? kind : '';
 }
 
 /** Stored `parent`: trimmed; over-long ids are truncated so hand-edited files load. */
@@ -285,6 +300,7 @@ function normalizeNode(raw, index) {
   const detail = normalizeDetail(text(node.detail));
   const group = normalizeGroup(text(node.group));
   const parent = normalizeParent(text(node.parent));
+  const kind = normalizeKind(text(node.kind));
   const normalized = {
     id: text(node.id) || `node-${index + 1}`,
     title: text(node.title) || text(node.id) || `Node ${index + 1}`,
@@ -297,6 +313,7 @@ function normalizeNode(raw, index) {
   if (detail !== '') normalized.detail = detail;
   if (group !== '') normalized.group = group;
   if (parent !== '') normalized.parent = parent;
+  if (kind !== '') normalized.kind = kind;
   const images = normalizeImages(node.images);
   if (images.length > 0) normalized.images = images;
   const comments = normalizeComments(node.comments);
@@ -604,9 +621,10 @@ function nextTrackId(board) {
   return `track${highest + 1}`;
 }
 
-/** `- done    t1-1 Data Prep — 完成預處理 → 進入訓練` (plus ` | 2 images` when asked). */
+/** `- done    t1-1 [setup] Data Prep — 完成預處理 → 進入訓練` (plus ` | 2 images` when asked). */
 function nodeLine(node, imageCount = 0) {
-  const parts = [`- ${node.status.padEnd(7)} ${node.id} ${node.title}`];
+  const kind = typeof node.kind === 'string' && node.kind !== '' ? ` [${node.kind}]` : '';
+  const parts = [`- ${node.status.padEnd(7)} ${node.id}${kind} ${node.title}`];
   if (node.summary !== '') parts.push(`— ${node.summary}`);
   if (node.next !== '') parts.push(`→ ${node.next}`);
   const line = parts.join(' ');
@@ -776,6 +794,21 @@ function parseStatus(value, label) {
     throw new Error(`Unknown status "${String(value)}". Valid statuses: ${STATUSES.join(', ')}.`);
   }
   return status;
+}
+
+/**
+ * A content kind value: one of KINDS, or `''` when the caller omitted it or
+ * wants to clear it. An unknown value is a tool error that lists every legal
+ * kind; a stored value goes through `normalizeKind` instead, which drops it.
+ */
+function parseKind(value, label) {
+  if (typeof value !== 'string') throw new Error(`${label} "kind" must be a string.`);
+  const kind = value.trim();
+  if (kind === '') return '';
+  if (!KINDS.includes(kind)) {
+    throw new Error(`${label}: kind must be one of ${KINDS.join(', ')}`);
+  }
+  return kind;
 }
 
 /** A list limit: non-numbers use the default, everything else is clamped and floored. */
@@ -979,7 +1012,7 @@ function boardViewTool() {
   return {
     name: 'board_view',
     description:
-      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. Sub-steps are indented under their parent and the parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s depends_on and deep notes.',
+      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, content kinds, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. A node with a content kind shows it in brackets after its id, e.g. "t1-2 [sweep]". Sub-steps are indented under their parent and the parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s kind, depends_on and deep notes.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1032,6 +1065,9 @@ function appendDetailLines(lines, node, indent, images) {
   }
   if (Array.isArray(node.depends_on) && node.depends_on.length > 0) {
     lines.push(`${indent}depends_on: ${node.depends_on.join(', ')}`);
+  }
+  if (typeof node.kind === 'string' && node.kind !== '') {
+    lines.push(`${indent}kind: ${node.kind}`);
   }
   if (images.length > 0) {
     lines.push(`${indent}images: ${images.map(image => `${image.id} "${image.label}"`).join(', ')}`);
@@ -1227,6 +1263,7 @@ function createNode(board, input, label = 'board_add_node') {
     }
   }
   const status = parseStatus(input.status, label) ?? 'todo';
+  const kind = supplied(input, 'kind') ? parseKind(input.kind, label) : '';
   const summary = supplied(input, 'summary') ? parseSummary(input.summary, label) : '';
   const next = supplied(input, 'next') ? parseNext(input.next, label) : '';
   const detail = supplied(input, 'detail') ? parseDetail(input.detail, label) : '';
@@ -1251,6 +1288,7 @@ function createNode(board, input, label = 'board_add_node') {
   if (detail !== '') node.detail = detail;
   if (group !== '') node.group = group;
   if (parent !== '') node.parent = parent;
+  if (kind !== '') node.kind = kind;
   const stamp = nowIso();
   node.created_at = stamp;
   node.updated_at = stamp;
@@ -1264,7 +1302,7 @@ function boardAddNodeTool() {
   return {
     name: 'board_add_node',
     description:
-      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "parent" optionally names a top-level node in the same track to make this node one of its sub-steps (max 40 characters); sub-steps render indented under the parent, only one level is allowed, and a node that already has sub-steps cannot become one. "depends_on" optionally names node ids anywhere on the board, including other tracks.',
+      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "kind" optionally names the content kind — the question this card answers (setup, run, sweep, eval, comparison, incident, decision or deliverable) — and is orthogonal to status. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "parent" optionally names a top-level node in the same track to make this node one of its sub-steps (max 40 characters); sub-steps render indented under the parent, only one level is allowed, and a node that already has sub-steps cannot become one. "depends_on" optionally names node ids anywhere on the board, including other tracks.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1274,6 +1312,12 @@ function boardAddNodeTool() {
         id: { type: 'string', description: 'Optional explicit node id (e.g. "t1-4"). Auto-assigned when omitted.' },
         after: { type: 'string', description: 'Optional node id to insert after; default appends to the track.' },
         status: { type: 'string', enum: STATUSES, description: 'Initial status; defaults to todo.' },
+        kind: {
+          type: 'string',
+          enum: KINDS,
+          description:
+            'Optional content kind — the question this card answers, orthogonal to status. One of setup, run, sweep, eval, comparison, incident, decision, deliverable.',
+        },
         summary: { type: 'string', description: 'One-sentence status (max 280 characters, never logs).' },
         next: { type: 'string', description: 'Next step or blocker (max 280 characters).' },
         detail: {
@@ -1368,7 +1412,7 @@ function boardEditTool() {
   return {
     name: 'board_edit',
     description:
-      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track, moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), sets or clears its "parent" (one level of sub-steps, same track only, empty clears), or rewrites its deep notes and short group label. Status, summary and next step belong to board_update.',
+      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track, moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), sets or clears its "parent" (one level of sub-steps, same track only, empty clears), or rewrites its deep notes, short group label and content kind. Status, summary and next step belong to board_update.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1406,6 +1450,17 @@ function boardEditTool() {
           type: 'string',
           description:
             'target=track: project group label — tracks sharing a group are collected under one collapsible heading on the board (max 40 characters, e.g. "C1"). target=node: short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty string clears it.',
+        },
+        kind: {
+          // `''` is added to the ticket's `enum: KINDS` so an empty string can
+          // clear the field. The host-side enum enforcement of a plain tool
+          // definition is unverified here (the test harness calls
+          // `definition.execute(args)` directly), so `parseKind` below stays the
+          // actual guard either way.
+          type: 'string',
+          enum: [...KINDS, ''],
+          description:
+            'target=node: content kind — the question this card answers, orthogonal to status. One of setup, run, sweep, eval, comparison, incident, decision, deliverable. Empty string clears it.',
         },
       },
       required: ['target'],
@@ -1447,9 +1502,9 @@ function boardEditTool() {
       }
 
       if (!supplied(input, 'node')) throw new Error('board_edit target=node needs "node".');
-      if (!['title', 'track', 'before', 'after', 'parent', 'depends_on', 'detail', 'group'].some(key => supplied(input, key))) {
+      if (!['title', 'track', 'before', 'after', 'parent', 'depends_on', 'detail', 'group', 'kind'].some(key => supplied(input, key))) {
         throw new Error(
-          'board_edit target=node needs at least one of "title", "track", "before", "after", "parent", "depends_on", "detail" or "group".',
+          'board_edit target=node needs at least one of "title", "track", "before", "after", "parent", "depends_on", "detail", "group" or "kind".',
         );
       }
       if (supplied(input, 'before') && supplied(input, 'after')) {
@@ -1498,6 +1553,12 @@ function boardEditTool() {
         const group = parseGroup(input.group, label);
         if (group === '') delete node.group;
         else node.group = group;
+      }
+
+      if (supplied(input, 'kind')) {
+        const kind = parseKind(input.kind, label);
+        if (kind === '') delete node.kind;
+        else node.kind = kind;
       }
 
       if (parentSupplied) {
