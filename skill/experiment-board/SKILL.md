@@ -44,6 +44,14 @@ user-invocable: true
 | `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
 
+### 圖片工具的回傳與存放（plugin ≥ 1.15）
+
+- `board_attach_image { node, path, label, alt? }`：`label` **必填**（≤60 字，圖片下方的圖說）；`alt`（≤200 字）只驗證、**不寫進 state**，client 用 `label` 當 alt。成功回 `Attached <id> to <track>/<node> — "<label>" (N images).`；同一張圖再掛一次回 `Already attached …`，不會重複。
+- `board_detach_image { node, id }`：`id` 是 16 個小寫 hex；回 `Detached <id> from <track>/<node> (N images).`。只移除參照，**檔案留在磁碟**，沒有 orphan 清理。
+- 檔案在資料檔旁的 `assets/<id>.<ext>`（`id` = sha256(bytes) 前 16 個 hex；`ext` = png/jpg/gif/webp），同 bytes 只存一份、mode 0644。`state.json` 只留 `{ id, label, added_at }`，不存檔名、路徑、MIME 或大小——看板每 3 秒輪詢，payload 才不會隨圖片變大。
+- 頁面用 `GET /exp-board/asset?id=<16 hex>` 讀圖：成功依 magic bytes 回 `image/png|jpeg|gif|webp` 並帶 `nosniff` 與 immutable 快取；非 GET 405、id 格式錯 400、找不到 404。
+- 上限以 `index.js` 常數為準：`MAX_IMAGES = 8`、`MAX_IMAGE_BYTES = 4 * 1024 * 1024`（4 MiB）。
+
 `target` 與參數的對應（漏 `target` 會回 `Error: board_edit "target" must be one of board, track, node.`）：
 
 - `target: "board"` → `title`（板子標題）

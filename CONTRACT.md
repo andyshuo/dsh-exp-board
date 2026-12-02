@@ -69,6 +69,10 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
 - `depends_on` optional array of node ids **anywhere on the board** (cross-track allowed); the flow graph only draws
   same-track pairs, the node page resolves both directions board-wide. Default: sequential
   (each node points at the previous one) when `depends_on` is absent.
+- `images` optional array of `{ id, label, added_at }` references, at most `MAX_IMAGES` = 8 per node. `id` is 16
+  lowercase hex characters (the first 16 of the image's sha256), `label` is the caption (≤ 60 chars) and `added_at`
+  an ISO timestamp. The bytes do not live in the JSON: they are stored once under `<state dir>/assets/` (see
+  "Node images and the asset route"). Attach/detach them with `board_attach_image` / `board_detach_image`.
 - At most one `active` node per track is the intended convention; the writer does NOT enforce it but reports a
   warning when a second one appears.
 - `events` capped at the newest 200. `updated_at` = time of the last successful write.
@@ -99,6 +103,20 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
 - Unreadable/corrupt board file must NOT 500: answer `200` with `ok:true`, empty board, and an
   `error: "<message>"` field so the panel can show it.
 
+### `GET /exp-board/asset?id=<id>` (v1.15)
+
+Serves one image from `<state dir>/assets/`; it is a separate exact route, registered next to the state route.
+
+| Item | Value |
+| --- | --- |
+| Path | `/exp-board/asset` (`ctx.webServer.register({ kind:'exact', path })`) |
+| Query | `id` = exactly 16 lowercase hex characters; validated before any file lookup, so `..` / `/` never reach a path |
+| Method | `GET`; anything else `405` with `allow: GET` and an empty body |
+| Success | `200`, `content-type` from the stored bytes' magic (one of `image/png`, `image/jpeg`, `image/gif`, `image/webp`), `content-length`, `x-content-type-options: nosniff`, `cache-control: public, max-age=31536000, immutable` |
+| Bad id | `400 application/json` `{ ok:false, error:"missing asset id" }` or `{ ok:false, error:"asset id must be 16 lowercase hex characters" }` |
+| Unknown | `404 application/json` `{ ok:false, error:"unknown asset <id>" }` for a missing file, an unreadable file, or bytes that are not one of the four accepted types |
+| Guard | the same `ctx.connection.requestRejection(req)` admission gate as the state route, before the method check; a rejection ends the request with that status and no body |
+
 ## Agent tools (Host)
 
 Registered globally through `ctx.tools.register(...)` exactly like the timeline package (plain object, no
@@ -107,7 +125,9 @@ Registered globally through `ctx.tools.register(...)` exactly like the timeline 
 render: (_a, v) => [{ type:'text', text: v.content }] }`.
 
 1. `board_view` — params `{ track?: string, full?: boolean }`. Content: compact plain-text board (one `summary` line per
-   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node), e.g.
+   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node). A node with
+   images gets ` | N image(s)` appended to its compact line; `full: true` also prints
+   `images: <id> "<label>", …` so the ids for `board_detach_image` are reachable from the tool, e.g.
 
 ```
 Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 todo)
@@ -147,9 +167,44 @@ board is empty say so and show the `board_add_track` hint. `track` filters to on
    No undo, no backup file (deletion is limited to rows inside the board JSON). Content: `Deleted <id> <title> from <track>` +
    pruned-reference note + `Track: …` counts (track deletion reports board counts).
 
+7. `board_attach_image` — params `{ node(required), path(required), label(required), alt? }`. `path` is resolved on the
+   host (absolute, or relative to its working directory) and must name a regular, non-empty file of at most
+   `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` bytes (4 MiB); the type is sniffed from magic bytes and must be PNG, JPEG,
+   GIF or WebP. SVG is refused on purpose (it is a same-origin script vector). `label` (≤ 60 chars) is the caption;
+   `alt` (≤ 200 chars) is validated but **not persisted** — the stored shape is exactly `{ id, label, added_at }`, so
+   the client uses `label` as the alt text. The bytes are written once to `<state dir>/assets/<id>.<ext>` and the
+   node keeps a reference, at most `MAX_IMAGES` = 8 per node. Re-attaching the same bytes to the same node is a
+   no-op. Content: `Attached <id> to <track>/<node> — "<label>" (N images).` or `Already attached <id> …`. Errors:
+   unreadable/empty/non-regular file, file > 4 MiB, unsupported type, 9th image on the node.
+
+8. `board_detach_image` — params `{ node(required), id(required: 16 lowercase hex) }`. Removes one reference from the
+   node and leaves the asset file on disk, so another node (or a later re-attach of the same bytes) can keep using the
+   id; removing the last reference drops `node.images`. Content: `Detached <id> from <track>/<node> (N images).`
+   Errors: unknown node, malformed id, or an id the node does not reference (the error lists the node's known ids).
+
 Tool names are global; prefix descriptions with "Experiment board:" and tell the model: keep `summary` to one
 sentence, never paste logs, mark `blocked` only with a concrete blocker in `next`, mark `active` when work is
 actually in flight, update the existing node instead of adding a duplicate.
+
+## Node images and the asset route (v1.15)
+
+- Storage: `<state dir>/assets/<id>.<ext>`. `<state dir>` is the directory of the board file (`EXP_BOARD_FILE`, else
+  `$DSH_HOME/experiment-board`, else `~/.dsh/experiment-board`); `id` is the first 16 hex characters of
+  `sha256(bytes)`; `ext` is `png`, `jpg` (JPEG), `gif` or `webp`. Files are written atomically
+  (`asset.tmp-<pid>-<hex>` → chmod 0644 → rename) and stored once: identical bytes share one id across nodes.
+- **Only references live in `state.json`.** A node carries `{ id, label, added_at }` — never a file name, path, MIME
+  type, size or the bytes. The client polls `GET /exp-board/state` every 3 s, so the board payload stays small and
+  stable as images are added; the id addresses the immutable bytes, which is also why the asset route may answer
+  `immutable` for a year.
+- Limits: `MAX_IMAGES` = 8 per node, `MAX_IMAGE_BYTES` = `4 * 1024 * 1024` (4 MiB) per file, `label` ≤ 60 characters,
+  `alt` ≤ 200 characters (validated but not stored). The accepted type is decided from the file's magic bytes: PNG,
+  JPEG, GIF or WebP; SVG and everything else is refused.
+- Deletion: `board_detach_image` removes the reference only. No tool deletes an asset file and there is no orphan
+  cleanup or GC route, so a removed image's bytes stay in `assets/` (and can be reattached by hash later).
+- Client: the node page renders one `figure` per valid reference after the detail block (`img` src
+  `/exp-board/asset?id=<id>`, `alt` = label, `loading="lazy"`, `max-width:100%`, `max-height:320px`,
+  `object-fit:contain`; caption = label + relative `added_at` age). Cards and the in-card peek panel show no
+  thumbnails; a node without `images` renders the previous DOM.
 
 ## Client UI (left rail entry + main page)
 
@@ -171,6 +226,11 @@ actually in flight, update the existing node instead of adding a duplicate.
   and fills a detail panel (title, status, summary, next, last updated, track). Filter dims non-`active`/non-
   `blocked` nodes to 30 % opacity (do NOT hide them, so adjacency stays readable) while keeping arrows visible.
   Page variant lays the cards out in `repeat(auto-fit, minmax(520px, 1fr))` and pads wider.
+- Node-page images (v1.15): when `node.images` holds at least one valid reference, `NodePage` renders an images
+  block after the detail box: one `figure` per image, `img` from `GET /exp-board/asset?id=<id>` with `alt` = the
+  stored `label`, `loading="lazy"`, `max-width:100%`, `max-height:320px`, `object-fit:contain`, and a `figcaption`
+  with the label plus the relative age of `added_at`. Cards and the in-card peek panel render no thumbnails; a node
+  without images keeps the previous DOM exactly.
 - Status colors: `done` = `--dsw-static-green-500`, `active` = `--dsw-static-blue-500` (subtle pulse ok),
   `blocked` = `--dsw-static-red-500`, `todo` = `--dsw-alias-bg-layer-3` with `--dsw-alias-border-l1` border.
   Text `--dsw-alias-label-primary/-secondary/-tertiary`; surfaces `--dsw-alias-bg-layer-2/-3`; borders

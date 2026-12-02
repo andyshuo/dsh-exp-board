@@ -27,7 +27,8 @@ Track 2: Dataset B (Scaling)
   2. **track 頁**（點 track 標題）：目標、狀態統計、**這條線的完整依賴關係圖**（每張mini卡有標題、狀態、更新時間），加一句提示，加上這條線的狀態變更歷史——節點列已移除，因為圖上點一張卡就能進去看全文；
   3. **節點頁**（點節點）：狀態、summary、**多行詳細記錄（detail）**、下一步／blocker、它依賴誰、誰依賴它、以及這個節點的狀態時間軸（含待在前一個狀態多久）。
   節點頁的 detail 是這次新增的「深層資訊」：可以寫試過什麼、決策、關鍵數字、失敗模式，上限 4000 字、保留換行。
-- **六個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
+- **節點頁可以掛圖片（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；節點頁在 detail 之後顯示圖片與圖說，卡片與展開面板不顯示縮圖。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
+- **八個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
 
 | 工具 | 用途 |
 | --- | --- |
@@ -37,7 +38,10 @@ Track 2: Dataset B (Scaling)
 | `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤） |
 | `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `detail`、改 track 的專案 `group`、改節點卡片的 `group` |
 | `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點的狀態歷史） |
+| `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存） |
+| `board_detach_image` | 移除一張圖的參照（檔案留在 `assets/`，不會被刪；id 從 `board_view { full: true }` 拿） |
 
+- **掛圖範例**：`board_attach_image { node: "t3-2", path: "/abs/path/loss.png", label: "train loss" }`。同一張圖再掛一次回 `Already attached …`；曲線更新時掛新的一張並用 `label` 標版本（`val loss (step 40k)`），舊的留著。圖片存在資料檔旁的 `assets/<id>.<ext>`，`id` 是內容 sha256 前 16 個 hex；state 只留 `{ id, label, added_at }`（看板每 3 秒輪詢，payload 不隨圖片變大）。
 - **單一資料檔**：`~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。
   atomic 寫入、2-space JSON、附最近 200 筆狀態變更 `events`，可以直接 `cat` 或進 git 備份。
 
@@ -47,7 +51,7 @@ Track 2: Dataset B (Scaling)
 
 在 DSH Desktop 的 Plugin Manager 用「安裝 bundle」指向這個目錄，或在對話裡請 agent 呼叫
 `plugin_manager({ action: 'install_bundle', target: '/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board' })`。
-裝好後重新整理頁面，左側欄（工作區清單上方）會多一個看板圖示，點它就切到整頁看板；agent 端會多出六個 `board_*` 工具。
+裝好後重新整理頁面，左側欄（工作區清單上方）會多一個看板圖示，點它就切到整頁看板；agent 端會多出八個 `board_*` 工具。
 
 ## Agent 怎麼學會用它(skill)
 
@@ -55,7 +59,7 @@ Track 2: Dataset B (Scaling)
 `~/.dsh/skills/experiment-board/SKILL.md`。DSH 會即時掃描這個目錄，新開的 session 在 skill 目錄裡就看得到
 `experiment-board`；agent 在「實驗跨多階段、要回報實驗進度、遇到 OOM／卡住」時會自己載入，裡面有：
 
-- 六個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`）；
+- 八個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`、圖片）；
 - 寫法紀律：`summary` 一句狀態（≤280 字、帶一個關鍵數字）、`next` 一定是動作或 blocker、
   `detail` 才放深層紀錄（≤4000 字、多行、不准貼 raw log）、一個節點＝一個可驗收階段；
 - 流程：建立看板 → 推進階段 → 卡住改 blocked → 回覆使用者前先 `board_view` 並用三行高層摘要開頭；
@@ -85,7 +89,7 @@ Track 2: Dataset B (Scaling)
 
 ## 檔案
 
-- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state`、六個工具
+- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、八個工具
 - `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢
 - `locale/{en,zh}.json` — 外掛在 Plugin Manager 的標題與說明
 - `docs/DETAIL.md` — 實作細節與邊界情況
