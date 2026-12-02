@@ -1452,6 +1452,11 @@ function boardEditTool() {
             'target=track: project group label — tracks sharing a group are collected under one collapsible heading on the board (max 40 characters, e.g. "C1"). target=node: short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty string clears it.',
         },
         kind: {
+          // `''` is added to the ticket's `enum: KINDS` so an empty string can
+          // clear the field. The host-side enum enforcement of a plain tool
+          // definition is unverified here (the test harness calls
+          // `definition.execute(args)` directly), so `parseKind` below stays the
+          // actual guard either way.
           type: 'string',
           enum: [...KINDS, ''],
           description:

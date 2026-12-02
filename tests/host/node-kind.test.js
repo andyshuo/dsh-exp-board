@@ -172,6 +172,25 @@ test('board_edit changes a kind and board_view full prints it after depends_on',
   assert.ok(kindLine < detailLine);
 });
 
+test('full view keeps group, depends_on, kind, comments and detail in that order', async t => {
+  const board = sampleBoard();
+  board.tracks[0].nodes[1].kind = 'eval';
+  const box = setup(t, board);
+  await box.call('board_comment', { node: 't1-2', body: 'looking at this', author: 'you' });
+
+  const lines = (await box.call('board_view', { full: true })).content.split('\n');
+  const at = prefix => lines.findIndex(line => line === `  ${prefix}`);
+  const groupLine = at('group: Phase 1');
+  const dependsLine = at('depends_on: t1-1');
+  const kindLine = at('kind: eval');
+  const commentsLine = lines.findIndex(line => line.startsWith('  comments: '));
+  const detailLine = at('| alpha');
+  assert.equal(dependsLine, groupLine + 1);
+  assert.equal(kindLine, dependsLine + 1);
+  assert.equal(commentsLine, kindLine + 1);
+  assert.ok(detailLine > commentsLine);
+});
+
 test('board_edit clears a kind with an empty string', async t => {
   const board = sampleBoard();
   board.tracks[0].nodes[0].kind = 'decision';
@@ -210,4 +229,26 @@ test('both node-writing tools declare kind as an enum of the eight kinds', t => 
   const editKinds = box.tools.get('board_edit').parameters.properties.kind.enum;
   assert.deepEqual(editKinds.filter(kind => kind !== ''), KINDS);
   assert.equal(editKinds.includes(''), true);
+});
+
+test('board_add_node treats an empty kind as absent', async t => {
+  const box = setup(t);
+  await box.call('board_add_node', { track: 'track1', title: 'No kind', kind: '' });
+  assert.equal('kind' in nodeOf(readBoard(box.stateFile), 't1-3'), false);
+});
+
+test('board_edit ignores kind on targets other than node', async t => {
+  const box = setup(t);
+  await box.call('board_edit', { target: 'board', title: 'Renamed', kind: 'sweep' });
+  await box.call('board_edit', { target: 'track', track: 'track1', goal: 'g', kind: 'sweep' });
+  const after = readBoard(box.stateFile);
+  assert.equal(after.title, 'Renamed');
+  assert.equal(after.tracks[0].goal, 'g');
+  // Only the board title and the track goal changed; no node gained a kind.
+  assert.deepEqual(after.tracks.map(track => track.nodes.map(node => node.id)), [['t1-1', 't1-2'], ['t2-1']]);
+  for (const track of after.tracks) {
+    for (const node of track.nodes) {
+      assert.equal('kind' in node, false, `${node.id} gained a kind from a non-node edit`);
+    }
+  }
 });
