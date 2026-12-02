@@ -997,11 +997,12 @@ same no-HTML rule (React elements only; `dangerouslySetInnerHTML` still unused).
 - A table inside a ```` ``` ```` fence is part of the code block and never becomes a table (fences are scanned first).
 - Only the node page's read-only branch is affected; the edit textarea, host tools/routes, the 4000-character cap and
   card previews are untouched.
-- Tests: `tests/client/detail-tables.test.js` (14 cases: header/body rows → `table`/`th`/`td` with no pipe left,
+- Tests: `tests/client/detail-tables.test.js` (15 cases: header/body rows → `table`/`th`/`td` with no pipe left,
   multiple body rows, alignment→`textAlign`, no outer pipes + trimming, pipes without a delimiter stay text, markup in
   a cell stays text, unclosed table to the end, a blank line ends the table, short-row padding to header width, a
-  fenced table stays code, header-only table, CRLF input, inline code in a cell, no `dangerouslySetInnerHTML`).
-- Verification: `npm test` (Node v26.3.0): **233/233 pass, 0 fail** (11 suites). Mutation evidence: disabling table
+  short delimiter row leaving extra columns left-aligned, a fenced table stays code, header-only table, CRLF input,
+  inline code in a cell, no `dangerouslySetInnerHTML`).
+- Verification: `npm test` (Node v26.3.0): **234/234 pass, 0 fail** (11 suites). Mutation evidence: disabling table
   detection took 9 cases red; dropping the delimiter-row requirement took the "pipes without a delimiter" case red.
   Each mutation was reverted and the suite returned to green.
 - Visual evidence: `docs/evidence/node-detail-pipetable-{before,after}.png`, real `client.js` with React 19 in
