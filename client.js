@@ -2930,7 +2930,13 @@ window.__ModuleLoader__.load({
                   value: detailDraft,
                   maxLength: 4000,
                   'aria-label': t('detail_heading'),
-                  onChange: (event) => setDetailDraft(text(event && event.target && event.target.value)),
+                  onChange: (event) => {
+                    const element = event && event.target;
+                    setDetailDraft(text(element && element.value));
+                    if (!element || !element.style) return;
+                    element.style.height = 'auto';
+                    element.style.height = `${element.scrollHeight}px`;
+                  },
                   onKeyDown: (event) => {
                     if (!event) return;
                     if (event.key === 'Escape') {
@@ -2946,7 +2952,7 @@ window.__ModuleLoader__.load({
                   style: {
                     width: '100%',
                     boxSizing: 'border-box',
-                    minHeight: 140,
+                    minHeight: 240,
                     resize: 'vertical',
                     font: 'inherit',
                     fontSize: fs('body'),
@@ -2989,16 +2995,13 @@ window.__ModuleLoader__.load({
             : h(
                 'div',
                 {
-                  className: `${PREFIX}-wrap`,
                   style: {
                     whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    width: '100%',
                     fontSize: fs('title'),
                     lineHeight: 1.7,
                     color: detail ? T.text : T.text3,
-                    background: T.sunken,
-                    border: `1px solid ${T.border}`,
-                    borderRadius: 6,
-                    padding: '7px 9px',
                   },
                 },
                 detail || t('detail_empty'),

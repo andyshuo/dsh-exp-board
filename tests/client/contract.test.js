@@ -23,11 +23,11 @@ const ZH_LOCALE = join(ROOT, 'locale', 'zh.json');
 
 const NOW = '2026-12-02T13:50:00.000Z';
 
-/** A long detail (100 lines, under the host's 4000-character cap). */
-const LONG_DETAIL = Array.from(
-  { length: 100 },
-  (_, index) => `detail line ${String(index + 1).padStart(3, '0')}: LR 2e-4, val loss 0.42`,
-).join('\n');
+/** A 3000-character detail with 80 lines (under the host's 4000-character cap). */
+const LONG_DETAIL = Array.from({ length: 80 }, (_, index) => {
+  const suffix = 'x'.repeat(index < 41 ? 29 : 28);
+  return `line ${String(index + 1).padStart(2, '0')} ${suffix}`;
+}).join('\n');
 
 /** One board node, matching the shape index.js writes. */
 function node(id, title, status, extra = {}) {
@@ -338,7 +338,7 @@ function foldRows(tree) {
   );
 }
 
-/** The node page's read-only detail block that carries exactly `detail`. */
+/** The node page's unframed detail text that carries exactly `detail`. */
 function detailBox(tree, detail) {
   return findAll(
     tree,
@@ -347,8 +347,7 @@ function detailBox(tree, detail) {
       node.props &&
       node.props.style &&
       node.props.style.whiteSpace === 'pre-wrap' &&
-      typeof node.props.className === 'string' &&
-      node.props.className.endsWith('-wrap') &&
+      node.props.style.width === '100%' &&
       textOf(node) === detail,
   )[0];
 }
@@ -632,7 +631,6 @@ describe('board render', () => {
   });
 });
 
-
 describe('track map folding', () => {
   test('a 20-level chain folds its middle chunks and expands on demand', async () => {
     const board = await renderBoard(deepChainBoard());
@@ -735,24 +733,80 @@ describe('track map folding', () => {
   });
 });
 
-describe('node page detail scrolling', () => {
-  test('the detail block grows with its content and is not its own scroller', async () => {
+describe('node page detail as page text', () => {
+  test('the detail has no block chrome and is not its own scroller', async () => {
     const board = await renderBoard(boardWithDetail(LONG_DETAIL));
     try {
       const page = openNodePage(board, 'Tune schedule');
       const box = detailBox(page, LONG_DETAIL);
-      assert.ok(box, 'the long detail is rendered in its own block');
+      assert.ok(box, 'the long detail is rendered as unframed page text');
 
       const style = box.props.style;
-      assert.equal(style.maxHeight, undefined, 'the detail block has no height cap');
-      assert.equal(style.overflowY, undefined, 'the detail block is not a vertical scroller');
-      assert.equal(style.overflowX, undefined, 'the detail block is not a horizontal scroller');
+      assert.equal(style.maxHeight, undefined, 'the detail has no height cap');
+      assert.equal(style.overflowY, undefined, 'the detail is not a vertical scroller');
+      assert.equal(style.overflowX, undefined, 'the detail is not a horizontal scroller');
+      assert.equal(style.background, undefined, 'the detail has no sunken background');
+      assert.equal(style.border, undefined, 'the detail has no border');
+      assert.equal(style.borderRadius, undefined, 'the detail has no rounded frame');
+      assert.equal(style.padding, undefined, 'the text has no inset');
       assert.equal(style.whiteSpace, 'pre-wrap', 'newlines in the detail are preserved');
+      assert.equal(style.overflowWrap, 'anywhere', 'long tokens still wrap');
+      assert.equal(style.width, '100%', 'the detail spans the page width');
+      assert.equal(style.fontSize, 15, 'the detail keeps the title type size');
       assert.equal(style.lineHeight, 1.7, 'the detail keeps its reading line height');
-      assert.ok(box.props.className.endsWith('-wrap'), 'the detail keeps the wrap class');
 
-      assert.equal(textOf(box), LONG_DETAIL, 'all 100 lines reach the rendered block');
-      assert.ok(textOf(page).includes('detail line 100'), 'the last line is not truncated');
+      assert.equal(LONG_DETAIL.length, 3000, 'the fixture is 3000 characters');
+      assert.equal(LONG_DETAIL.split('\n').length, 80, 'the fixture has 80 lines');
+      assert.equal(textOf(box), LONG_DETAIL, 'all 3000 characters and 80 lines reach the page');
+      assert.ok(textOf(page).includes('line 80 '), 'the last line is not truncated');
+      assert.match(textOf(page), /3000 \/ 4000 characters/, 'the character counter label is kept');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the edit textarea is full width, taller and auto-grows, with no max height', async () => {
+    const board = await renderBoard(boardWithDetail(LONG_DETAIL));
+    try {
+      const page = openNodePage(board, 'Tune schedule');
+      const edit = findAll(page, (element) => element.type === 'button' && textOf(element) === 'Edit')[0];
+      assert.ok(edit, 'the detail edit button is on the node page');
+      const editing = board.click(edit);
+
+      const textarea = findAll(editing, (element) => element.type === 'textarea' && element.props.maxLength === 4000)[0];
+      assert.ok(textarea, 'the detail editor textarea is rendered');
+      assert.equal(textarea.props.value, LONG_DETAIL, 'the editor starts from the full detail');
+
+      const style = textarea.props.style;
+      assert.equal(style.width, '100%', 'the editor spans the page width');
+      assert.equal(style.minHeight, 240, 'the editor starts tall enough to read');
+      assert.equal(style.maxHeight, undefined, 'the editor has no height cap');
+      assert.equal(style.overflow, undefined, 'the editor has no inner scroll container');
+      assert.equal(style.overflowY, undefined);
+
+      const target = { value: LONG_DETAIL, style: { height: '240px' }, scrollHeight: 512 };
+      textarea.props.onChange({ target });
+      assert.equal(target.style.height, '512px', 'typing grows the editor to its scroll height');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an empty detail hint has no block chrome either', async () => {
+    const board = await renderBoard(boardWithDetail(''));
+    try {
+      const page = openNodePage(board, 'Tune schedule');
+      const hint = board.dicts['exp-board'].en.detail_empty;
+      const box = detailBox(page, hint);
+      assert.ok(box, 'the empty hint is rendered as page text');
+
+      const style = box.props.style;
+      assert.equal(style.background, undefined, 'the empty hint has no background');
+      assert.equal(style.border, undefined, 'the empty hint has no border');
+      assert.equal(style.borderRadius, undefined, 'the empty hint has no rounded frame');
+      assert.equal(style.padding, undefined, 'the empty hint has no inset');
+      assert.equal(style.maxHeight, undefined, 'the empty hint has no height cap');
+      assert.equal(style.overflowY, undefined, 'the empty hint is not a scroller');
     } finally {
       board.dispose();
     }
