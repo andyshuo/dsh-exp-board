@@ -24,7 +24,7 @@ user-invocable: true
 
 ## 資料模型
 
-- track：`id`(`track1`…)、`name`、`goal`。
+- track：`id`(`track1`…)、`name`、`goal`、`group`（選填專案名，≤40 字）。
 - node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`、`images[]`（`{ id, label, added_at }`，每節點最多 8 張，用 `board_attach_image` 掛）。
 - status：`done` | `active` | `blocked` | `todo`；`board_add_node` 不給 `status` 就是 `todo`。
 - **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
@@ -38,8 +38,8 @@ user-invocable: true
 | `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `depends_on` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
 | `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組 |
 | `board_add_node` | `{ track, title, id?, after?, status?, summary?, next?, depends_on?, detail?, group? }` | 新增階段節點（`status` 預設 `todo`；`depends_on` 與 `group` 都能在建立時指定） |
-| `board_add_track` | `{ name, goal?, id? }` | 開一條實驗線 |
-| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group? }` | 改名、換 track、調順序、換依賴、換分組。`target` **必填** |
+| `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group` |
+| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group? }` | 改名、換 track、調順序、換依賴、換分組（`target: "track"` 改專案 group，`target: "node"` 改卡片 group）。`target` **必填** |
 | `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`） |
 | `board_attach_image` | `{ node, path, label, alt? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑，`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
@@ -47,8 +47,8 @@ user-invocable: true
 `target` 與參數的對應（漏 `target` 會回 `Error: board_edit "target" must be one of board, track, node.`）：
 
 - `target: "board"` → `title`（板子標題）
-- `target: "track"` → `track`（必填，id 或完整名稱）＋ `name` / `goal`
-- `target: "node"` → `node`（必填，**只吃節點 id**）＋ `title` / `track`（搬移）/ `before` / `after` / `depends_on` / `detail`
+- `target: "track"` → `track`（必填，id 或完整名稱）＋ `name` / `goal` / `group`（`group: ""` 清除專案分組）
+- `target: "node"` → `node`（必填，**只吃節點 id**）＋ `title` / `track`（搬移）/ `before` / `after` / `depends_on` / `detail` / `group`（卡片框）
 
 參數型別：`track` 可傳 id（`track4`）或**完整 track 名稱**（`Skill Smoke Test`，必須完全相符）；`node` 只吃節點 id。
 
@@ -85,6 +85,7 @@ board_edit { target: "node", node: "t2-2", depends_on: ["t1-2"] }
 - `Error: board_update "detail" is 4001 characters; the deep notes field is capped at 4000 characters …`
 - `Error: board_update "append_detail" would make "detail" 4120 characters …` → 太長，改用 `detail` 傳裁好的完整內容
 - `Error: board_update "summary" is 300 characters; the summary field is capped at 280 characters …`
+- `Error: board_add_track "group" is 41 characters; a group name is one short label of at most 40 characters.` → 把專案名縮到 40 字內
 - `Error: Track track4 still has 2 nodes. Delete them with board_delete { node, … } or pass "cascade": true …`
 - `Error: board_update node "t9-9" not found…` → 先 `board_view` 拿正確 id。
 - `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` → 你的依賴成環了；改 `depends_on` 讓圖是單向的（分支可以，環不行）。
@@ -123,6 +124,14 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 - 事後補分組：`board_edit { target: "node", node: "t1-3", group: "Phase 2" }`；清除：`board_update { node: "t1-3", group: "" }`
 - DAG 在每個框內各自排版，但箭頭照樣跨框量測，所以「上一個階段 → 下一個階段」的線不會被切斷；折疊某個框只會藏起那個框的卡片與線。
 - 不要在 `group` 裡放狀態或數字（狀態是 `status`，進度是節點本身）；組名不影響工具邏輯，只影響畫面上的框。
+
+## 專案分組（track 分組）—— 一個專案多條線
+
+- track 也可帶 `group`（≤40 字、單行，例如 `"C1"`、`"C2"`）。同一個 group 的 track 在看板頁會收進同一個**可折疊專案區塊**，標題顯示 group 名稱與 track 數；沒設 group 的 track 落在最後的「未分組」區塊。整張板都沒有 group 時維持原本的平面 grid，不會多出標題列。
+- 判準：**同一個專案有多條 track** 才填（例如 C1 的「大型實驗」與「資料」都填 `"C1"`）；只有一條線的專案不用硬分組。
+- 建立時就分：`board_add_track { name: "C1 大型實驗", goal: "…", group: "C1" }`
+- 事後補分組：`board_edit { target: "track", track: "track1", group: "C1" }`；清除：`board_edit { target: "track", track: "track1", group: "" }`
+- track 的 group 是**扁平一層**的專案標籤，不做巢狀；node 的 `group` 是 track 卡片內的分組框（上一節），兩者互不影響。
 
 ## 卡片文字要短（看板是給人一眼掃的）
 
@@ -168,7 +177,7 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 **1. 開場建板**
 
 1. 問清楚（或從使用者貼的計畫讀出）有幾條實驗線、每條的目標；不要自己編不存在的線。
-2. `board_add_track { name: "Track 1: Dataset A", goal: "完成 camera-only baseline 訓練與閉環評估" }`（一次一條）。
+2. `board_add_track { name: "Track 1: Dataset A", goal: "完成 camera-only baseline 訓練與閉環評估" }`（一次一條；同專案多條線時一起填 `group: "C1"`）。
 3. 每條線拆 3–6 個可驗收階段，依序 `board_add_node`：第一個節點給 `status: "active"` 或 `"todo"`，用 `after` 串順序。
 4. 有分支/匯合就照上一節用 `depends_on` 明寫；只是先後順序就用 `after`。
 5. `board_view` 確認形狀（節點數、狀態、依賴），把結果**三行**講給使用者。
@@ -220,7 +229,7 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 **開場（第一次建立看板）**
 
 1. 先問清楚有幾條實驗線、每條的目標（不要自己編第三條）。
-2. 每條線一次 `board_add_track { name: "Track 1: Dataset A (World Model Baseline)", goal: "完成 camera-only baseline 訓練與閉環評估" }`。
+2. 每條線一次 `board_add_track { name: "Track 1: Dataset A (World Model Baseline)", goal: "完成 camera-only baseline 訓練與閉環評估" }`（同專案多條線時填同一個 `group`）。
 3. 每條線拆 3–6 個階段，依序 `board_add_node`（用 `after` 串起來，第一個節點 `status: "active"` 或 `"todo"`）。
 4. `board_view` 一次確認形狀，把結果三行講給使用者。
 
