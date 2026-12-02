@@ -626,3 +626,13 @@ when to use it (one project with several tracks), the opt-in rendering and the u
 - `.scratch/locale-parity.mjs` 2/2: the two metadata JSON files and the two 88-key UI dictionaries match.
 - Regressions: dag 28/28, expand 27/27, density 20/20, mini 10/10, group 16/16, focus 13/13, v12 35/35,
   host node-group harness all-pass, host cycle harness all-pass.
+
+## v1.17: track-map arrows that can be followed (2026-12-02)
+
+User: 「the current arrows insdie the detealid page are too tight」(附圖:track 頁的迷你分支圖,四層)。問題不是顏色(上一版已改 2px 狀態色),是**幾何**:兩個水平之間只有 30px 走線空間,舊 `edgeGeometryVertical` 用 `bend = max(10, (y2-y1)/2)` 的 S 形曲線,曲線幾乎貼著卡片下緣;同一個來源扇出到六個目標時,六條曲線從同一點出發、在同一高度攤平,重疊成一條粗線,箭頭又只離卡片 6px。
+
+- 走線改成**直角匯流排**(`busLanes()` + `edgeGeometryBus()`):依來源層級(`Math.round(rect.bottom)`)分組,同層每個不同來源(`rect.left` ±1px)各拿一條匯流排高度 `corridor.top + span*(lane+1)/(laneCount+1)`;路徑 `M x1 y1 → 垂直 → Q 圓角(6px) → 水平匯流排 → Q 圓角 → 垂直 → 卡片上緣`。扇出因此是一把梳子,不是一條糊線;左右對稱的(同一中心 x)直接畫直線;跨層的邊(跳過一層)維持舊 `edgeGeometryVertical()` 的曲線,因為匯流排會橫過中間那層的卡片。
+- 箭頭:兩條路線共用同一個實心箭頭 `M x tip L x-5.5 tip-9 L x+5.5 tip-9 Z`,`tip = targetRect.top - 2`,路徑終點在 `tip-9`,所以箭尖離卡片 2px(舊版 6px),不再壓在邊框上。
+- 間距:`MINI_GAP = 30` 拆成 `MINI_COLUMN_GAP = 30`(同層卡片水平間距)與 `MINI_ROW_GAP = 68`(`-mini-flow` 的 `rowGap`,匯流排要有地方走);外框 `padding` `2px 0` → `2px 3px`,第一張卡左側的 3px 狀態邊框不再被切掉(附圖左緣可見的裁切)。
+- harness:新增 `.scratch/arrows-harness.js`(vm 沙箱 + 假 rect,三層、一次扇出、兩個交錯的下一層來源)**14/14**:扇出共用同一條匯流排且圓角、對齊對是直線、兩個來源拿到 199/216 兩條不同匯流排、匯流排高度落在層間空隙內、沒有退回 bezier、箭尖 2px、`rowGap 68` / `gap 30` / 外框 inset;舊 `mini-harness` 的「cables 是 bezier」斷言改成「直角 + 有圓角、沒有 ` C `」→ 10/10。`tests/client/contract.test.js` 加兩條常數斷言(防止有人把 68 改回去);`npm test` 88/88。
+- 未驗證(一如既往):真實瀏覽器的像素結果,只能靠上面的量測斷言 + 使用者目視。
