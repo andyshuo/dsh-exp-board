@@ -205,6 +205,32 @@ The map is **stacked, not sideways**: `graph.columns` become rows top-to-bottom 
 
 **The map replaces the node list.** When a track has more than one node the page shows only the map plus a one-line hint (`map_hint`: click a card for its full text or open its detail page); the old per-row summary/next/Depends list is gone, because everything it showed lives on the node page and the summary lives on the card. A single-node track still renders one ordinary row (there is no graph to draw), and an empty track keeps the `empty_track` line.
 
+## Client contract tests
+
+`tests/client/` pins the client contract with Node's built-in runner and no dependencies
+(`npm test`, which is `node --test`; `node --test tests/client/contract.test.js` runs only this suite).
+
+- `contract.test.js` loads `client.js` the way the DSH page does — through a stub
+  `window.__ModuleLoader__.load` — then applies it to a stub Cordis context. It asserts the two slot
+  registrations and nothing else: `main` with `key: 'exp-board'` (and a `closePanel` injected through
+  `ctx.layout`), and `sidebar.panellist` with `id: 'exp-board'`, `order: 10` and its locale label. The
+  module's `inject` list must stay `['slots', 'locale', 'layout']`.
+- `react-stub.js` implements exactly the React surface `client.js` uses — `createElement`, `useState`,
+  `useEffect`, `useRef`, `useCallback` — and renders components to a plain object tree. There is no DOM
+  and no JSX, so refs stay null and the edge layer draws nothing; the tree is walked directly instead.
+  Effects run after commit and state updates re-render, which lets the stub feed the poll's `fetch`
+  response and settle the initial async load.
+- The render checks protect: one `TrackCard` per track; the board's focus rule (a track with more than
+  two ungrouped nodes shows only the last `done` plus the current node, with a `show_all_nodes` control
+  that reveals every tile and a `focus_only` control that returns); a two-node track stays unfocused; the
+  track page renders the per-track dependency map and the node page renders the detail block, next step
+  and dependency lists; empty and all-`todo` fixtures render without throwing.
+- Locale parity covers both layers: `locale/en.json` and `locale/zh.json` must flatten to identical key
+  sets, and the in-module `DICT` handed to `locale.register` must keep identical `en` / `zh` keys.
+- The poll contract is asserted too: one request to `/exp-board/state`, `cache: 'no-store'`,
+  `accept: application/json`, and an `AbortSignal`. The test unmounts the tree so the poll timer does not
+  outlive the process.
+
 ## Agent skill
 
 Bundled at `skill/experiment-board/SKILL.md` (listed in `package.json` `files`) and installed as a copy at

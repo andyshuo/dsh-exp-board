@@ -510,7 +510,7 @@ Track page 的依賴關係圖(`client.js:1981`)把 mono 字串當物件展開:`{
 - 踩到的坑:用字串比對替換 `useEdgePaths(...)` 時打到 `TrackCard`(看板)那個呼叫,結果 track 圖量到 0 條線、看板反而用垂直幾何——修法是指定行號分別改(看板 `client.js:1130` 不傳第 5 參數、`TrackGraph` `client.js:1897` 傳 `true`)。
 - harness:`mini-harness` 的假 rect 改成上下錯位(Alpha top 2 / Beta+Gamma top 110 / Delta top 218,height 56,wrap 760×300),新增「圖是上下堆疊且沒有 overflowX」的斷言,`isWrap` 判斷加上 `-mini-flow` className。全部重跑:mini 10/10、v12 35/35、expand 27/27、dag 28/28、density 20/20、group 16/16、focus 13/13。
 
-## v1.15: project grouping — tracks under collapsible headings (2026-12-02)
+## v1.16: project grouping — tracks under collapsible headings (2026-12-02)
 
 Issue #1 (rewritten spec). This is track-level grouping and is independent of the v1.12 node
 `group` frames: one groups tracks on the board page, the other frames nodes inside a track card.
