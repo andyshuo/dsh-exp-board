@@ -16,8 +16,9 @@ import { createReact } from './react-stub.js';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const CLIENT = `${ROOT}client.js`;
 
-// In the future relative to the run, so every age renders as "just now".
-const NOW = '2026-12-02T13:50:00.000Z';
+// In the future relative to the run, so every age renders as "just now"
+// (a fixed timestamp made this suite fail one minute after it was written).
+const NOW = new Date(Date.now() + 60_000).toISOString();
 const PNG_ID = 'a1b2c3d4e5f60718';
 const WEBP_ID = '0123456789abcdef';
 

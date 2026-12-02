@@ -1075,3 +1075,44 @@ and a fresh `notify_last_push_at` stamp are safely written.
 - Mutation evidence after the fixes: deleting `comment.mentions.includes('agent')` from `planNotify` made the
   "no mention" case fail (13 pass / 1 fail). Restoring the exact line returned the suite to 160/160, and the
   restored `index.js` was byte-identical to the pre-mutation copy.
+
+## Client: notify-target chip in the board header (#40) (2026-12-02)
+
+The client half of the `@agent` push (#39). The chip sits in the shared `BoardPanel` header row, next to Refresh,
+the filter toggle, "Collapse all" and the text-size control, so the board, track and node pages all show it.
+
+- **Chip** — `NotifyChip` renders `通知對象：<title>` from `payload.board.notify_target.title` ("未設定" when the
+  payload carries no target). When `payload.board.notify_last.ok === false` it appends a red dot and "推播失敗";
+  the button's `title` attribute carries `notify_last.error` (or the localized failure label). The chip is
+  view-local state only: it never touches `view`/`selectedId` and therefore cannot navigate the three-level pages.
+- **Panel** — clicking the chip opens a `role="dialog"` panel rendered under the header row. Its first row is
+  "不通知（只記錄留言）"; the remaining rows are one radio-style button per session. Sessions come from the global
+  `useSessions` standard prop the shell hands the `main` slot (`ids` + `byId`, using `title`, then
+  `displayTitle`, then the id). If the stored target's session is missing from that list, its stored title is
+  still shown as a row marked "（已不在清單）". Escape closes the panel. A successful pick closes it; a failed
+  pick leaves it open with a red `role="alert"` line.
+- **Writes** — picking a session sends `POST /exp-board/notify-target` with `{ sessionId, title }`; picking the
+  off row sends `{ clear: true }`. All rows are `disabled` while a write is in flight. Only this route is used;
+  the client never writes `state.json` and never reuses the comment routes.
+- **Optimistic update** — on success the new `{ session_id, title, updated_at }` (or `null` for clear) is written
+  into the local payload immediately; the next 3-second poll replaces it with the server's truth.
+- **i18n** — `notify_target`, `notify_unset`, `notify_off`, `notify_failed`, `notify_pick`, `notify_missing`,
+  `notify_saving` and `notify_save_failed` are added to both in-module `en` / `zh` dictionaries (the registered
+  dictionaries; `locale/en.json` and `locale/zh.json` stay the 2-key metadata pair, as in every prior client
+  change). The parity test stays green.
+- **Tests** — `tests/client/notify.test.js` (7 tests) loads the real `client.js` through
+  `window.__ModuleLoader__`, renders it with the stub React, stubs `useSessions` and `fetch`, and pins: chip text
+  with and without a target; panel rows from `useSessions`; the exact `{sessionId,title}` and `{clear:true}`
+  bodies; the failed-push badge and `title`; disabled rows while saving plus the alert line on failure; the chip
+  on the track and node pages; Escape and the unchanged board view.
+- The one unrelated change is `tests/client/images.test.js`'s `NOW`: it was a fixed timestamp that made the
+  suite fail one minute after it was written; it is now future-relative so the "just now" assertion stays
+  deterministic.
+
+### Verification
+
+- `node --check client.js`; `npm test` (Node v26.3.0, `node --test`): **195/195 pass, 0 fail** (188 existing +
+  7 new in `tests/client/notify.test.js`).
+- Red before implementation: the 7 new tests run against the pre-change `client.js` → 0 pass / 7 fail.
+- Mutation: setting `NotifyChip`'s `failed` to `false` made the failed-push test red (6 pass / 1 fail); restoring
+  the exact line returned 7/7 and the restored `client.js` was byte-identical to the green copy.
