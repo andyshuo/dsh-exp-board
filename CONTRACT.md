@@ -125,8 +125,8 @@ Registered globally through `ctx.tools.register(...)` exactly like the timeline 
 render: (_a, v) => [{ type:'text', text: v.content }] }`.
 
 1. `board_view` — params `{ track?: string, full?: boolean }`. Content: compact plain-text board (one `summary` line per
-   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node). A node with
-   images gets ` | N image(s)` appended to its compact line; `full: true` also prints
+   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node). With `full`
+   unset, a node with images gets ` | N image(s)` appended to its line; `full: true` instead prints
    `images: <id> "<label>", …` so the ids for `board_detach_image` are reachable from the tool, e.g.
 
 ```
