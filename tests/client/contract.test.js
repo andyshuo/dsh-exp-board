@@ -131,6 +131,37 @@ function allTodoBoard() {
 
 let loaded;
 
+/** One linear track whose nodes form a single dependency chain. */
+function chainTrack(id, name, count) {
+  const nodes = [];
+  for (let index = 0; index < count; index += 1) {
+    const previous = index > 0 ? `${id}-${index}` : '';
+    nodes.push(
+      node(`${id}-${index + 1}`, `${name} step ${index + 1}`, 'done', {
+        depends_on: previous ? [previous] : [],
+      }),
+    );
+  }
+  return { id, name, goal: `${name} goal`, nodes };
+}
+
+/** A deep chain (20 levels) and a shallow one (6 levels) on the same board. */
+function deepChainBoard() {
+  return {
+    ok: true,
+    board: {
+      version: 1,
+      title: 'Deep chain board',
+      updated_at: NOW,
+      tracks: [chainTrack('deep', 'Deep chain', 20), chainTrack('short', 'Short chain', 6)],
+      events: [],
+    },
+    file: '/fixture/state.json',
+    ageMs: 0,
+    counts: { done: 26, active: 0, blocked: 0, todo: 0 },
+  };
+}
+
 before(async () => {
   // Keep the node:test process quiet on Node versions that expose a localStorage
   // getter without a backing file; the client treats it as unavailable anyway.
@@ -279,6 +310,17 @@ function labelledStarting(tree, prefix) {
       node.props &&
       typeof node.props['aria-label'] === 'string' &&
       node.props['aria-label'].startsWith(prefix),
+  );
+}
+
+/** Folded chunk rows of the track map. */
+function foldRows(tree) {
+  return findAll(
+    tree,
+    (node) =>
+      node.props &&
+      typeof node.props.className === 'string' &&
+      node.props.className.endsWith('-mini-fold'),
   );
 }
 
@@ -535,6 +577,108 @@ describe('board render', () => {
 
       const expanded = board.click(showAll[0]);
       assert.equal(labelledStarting(expanded, 'Expand card — ').length, 3);
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('track map folding', () => {
+  test('a 20-level chain folds its middle chunks and expands on demand', async () => {
+    const board = await renderBoard(deepChainBoard());
+    try {
+      const openTrack = labelled(board.tree, 'Open track page — Deep chain');
+      assert.equal(openTrack.length, 1);
+      const trackPage = board.click(openTrack[0]);
+
+      let rows = foldRows(trackPage);
+      assert.equal(rows.length, 4, '20 levels split into four chunks');
+      assert.deepEqual(
+        rows.map((row) => row.props['aria-expanded']),
+        ['true', 'false', 'false', 'true'],
+        'only the first and last chunk start open',
+      );
+      assert.deepEqual(
+        rows.map((row) => row.props['aria-label'].split(' · ')[0]),
+        ['Levels 1–6', 'Levels 7–12', 'Levels 13–18', 'Levels 19–20'],
+      );
+      assert.match(
+        rows[1].props['aria-label'],
+        /6 nodes · Done 6 · 2 connections/,
+        'a folded row counts its nodes, statuses and crossing edges',
+      );
+
+      assert.equal(
+        labelledStarting(trackPage, 'Open node page — ').length,
+        8,
+        'only the two edge chunks render cards',
+      );
+      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 1').length, 1);
+      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 6').length, 1);
+      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 7').length, 0, 'folded cards are absent');
+      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 13').length, 0, 'folded cards are absent');
+      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 20').length, 1);
+
+      const oneOpen = board.click(rows[1]);
+      rows = foldRows(oneOpen);
+      assert.equal(rows[1].props['aria-expanded'], 'true', 'clicking a row expands its chunk');
+      assert.equal(labelledStarting(oneOpen, 'Open node page — ').length, 14);
+      assert.equal(labelled(oneOpen, 'Open node page — Deep chain step 7').length, 1);
+
+      const expandAll = findAll(
+        oneOpen,
+        (element) => element.props && element.props['aria-label'] === 'Expand all levels',
+      );
+      assert.equal(expandAll.length, 1);
+      assert.equal(expandAll[0].props['aria-pressed'], 'false');
+
+      let allOpen = board.click(expandAll[0]);
+      assert.equal(labelledStarting(allOpen, 'Open node page — ').length, 20, 'expand all renders every card');
+
+      const collapseAll = findAll(
+        allOpen,
+        (element) => element.props && element.props['aria-label'] === 'Collapse all levels',
+      );
+      assert.equal(collapseAll.length, 1);
+      assert.equal(collapseAll[0].props['aria-pressed'], 'true');
+
+      const allFolded = board.click(collapseAll[0]);
+      assert.equal(labelledStarting(allFolded, 'Open node page — ').length, 0, 'collapse all hides every card');
+      assert.deepEqual(
+        foldRows(allFolded).map((row) => row.props['aria-expanded']),
+        ['false', 'false', 'false', 'false'],
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a six-level chain keeps the flat map and shows no fold controls', async () => {
+    const board = await renderBoard(deepChainBoard());
+    try {
+      const openTrack = labelled(board.tree, 'Open track page — Short chain');
+      assert.equal(openTrack.length, 1);
+      const trackPage = board.click(openTrack[0]);
+
+      assert.equal(labelledStarting(trackPage, 'Open node page — ').length, 6);
+      assert.equal(foldRows(trackPage).length, 0, 'a shallow track has no chunk rows');
+      assert.equal(labelled(trackPage, 'Expand all levels').length, 0);
+      assert.equal(labelled(trackPage, 'Collapse all levels').length, 0);
+
+      const flow = findAll(
+        trackPage,
+        (element) =>
+          element.props && typeof element.props.className === 'string' && element.props.className.endsWith('-mini-flow'),
+      )[0];
+      assert.equal(flow.props.style.rowGap, 68, 'the old level spacing is untouched');
+      assert.equal(
+        findAll(
+          trackPage,
+          (element) =>
+            element.props && typeof element.props.className === 'string' && element.props.className.endsWith('-mini-row'),
+        ).length,
+        6,
+      );
     } finally {
       board.dispose();
     }

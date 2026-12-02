@@ -45,6 +45,10 @@ window.__ModuleLoader__.load({
     const MINI_COLUMN_GAP = 30;
     /** Vertical room between two levels: the edge bus needs to fit in it. */
     const MINI_ROW_GAP = 68;
+    /** A track deeper than this folds its middle levels into chunks. */
+    const MAP_FOLD_THRESHOLD = 8;
+    /** Levels per chunk once a track is deep enough to fold. */
+    const MAP_FOLD_CHUNK = 6;
 
     /** Single-line budgets for a node tile, so a long summary cannot widen it. */
     const TILE_TITLE_MAX = 312;
@@ -174,6 +178,11 @@ window.__ModuleLoader__.load({
         track_one: '1 track',
         track_count: '{n} tracks',
         map_hint: 'Click a card for its full text, or open its detail page.',
+        map_fold_levels: 'Levels {from}–{to}',
+        map_fold_connection_one: '{n} connection',
+        map_fold_connections: '{n} connections',
+        map_expand_all: 'Expand all levels',
+        map_collapse_all: 'Collapse all levels',
         history_heading: 'History',
         history_empty_track: 'No status changes recorded in this track yet.',
         history_empty_node: 'No status changes recorded for this node yet.',
@@ -280,6 +289,11 @@ window.__ModuleLoader__.load({
         track_one: '1 條線',
         track_count: '{n} 條線',
         map_hint: '點卡片看完整內容，或進入詳細頁。',
+        map_fold_levels: '第 {from}–{to} 層',
+        map_fold_connection_one: '{n} 條連線',
+        map_fold_connections: '{n} 條連線',
+        map_expand_all: '展開所有層級',
+        map_collapse_all: '收起所有層級',
         history_heading: '歷史',
         history_empty_track: '這條 track 尚無狀態變更紀錄。',
         history_empty_node: '這個節點尚無狀態變更紀錄。',
@@ -631,6 +645,30 @@ window.__ModuleLoader__.load({
       });
       columns.sort((left, right) => left.level - right.level);
       return { levels, columns, pairs };
+    }
+
+    /**
+     * Split the map's level columns into render chunks. A shallow track stays
+     * one chunk, so nothing about its layout changes. A deep track is cut every
+     * MAP_FOLD_CHUNK levels: the first and last chunk start open, the chunks in
+     * between start folded.
+     */
+    function foldChunks(columns) {
+      if (!columns.length) return [];
+      if (columns.length <= MAP_FOLD_THRESHOLD) {
+        return [{ from: columns[0].level, to: columns[columns.length - 1].level, columns }];
+      }
+      const chunks = [];
+      for (let start = 0; start < columns.length; start += MAP_FOLD_CHUNK) {
+        const slice = columns.slice(start, start + MAP_FOLD_CHUNK);
+        chunks.push({
+          from: slice[0].level,
+          to: slice[slice.length - 1].level,
+          columns: slice,
+          foldedByDefault: start > 0 && start + MAP_FOLD_CHUNK < columns.length,
+        });
+      }
+      return chunks;
     }
 
     /**
@@ -2061,68 +2099,66 @@ window.__ModuleLoader__.load({
       const wrapRef = React.useRef(null);
       const graph = graphOf(nodes, edgesOf(nodes));
       const keys = nodes.map((node, index) => text(node.id) || `node-${index}`);
-      const idPairs = [];
-      edgesOf(nodes).forEach((deps, index) => {
-        deps.forEach((dep) => idPairs.push([text(dep), keys[index]]));
+      const chunks = foldChunks(graph.columns);
+      const folding = graph.columns.length > MAP_FOLD_THRESHOLD;
+      const [foldOpen, setFoldOpen] = React.useState({});
+      const isChunkOpen = (chunk) => {
+        if (!folding) return true;
+        const stored = foldOpen[chunk.from];
+        return typeof stored === 'boolean' ? stored : !chunk.foldedByDefault;
+      };
+      const chunkOfOffset = {};
+      chunks.forEach((chunk, chunkIndex) => {
+        chunk.columns.forEach((column) => {
+          column.items.forEach((offset) => {
+            chunkOfOffset[offset] = chunkIndex;
+          });
+        });
       });
-      const signature = [nodes.map((node) => text(node.id)).join('|'), String(idPairs.length)].join(';');
-      const paths = useEdgePaths(wrapRef, tileRefs, idPairs, signature, true);
+      const visiblePairs = graph.pairs
+        .filter((pair) => {
+          if (!folding) return true;
+          const sourceChunk = chunks[chunkOfOffset[pair[0]]];
+          const targetChunk = chunks[chunkOfOffset[pair[1]]];
+          return isChunkOpen(sourceChunk) && isChunkOpen(targetChunk);
+        })
+        .map((pair) => [keys[pair[0]], keys[pair[1]]]);
+      const signature = [
+        nodes.map((node) => text(node.id)).join('|'),
+        String(visiblePairs.length),
+        folding ? chunks.map((chunk) => (isChunkOpen(chunk) ? '1' : '0')).join('') : '',
+      ].join(';');
+      const paths = useEdgePaths(wrapRef, tileRefs, visiblePairs, signature, true);
       const statusOf = {};
       nodes.forEach((node, index) => {
         const key = keys[index] || text(node.id) || `node-${index}`;
         statusOf[key] = normalizeStatus(node.status);
       });
+      const connections = chunks.map((chunk, chunkIndex) =>
+        graph.pairs.reduce((count, pair) => {
+          const sourceInside = chunkOfOffset[pair[0]] === chunkIndex;
+          const targetInside = chunkOfOffset[pair[1]] === chunkIndex;
+          return count + (sourceInside !== targetInside ? 1 : 0);
+        }, 0),
+      );
       const openNode = (node) => {
         if (props.onOpenNode) props.onOpenNode(text(node.id));
       };
-      return h(
-        'section',
-        {
-          className: `${PREFIX}-mini`,
-          style: {
-            background: T.sunken,
-            border: `1px solid ${T.border}`,
-            borderRadius: 8,
-            padding: '10px 12px 12px',
-            marginBottom: 14,
-          },
-        },
+      const renderRow = (column) =>
         h(
           'div',
-          { style: { ...metaLabelStyle(), marginBottom: 8 } },
-          t('branch_map'),
-        ),
-        h(
-          'div',
-          { style: { padding: '2px 3px' } },
-          h(
-            'div',
-            {
-              ref: wrapRef,
-              className: `${PREFIX}-mini-flow`,
-              style: {
-                position: 'relative',
-                display: 'flex',
-                flexDirection: 'column',
-                rowGap: MINI_ROW_GAP,
-              },
+          {
+            key: `mini-row-${column.level}`,
+            className: `${PREFIX}-mini-row`,
+            style: {
+              position: 'relative',
+              zIndex: 1,
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: MINI_COLUMN_GAP,
             },
-          h(EdgeLayer, { edges: paths, dimmed: false, statusOf }),
-          graph.columns.map((column, columnIndex) =>
-            h(
-              'div',
-              {
-                key: `mini-row-${columnIndex}`,
-                className: `${PREFIX}-mini-row`,
-                style: {
-                  position: 'relative',
-                  zIndex: 1,
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: MINI_COLUMN_GAP,
-                },
-              },
-              column.items.map((offset) => {
+          },
+          column.items.map((offset) => {
                 const node = nodes[offset];
                 const tileKey = keys[offset] || text(node.id) || `node-${offset}`;
                 const status = normalizeStatus(node.status);
@@ -2206,8 +2242,136 @@ window.__ModuleLoader__.load({
                   ),
                 );
               }),
+            );
+      const foldRow = (chunk, chunkIndex, open) => {
+        const tally = { done: 0, active: 0, blocked: 0, todo: 0 };
+        chunk.columns.forEach((column) => {
+          column.items.forEach((offset) => {
+            tally[normalizeStatus(nodes[offset].status)] += 1;
+          });
+        });
+        const total = chunk.columns.reduce((sum, column) => sum + column.items.length, 0);
+        const summary = [
+          tpl(t('map_fold_levels'), { from: chunk.from + 1, to: chunk.to + 1 }),
+          tpl(t(total === 1 ? 'node_one' : 'node_count'), { n: total }),
+          STATUSES.filter((status) => tally[status] > 0)
+            .map((status) => `${t(`status_${status}`)} ${tally[status]}`)
+            .join(' / '),
+          tpl(t(connections[chunkIndex] === 1 ? 'map_fold_connection_one' : 'map_fold_connections'), {
+            n: connections[chunkIndex],
+          }),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return h(
+          'button',
+          {
+            key: `mini-fold-${chunk.from}`,
+            type: 'button',
+            className: `${PREFIX}-mini-fold`,
+            'aria-expanded': open ? 'true' : 'false',
+            'aria-label': summary,
+            onClick: () =>
+              setFoldOpen((current) => Object.assign({}, current, { [chunk.from]: !open })),
+            style: {
+              width: '100%',
+              boxSizing: 'border-box',
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 6,
+              padding: '6px 9px',
+              marginBottom: open ? 8 - MINI_ROW_GAP : 0,
+              border: `1px solid ${T.border}`,
+              borderRadius: 6,
+              background: T.sunken,
+              color: T.text2,
+              font: 'inherit',
+              fontSize: fs('meta'),
+              lineHeight: 1.5,
+              textAlign: 'left',
+              cursor: 'pointer',
+            },
+          },
+          summary,
+        );
+      };
+      const bodyRows = [];
+      if (folding) {
+        chunks.forEach((chunk, chunkIndex) => {
+          const open = isChunkOpen(chunk);
+          bodyRows.push(
+            h(
+              'div',
+              {
+                key: `mini-chunk-${chunk.from}`,
+                className: `${PREFIX}-mini-chunk`,
+                style: { display: 'flex', flexDirection: 'column', rowGap: MINI_ROW_GAP },
+              },
+              foldRow(chunk, chunkIndex, open),
+              open ? chunk.columns.map(renderRow) : null,
             ),
-          ),
+          );
+        });
+      } else {
+        graph.columns.forEach((column) => bodyRows.push(renderRow(column)));
+      }
+      const allOpen = chunks.every((chunk) => isChunkOpen(chunk));
+      const foldAll = () => {
+        const next = {};
+        chunks.forEach((chunk) => {
+          next[chunk.from] = !allOpen;
+        });
+        setFoldOpen(next);
+      };
+      return h(
+        'section',
+        {
+          className: `${PREFIX}-mini`,
+          style: {
+            background: T.sunken,
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            padding: '10px 12px 12px',
+            marginBottom: 14,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 } },
+          h('div', { style: metaLabelStyle() }, t('branch_map')),
+          folding
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: foldAll,
+                  'aria-pressed': allOpen ? 'true' : 'false',
+                  'aria-label': t(allOpen ? 'map_collapse_all' : 'map_expand_all'),
+                  title: t(allOpen ? 'map_collapse_all' : 'map_expand_all'),
+                  style: buttonStyle(allOpen),
+                },
+                t(allOpen ? 'map_collapse_all' : 'map_expand_all'),
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { style: { padding: '2px 3px' } },
+          h(
+            'div',
+            {
+              ref: wrapRef,
+              className: `${PREFIX}-mini-flow`,
+              style: {
+                position: 'relative',
+                display: 'flex',
+                flexDirection: 'column',
+                rowGap: MINI_ROW_GAP,
+              },
+            },
+            h(EdgeLayer, { edges: paths, dimmed: false, statusOf }),
+            bodyRows,
           ),
         ),
       );
