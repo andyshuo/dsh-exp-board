@@ -144,6 +144,7 @@ window.__ModuleLoader__.load({
         status_active: 'Active',
         status_blocked: 'Blocked',
         status_todo: 'Todo',
+        status_deleted: 'Deleted',
         goal: 'Goal',
         board_title_default: 'Research Tracks',
         node_one: '{n} node',
@@ -294,6 +295,7 @@ window.__ModuleLoader__.load({
         status_active: '進行中',
         status_blocked: '受阻',
         status_todo: '待辦',
+        status_deleted: '已刪除',
         goal: '目標',
         board_title_default: '研究進度',
         node_one: '{n} 個節點',
@@ -515,6 +517,16 @@ window.__ModuleLoader__.load({
 
     function statusWord(t, status) {
       return t(`status_${status}`);
+    }
+
+    /**
+     * History labels include `deleted`, which is an event target rather than a
+     * node state: `normalizeStatus` would coerce it to Todo, so map it here and
+     * leave every real transition on the ordinary status keys.
+     */
+    function statusLabel(t, value) {
+      const status = text(value);
+      return status === 'deleted' ? t('status_deleted') : statusWord(t, normalizeStatus(status));
     }
 
     /**
@@ -2607,7 +2619,17 @@ window.__ModuleLoader__.load({
               ? h(
                   'span',
                   { style: { whiteSpace: 'nowrap' } },
-                  `${statusWord(t, normalizeStatus(from))} → ${statusWord(t, normalizeStatus(to))}`,
+                  h(
+                    'span',
+                    from === 'deleted' ? { style: { color: T.text3 } } : null,
+                    statusLabel(t, from),
+                  ),
+                  ' → ',
+                  h(
+                    'span',
+                    to === 'deleted' ? { style: { color: T.text3 } } : null,
+                    statusLabel(t, to),
+                  ),
                 )
               : null,
             h(
