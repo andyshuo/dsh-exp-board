@@ -1,0 +1,232 @@
+---
+name: experiment-board
+description: Use when recording or reading experiment / research progress in the DSH Experiment Board (實驗看板) — experiment tracks, stage nodes with status, one-line summary, next step, blockers, and multi-line deep notes; before replying to the user about experiment status; when a training run, evaluation, scaling run or data pipeline moves between stages, hits an OOM or bug, or needs its state preserved for a later session. Not for raw logs and not for code-change task lists.
+whenToUse: 要把實驗進度寫進看板、或回覆使用者實驗現況之前。
+user-invocable: true
+---
+
+# 實驗看板(Experiment Board)
+
+> skill v1.14.3 · plugin `@local/dsh-exp-board` 1.14.3 · 資料檔 `~/.dsh/experiment-board/state.json`
+
+左側欄(工作區清單上方)的看板圖示，點開是整頁，三層：**看板頁**(全部 track 鳥瞰；每條線預設只顯示「最近完成 → 目前進行」兩張卡，點「顯示全部」才展開整條) → **track 頁**(點 track 標題：目標、這條線的依賴關係圖（由上往下堆疊，不用左右滾）——圖下不再重複節點列，點卡片就是節點頁——加上狀態歷史) → **節點頁**(點節點：summary、多行 detail、下一步/blocker、依賴與被依賴、狀態時間軸)。
+
+單一資料檔 `~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。**你只透過下面六個工具改它，不要手改 JSON、不要用 shell 寫它。** 你寫的字會直接出現在使用者眼前，所以看板是高層狀態，不是 log 倉庫。
+
+## 什麼時候一定要用
+
+- 使用者交代一件會跨多個階段、或多條實驗線、或跨多次 session 的實驗(訓練、評估、scaling、資料前處理、I/O 瓶頸、多視角 pipeline…)→ 先建 track 與階段節點，之後每次推進都更新。
+- 每次要回覆使用者「實驗進度」之前 → 先 `board_view` 確認現況，不要憑記憶講。
+- 遇到卡住(OOM、bug、資料缺失、等外部資源、等別人)→ 立刻把該節點改成 `blocked`，blocker 寫進 `next`。
+- 一個階段完成且可驗收 → `done`；開始下一階段 → 把那個節點改成 `active`。
+
+不要用在小事：一次性問答、單純改程式的 todo 清單、把 curl / 訓練 stdout 貼進看板。
+
+## 資料模型
+
+- track：`id`(`track1`…)、`name`、`goal`。
+- node：`id`(`t1-2`…)、`title`、`status`、`summary`、`next`、`detail`、`group`、`created_at`、`updated_at`、`depends_on[]`。
+- status：`done` | `active` | `blocked` | `todo`；`board_add_node` 不給 `status` 就是 `todo`。
+- **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
+- **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
+- 資料檔裡另有 `version`、看板 `title`、`events[]`（只記錄 status 轉換，`board_view` 看不到），你不需要碰它們。
+
+## 六個工具
+
+| 工具 | 參數 | 用途 |
+| --- | --- | --- |
+| `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；`full: true` 才多印 `depends_on` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
+| `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組 |
+| `board_add_node` | `{ track, title, id?, after?, status?, summary?, next?, depends_on?, detail?, group? }` | 新增階段節點（`status` 預設 `todo`；`depends_on` 與 `group` 都能在建立時指定） |
+| `board_add_track` | `{ name, goal?, id? }` | 開一條實驗線 |
+| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group? }` | 改名、換 track、調順序、換依賴、換分組。`target` **必填** |
+| `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`） |
+
+`target` 與參數的對應（漏 `target` 會回 `Error: board_edit "target" must be one of board, track, node.`）：
+
+- `target: "board"` → `title`（板子標題）
+- `target: "track"` → `track`（必填，id 或完整名稱）＋ `name` / `goal`
+- `target: "node"` → `node`（必填，**只吃節點 id**）＋ `title` / `track`（搬移）/ `before` / `after` / `depends_on` / `detail`
+
+參數型別：`track` 可傳 id（`track4`）或**完整 track 名稱**（`Skill Smoke Test`，必須完全相符）；`node` 只吃節點 id。
+
+呼叫長相（單一節點更新）：
+
+```
+board_update { node: "t1-2", status: "active", summary: "Val loss 0.42，2 小時內收斂", next: "存 checkpoint 後跑 eval" }
+```
+
+新增階段並串順序：
+
+```
+board_add_node { track: "track1", title: "Closed-Loop Eval", after: "t1-2", status: "todo", summary: "等 baseline 收斂", next: "產出指標對比表" }
+```
+
+寫深層紀錄（節點頁的 Detail 區，多行、保留換行）。**`detail` 是整欄取代**，要保留舊紀錄就用 `append_detail`：
+
+```
+board_update { node: "t2-2", status: "blocked",
+  summary: "Scale Up 卡在 CUDA OOM",
+  next: "改 gradient accumulation + FP8 重跑",
+  append_detail: "試過 batch=64 → OOM(80GB)\n決策：FP8 + accumulation 8，若還是 OOM 就切 ZeRO-2" }
+```
+
+跨 track 依賴（合法，節點頁會解析成可點的連結；看板流程圖只畫同 track 的箭頭）：
+
+```
+board_edit { target: "node", node: "t2-2", depends_on: ["t1-2"] }
+```
+
+常見錯誤（照字面修，不要猜）：
+
+- `Error: board_update needs at least one of "status", "summary", "next", "detail" or "append_detail".`（只傳 `append_detail` 是合法的）
+- `Error: board_update "detail" is 4001 characters; the deep notes field is capped at 4000 characters …`
+- `Error: board_update "append_detail" would make "detail" 4120 characters …` → 太長，改用 `detail` 傳裁好的完整內容
+- `Error: board_update "summary" is 300 characters; the summary field is capped at 280 characters …`
+- `Error: Track track4 still has 2 nodes. Delete them with board_delete { node, … } or pass "cascade": true …`
+- `Error: board_update node "t9-9" not found…` → 先 `board_view` 拿正確 id。
+- `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` → 你的依賴成環了；改 `depends_on` 讓圖是單向的（分支可以，環不行）。
+
+## 分支與多對多連線
+
+看板圖不是一條直線：**一個節點可以指向多個節點（分支），一個節點也可以被多個節點指向（匯合）**，箭頭畫在看板頁的 track 卡片裡。
+
+- **分支**：多個下游都 `depends_on` 同一個上游。
+  `board_edit { target: "node", node: "t1-3", depends_on: ["t1-2"] }`、`board_edit { target: "node", node: "t1-4", depends_on: ["t1-2"] }`
+  （t1-3 與 t1-4 並行，兩個畫面上都有一條箭頭從 t1-2 指過來）。
+- **匯合**：一個下游同時依賴多個上游，`depends_on` 就是陣列：
+  `board_edit { target: "node", node: "t1-5", depends_on: ["t1-3", "t1-4"] }`（兩條箭頭都指向 t1-5）。
+- **建立時就能連**：`board_add_node { track: "track1", title: "Eval", after: "t1-2", depends_on: ["t1-2"] }`。
+- **跨 track 連線**：`depends_on` 可以指向任何 track 的節點（節點頁兩邊都會列，看板卡片只畫同一條 track 內的箭頭）。
+- **沒寫 `depends_on` 的節點自動接前一個節點**（照陣列順序），所以只有「分支/匯合/跨線」才需要明寫 `depends_on`。
+- **不准成環**：A → B → A 這種會被工具擋掉，錯誤訊息會把環列出來：
+  `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` 這時是你要的拓樸錯了，回頭改結構，不要繞過。
+- **別把圖畫成蜘蛛網**：一個節點的 `depends_on` 一般 1–4 個就夠。真正的「誰卡住誰」才連線；
+  只是時序上先後、沒有硬依賴的，用 `after` 排序就好，不要連箭頭。
+
+分支的寫法（同時展開兩條子實驗，最後再匯合）：
+
+```
+board_add_node { track: "track1", title: "Baseline", status: "active", summary: "訓練中，val loss 0.42", next: "存 checkpoint 跑 eval" }   # t1-1
+board_add_node { track: "track1", title: "Eval (camera-only)", depends_on: ["t1-1"] }                                                  # t1-2 分支 A
+board_add_node { track: "track1", title: "Eval (multi-view)",  depends_on: ["t1-1"] }                                                  # t1-3 分支 B
+board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-2", "t1-3"] }                                          # t1-4 匯合
+```
+
+## 分組（組框）—— 一條線太長就分段
+
+- 節點可帶 `group`（≤40 字、單行，例如 `"Phase 1"`、`"Baseline"`、`"Ablation"`）。同一個 group 的卡片會被框在同一個**分組框**，框上有標題、節點數、狀態計數，可整框折疊；沒設 group 的節點落到最後的「未分組」框。
+- 判準：一條 track 超過 **8 個節點**，或明顯可切成幾個階段，就分組。分組是給人看的，所以名字要短、要能一眼分類（`"Phase 1"` 好過 `"第一個階段的所有資料處理與前處理工作"`）。
+- 建立時就分：`board_add_node { track: "track1", title: "Train baseline", group: "Phase 2", depends_on: ["t1-1"] }`
+- 事後補分組：`board_edit { target: "node", node: "t1-3", group: "Phase 2" }`；清除：`board_update { node: "t1-3", group: "" }`
+- DAG 在每個框內各自排版，但箭頭照樣跨框量測，所以「上一個階段 → 下一個階段」的線不會被切斷；折疊某個框只會藏起那個框的卡片與線。
+- 不要在 `group` 裡放狀態或數字（狀態是 `status`，進度是節點本身）；組名不影響工具邏輯，只影響畫面上的框。
+
+## 卡片文字要短（看板是給人一眼掃的）
+
+使用者的原話：「don't make every card text too large」。看板卡片上每個節點只有一條 title 和一條 summary 的寬度，**寫長了會在卡片上被截掉，等於白寫**：
+
+1. **`title` ≤ 20 字**：名詞短語，例如 `Data Prep`、`Train Baseline`、`Closed-Loop Eval`。不要寫成句子、不要塞參數（`batch=64, fp8, 8xA100 訓練 3 天` 這種去 `detail` 或 `summary`）。
+2. **`summary` 卡片上只顯示約 60 字**（資料層上限仍是 280）：一句現況 + 最多一個數字，例如 `Val loss 0.40，收斂中`、`卡在 CUDA OOM(80GB)`。長一點的說明一律進 `detail`。
+3. **`track.name` 短**（`Track 1: Dataset A`），不要整句；完整目標放 `track.goal`，`goal` 也控制在一行內（≤ 40 字）。
+4. **不要把同樣的話寫在三個地方**：title 講「是什麼階段」，summary 講「現在怎樣」，detail 講「試過什麼、為什麼」。三個層次不要重複。
+5. 一個 track 的節點數 3–8 個最舒服；超過 10 個代表切得太細或該拆成新的 track/分支。
+6. 使用者要讀全文時**點一下卡片**，同一張 track 卡片下方會展開全文面板（summary 13px 換行全部、next、以及「開啟節點頁」），不會左右滑；再點卡片或面板上的「收合」關閉。所以卡片上的短字是給掃視用的，不是資訊的全部；看板只有 4 級字（11.5 / 13 / 15 / 18），大板預設全部摺疊。
+
+## 完整流程（從接到任務到回覆使用者）
+
+**0. 接手判斷**
+
+- 先 `board_view`：看板已存在就接續，不要重開一條重複的線。
+- 只有真的「跨多階段 / 多線 / 跨 session」的實驗才建看板；一次性任務不要建。
+
+**1. 開場建板**
+
+1. 問清楚（或從使用者貼的計畫讀出）有幾條實驗線、每條的目標；不要自己編不存在的線。
+2. `board_add_track { name: "Track 1: Dataset A", goal: "完成 camera-only baseline 訓練與閉環評估" }`（一次一條）。
+3. 每條線拆 3–6 個可驗收階段，依序 `board_add_node`：第一個節點給 `status: "active"` 或 `"todo"`，用 `after` 串順序。
+4. 有分支/匯合就照上一節用 `depends_on` 明寫；只是先後順序就用 `after`。
+5. `board_view` 確認形狀（節點數、狀態、依賴），把結果**三行**講給使用者。
+
+**2. 每次推進（實驗階段有變化就更新，不要等使用者問）**
+
+1. 完成一個可驗收階段 → `board_update { node, status: "done", summary: "結果一句(帶關鍵數字)", next: "下一步" }`。
+2. 同時把這個階段「為什麼這樣做、卡過什麼」用 `append_detail` 補進 `detail`。
+3. 下一步的節點改成 `active`；如果有平行分支，兩個分支都各自 `active` 沒問題（warning 只是提醒）。
+4. 依賴還沒滿足的節點維持 `todo`，不要提早 `active`。
+
+**3. 卡住 / 失敗（最重要的一步）**
+
+1. 立刻 `board_update` 該節點 `status: "blocked"`；`summary` 一句症狀（`卡在 CUDA OOM(80GB)`），`next` 寫「具體 blocker + 下一步」（`調 gradient accumulation 與 FP8 重跑`）。
+2. `append_detail` 記「試過什麼、數字、為什麼失敗」，下次接手（可能是別的 session）才不會重試一遍。
+3. 找解法、重跑、成功後改回 `active`，再用 `append_detail` 補「解方」一行。
+4. 真的解不掉（要使用者決定）→ 保持 `blocked`，並在回話裡明講「需要你決定什麼」。
+
+**4. 收尾 / 切換任務**
+
+- 全部階段 `done` 後：track 保留（是歷史紀錄），不要刪；新的實驗另開 track。
+- 一個 track 被放棄（改方向）→ 把最後狀態寫清楚（`blocked` + 原因），不要用刪除假裝沒發生過。
+- 跨 session 接手：先 `board_view` → `board_view { full: true }` 看有 `detail` 的節點 → 再繼續，不要靠對話記憶。
+
+**5. 回覆使用者之前（每次都一樣）**
+
+1. `board_view` 確認現況（真的要看細節才 `board_view { track }` 或 `full: true`）。
+2. 開頭**三行**講高層：哪條線在做什麼、卡在哪、下一步。細節留在看板與 `detail`，不要貼 raw log。
+3. 結尾若狀態有變，再確認一次已寫入（寫入工具的回傳就是證據，見最後一節）。
+
+**6. 什麼時候不要用看板**
+
+一次性問答、單純改程式的 todo 清單、使用者沒在意的雜事 → 不要建 track，不要製造噪音。
+
+## 寫法紀律（使用者最在意這幾條）
+
+1. **`summary` 是狀態不是日誌**：≤ 280 字、單行、一句現況，可以帶**一個**關鍵數字(`Val loss 0.42`)；不要寫「進行中」「跑著」這種沒資訊的句子。
+2. **`next` 一定是動作或 blocker**：`存 checkpoint 並跑 eval`、`CUDA OOM 80GB → 調 gradient accumulation 與 FP8`。不要留空的「待定」。
+3. **`detail` 才是深層資訊**：≤ 4000 字、可多行。寫「試過什麼、決策與理由、關鍵數字、失敗模式」。仍然不要貼 raw log —— 最多貼那一行錯誤。
+4. **一個節點 = 一個可驗收的階段**，不是一個指令、不是一次 run。太細變 log，太粗看不出卡在哪。
+5. **同一 track 同時最多一個 `active`**；真的平行才兩個以上，會在 `Track:` 那行**之後**多印一行 warning（不是錯誤），
+   單數 `Warning: t1-1 is also active in this track.`、複數 `Warning: t1-1, t1-2 are also active in this track.`
+6. **不要刪使用者沒叫你刪的東西**：`board_delete` 只用在建錯的節點、重構看板、或使用者明確要求。刪 track 前先 `board_view` 確認。
+7. **`detail` 是累積的深層紀錄，用 `append_detail` 加，不要用 `detail` 整欄覆蓋**（覆蓋是靜默的、救不回來）；只有要把整段筆記重寫/清空時才用 `detail`。
+
+## 建議流程
+
+**開場（第一次建立看板）**
+
+1. 先問清楚有幾條實驗線、每條的目標（不要自己編第三條）。
+2. 每條線一次 `board_add_track { name: "Track 1: Dataset A (World Model Baseline)", goal: "完成 camera-only baseline 訓練與閉環評估" }`。
+3. 每條線拆 3–6 個階段，依序 `board_add_node`（用 `after` 串起來，第一個節點 `status: "active"` 或 `"todo"`）。
+4. `board_view` 一次確認形狀，把結果三行講給使用者。
+
+**推進（每次實驗階段變化）**
+
+1. 完成的節點 → `board_update { node, status: "done", summary: "結果一句(帶數字)", next: "下一步" }`。
+2. 下一個 → `active`；同時用 `detail` 補這個階段的深層紀錄。
+3. 需要跨線依賴時（例如 A 的 baseline 沒好、B 不能開始）用 `depends_on`，可以指向任何 track 的節點：
+   `board_edit { target: "node", node: "t2-2", depends_on: ["t1-2"] }`（看板卡片只畫同 track 的箭頭，節點頁兩邊都會列）。
+4. 分支/匯合照「分支與多對多連線」那節；不要為了讓圖好看而硬連線。
+
+**卡住（blocked）**
+
+1. 立刻 `board_update`：`status: "blocked"`、`summary` 一句症狀、`next` 寫具體 blocker 與下一步、`detail` 寫已試過什麼。
+2. 排除後改回 `active`，並用 `append_detail` 把解法補進紀錄。
+
+**回覆使用者之前**
+
+1. `board_view`（真的要細節才 `board_view { track }` 或看 detail）。
+2. 開頭三行講高層：哪條線在做什麼、卡在哪、下一步。細節留在看板與 log，不要貼 raw log。
+
+## 看板在哪、怎麼讓使用者看到
+
+- Plugin：`@local/dsh-exp-board`（原始碼 `/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board`）。
+- GUI：左側欄(工作區清單上方)看板圖示 → 整頁；看板每 3 秒輪詢，所以**你呼叫完工具後使用者不用做任何事**，最多重新整理一次頁面。
+- 你想確認寫進去了：`board_view { full: true }` 會多印 `depends_on` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
+  依賴一行 `  depends_on: t1-2`；沒有 `detail`／`depends_on` 的節點就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
+  最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
+- **狀態歷史（events）沒有工具能讀**：`board_view` 看不到，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。
+- 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
+  - `board_add_track` → `Created track4 — <name>` ＋ `Board: … nodes (…)`
+  - `board_add_node` → 該節點一行 `- status  id Title — summary → next` ＋ **全板**統計 `Board: N nodes (…)`
+  - `board_update` / `board_edit` → 該節點一行 ＋ **該 track** 統計 `Track: <name> — N nodes (…)`（warning 接在這行後面）
+  - `board_delete` → `Deleted track4 — <name> (3 nodes)`（單數 `(1 node)`；或 `Deleted t4-1 Title from <track>`）＋
+    可能多兩行 `Removed N history entries for its nodes.` / `Removed 1 history entry for t4-1.` 與 `Dropped 1 depends_on reference to its nodes.` ＋ `Board: …`

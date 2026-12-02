@@ -1,0 +1,2993 @@
+/**
+ * Client half of dsh-exp-board.
+ *
+ * Renders the agent-maintained experiment board (tracks → nodes with status,
+ * summary and next step) as a live flow graph in the right sidebar. Data comes
+ * from the same-origin route registered by index.js (GET /exp-board/state).
+ *
+ * Plain browser JavaScript in the module-loader factory form: no JSX and no
+ * module imports; React comes from the page's module table.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-exp-board',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    /** Locale namespace for this plugin's own UI strings. */
+    const NS = 'exp-board';
+
+    /** Left-rail entry id; the same id keys the central page it opens. */
+    const PANEL_ID = 'exp-board';
+
+    /** Same-origin route registered by the Host half. */
+    const ROUTE = '/exp-board/state';
+
+    /** Poll cadence while the window is visible. */
+    const POLL_MS = 3_000;
+
+    /** Slower cadence while the window is hidden, so a docked tab stays warm. */
+    const POLL_HIDDEN_MS = 15_000;
+
+    /** Give up on one request after this long, so polling never wedges. */
+    const FETCH_TIMEOUT_MS = 8_000;
+
+    /** A board nobody wrote for this long is called out as stale. */
+    const STALE_MS = 10 * 60_000;
+
+    /** Width of one level column of the track graph, in CSS pixels. */
+    const COLUMN_WIDTH = 332;
+
+    /** Horizontal space between two level columns, wide enough to route edges. */
+    const COLUMN_GAP = 44;
+    const MINI_COLUMN_WIDTH = 240;
+    const MINI_GAP = 30;
+
+    /** Single-line budgets for a node tile, so a long summary cannot widen it. */
+    const TILE_TITLE_MAX = 312;
+    const TILE_SUMMARY_MAX = 376;
+
+    /** Edge stroke width; the colour comes from the theme's tertiary label. */
+    const EDGE_WIDTH = 2;
+
+    /** Events shown on the track / node pages, newest first. */
+    const HISTORY_LIMIT = 30;
+
+    /** Relative times repaint on this cadence even when no poll lands. */
+    const CLOCK_MS = 5_000;
+
+    /** Text-size presets: compact fits more tracks on one screen, large is easiest to read. */
+    const DENSITIES = [
+      { id: 'compact', scale: 0.9 },
+      { id: 'standard', scale: 1 },
+      { id: 'large', scale: 1.25 },
+    ];
+
+    /** localStorage key remembering the chosen text size. */
+    const DENSITY_KEY = 'exp-board-density';
+
+    function readDensity() {
+      let stored = '';
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) stored = localStorage.getItem(DENSITY_KEY) || '';
+      } catch (error) {
+        stored = '';
+      }
+      const index = DENSITIES.findIndex((entry) => entry.id === stored);
+      return index >= 0 ? index : 1;
+    }
+
+    function writeDensity(index) {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          localStorage.setItem(DENSITY_KEY, DENSITIES[index] ? DENSITIES[index].id : 'standard');
+        }
+      } catch (error) {
+        /* the board still works without persistence */
+      }
+    }
+
+    /** The four board statuses, in legend order. */
+    const STATUSES = ['done', 'active', 'blocked', 'todo'];
+
+    const DICT = {
+      en: {
+        'meta.title': 'Experiment Board',
+        'meta.description':
+          'Agent-maintained experiment board: tracks and nodes with status, summary and next step, rendered as a live flow graph on its own page opened from the left sidebar.',
+        title: 'Experiment Board',
+        guide: 'Tracks and nodes the agent keeps up to date: status, one-line summary and next step.',
+        back_to_chat: 'Back to chat',
+        panel_label: 'Experiment Board',
+        loading: 'Loading…',
+        refresh: 'Refresh',
+        filter_all: 'Filter: All',
+        filter_actionable: 'Actionable only',
+        filter_hint: 'Show only active and blocked nodes in full strength',
+        density: 'Text size',
+        density_compact: 'Compact',
+        density_standard: 'Standard',
+        density_large: 'Large',
+        density_hint: 'Compact fits more of the board on screen; Large is easiest to read',
+        collapse_track: 'Collapse this track',
+        collapse_group: 'Collapse group',
+        expand_group: 'Expand group',
+        ungrouped: 'Ungrouped',
+        expand_track: 'Expand this track',
+        collapsed_groups: '{n} nodes hidden',
+        collapse_all: 'Collapse all',
+        expand_all: 'Expand all',
+        updated_ago: 'Updated {age}',
+        stale: 'stale',
+        stale_hint: 'The board has not been written for over 10 minutes',
+        just_now: 'just now',
+        seconds_ago: '{n}s ago',
+        minutes_ago: '{n}m ago',
+        hours_ago: '{n}h ago',
+        days_ago: '{n}d ago',
+        status_done: 'Done',
+        status_active: 'Active',
+        status_blocked: 'Blocked',
+        status_todo: 'Todo',
+        goal: 'Goal',
+        board_title_default: 'Research Tracks',
+        node_one: '{n} node',
+        node_count: '{n} nodes',
+        empty_title: 'No tracks on the board yet',
+        empty_body:
+          'The agent adds tracks and nodes while it works; this panel only renders what the board file contains.',
+        empty_track: 'No nodes in this track yet',
+        empty_hint_label: 'Tool calls:',
+        empty_hint_1: 'board_add_track { name: "Track 1", goal: "…" }',
+        empty_hint_2: 'board_add_node { track: "track1", title: "Data Prep", status: "active" }',
+        error_unreachable: 'Could not reach the board service — {message}',
+        error_board: 'The board file could not be read — {message}',
+        error_generic: 'The board request failed.',
+        error_timeout: 'The board request timed out',
+        no_summary: 'No summary yet.',
+        no_next: 'No next step recorded.',
+        depends_on: 'Depends on {ids}',
+        untitled_track: '(untitled track)',
+        untitled_node: '(untitled node)',
+        crumb_board: 'Board',
+        back: 'Back',
+        open_track: 'Open track page — {name}',
+        open_node: 'Open node page — {title}',
+        branch_map: 'Dependency map',
+        focus_hint: 'Latest done → current work',
+        show_all_nodes: 'Show all {n} nodes',
+        focus_only: 'Only latest done → current',
+        expand_node: 'Expand card — {title}',
+        collapse_node: 'Collapse card — {title}',
+        collapse_node_short: 'collapse',
+        open_detail: 'Open node page',
+        detail_heading: 'Detail',
+        detail_empty: 'No detail recorded yet — the agent fills this with board_update { detail }.',
+        detail_badge: 'detail',
+        detail_chars: '{n} / 4000 characters',
+        nodes_heading: 'Nodes',
+        track_one: '1 track',
+        track_count: '{n} tracks',
+        map_hint: 'Click a card for its full text, or open its detail page.',
+        history_heading: 'History',
+        history_empty_track: 'No status changes recorded in this track yet.',
+        history_empty_node: 'No status changes recorded for this node yet.',
+        history_dwell: 'dwell {age}',
+        created_ago: 'created {age}',
+        next_blocker: 'Next / blocker',
+        depends_on_heading: 'Depends on',
+        blocks_heading: 'Blocks',
+        depends_none: 'Nothing — this node starts from scratch.',
+        blocks_none: 'Nothing yet.',
+        node_meta: '{id} · {updated}',
+      },
+      zh: {
+        'meta.title': '實驗看板',
+        'meta.description':
+          '由 Agent 維護的實驗看板：以 track 與節點記錄狀態、摘要與下一步，並從左側欄開啟成完整頁面呈現即時流程圖。',
+        title: '實驗看板',
+        guide: 'Agent 持續更新的 track 與節點：狀態、一句話摘要與下一步。',
+        back_to_chat: '回到對話',
+        panel_label: '實驗看板',
+        loading: '載入中…',
+        refresh: '重新整理',
+        filter_all: '篩選：全部',
+        filter_actionable: '只看待處理',
+        filter_hint: '僅以正常亮度顯示 active 與 blocked 節點',
+        density: '字級',
+        density_compact: '緊湊',
+        density_standard: '標準',
+        density_large: '大',
+        density_hint: '緊湊可以在一螢幕塞下更多看板；大字最好讀',
+        collapse_track: '收合這條 track',
+        collapse_group: '收合分組',
+        expand_group: '展開分組',
+        ungrouped: '未分組',
+        expand_track: '展開這條 track',
+        collapsed_groups: '收合中，共 {n} 個節點',
+        collapse_all: '全部收合',
+        expand_all: '全部展開',
+        updated_ago: '更新於 {age}',
+        stale: '已過期',
+        stale_hint: '看板超過 10 分鐘沒有寫入',
+        just_now: '剛剛',
+        seconds_ago: '{n} 秒前',
+        minutes_ago: '{n} 分鐘前',
+        hours_ago: '{n} 小時前',
+        days_ago: '{n} 天前',
+        status_done: '完成',
+        status_active: '進行中',
+        status_blocked: '受阻',
+        status_todo: '待辦',
+        goal: '目標',
+        board_title_default: '研究進度',
+        node_one: '{n} 個節點',
+        node_count: '{n} 個節點',
+        empty_title: '看板目前沒有任何 track',
+        empty_body: 'Agent 會在推進工作時新增 track 與節點；這個面板只渲染看板檔案裡的內容。',
+        empty_track: '這個 track 尚無節點',
+        empty_hint_label: '工具呼叫：',
+        empty_hint_1: 'board_add_track { name: "Track 1", goal: "…" }',
+        empty_hint_2: 'board_add_node { track: "track1", title: "Data Prep", status: "active" }',
+        error_unreachable: '無法連線到看板服務 — {message}',
+        error_board: '看板檔案讀取失敗 — {message}',
+        error_generic: '看板請求失敗。',
+        error_timeout: '看板請求逾時',
+        no_summary: '尚無摘要。',
+        no_next: '尚未記錄下一步。',
+        depends_on: '依賴 {ids}',
+        untitled_track: '（未命名 track）',
+        untitled_node: '（未命名節點）',
+        crumb_board: '看板',
+        back: '返回',
+        open_track: '開啟 track 頁面 — {name}',
+        open_node: '開啟節點頁面 — {title}',
+        branch_map: '依賴關係圖',
+        focus_hint: '最近完成 → 目前進行',
+        show_all_nodes: '顯示全部 {n} 個節點',
+        focus_only: '只看最近完成 → 目前進行',
+        expand_node: '展開卡片 — {title}',
+        collapse_node: '收合卡片 — {title}',
+        collapse_node_short: '收合',
+        open_detail: '開啟節點頁',
+        detail_heading: '詳細內容',
+        detail_empty: '這個節點還沒有詳細內容 — agent 會用 board_update { detail } 補上。',
+        detail_badge: '詳細',
+        detail_chars: '{n} / 4000 字元',
+        nodes_heading: '節點',
+        track_one: '1 條線',
+        track_count: '{n} 條線',
+        map_hint: '點卡片看完整內容，或進入詳細頁。',
+        history_heading: '歷史',
+        history_empty_track: '這條 track 尚無狀態變更紀錄。',
+        history_empty_node: '這個節點尚無狀態變更紀錄。',
+        history_dwell: '停留 {age}',
+        created_ago: '建立於 {age}',
+        next_blocker: '下一步 / 阻礙',
+        depends_on_heading: '依賴',
+        blocks_heading: '被依賴',
+        depends_none: '沒有依賴 — 從頭開始。',
+        blocks_none: '目前沒有。',
+        node_meta: '{id} · {updated}',
+      },
+    };
+
+    /** Theme tokens: the panel inherits the active Harness theme. */
+    const T = {
+      bg: 'var(--dsw-alias-bg-layer-2, #ffffff)',
+      sunken: 'var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14))',
+      border: 'var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.12))',
+      text: 'var(--dsw-alias-label-primary, #1f2328)',
+      text2: 'var(--dsw-alias-label-secondary, #57606a)',
+      text3: 'var(--dsw-alias-label-tertiary, #6e7781)',
+      green: 'var(--dsw-static-green-500, #22c55e)',
+      blue: 'var(--dsw-static-blue-500, #3b82f6)',
+      red: 'var(--dsw-static-red-500, #ef4444)',
+      onSolid: 'var(--dsw-static-neutral-bluish-00, #ffffff)',
+    };
+
+    const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    const NUM = { fontVariantNumeric: 'tabular-nums' };
+
+    /** Generated, unique class prefix so the injected sheet cannot collide. */
+    const PREFIX = `exb-${Math.random().toString(36).slice(2, 8)}`;
+
+    /** One small stylesheet for the states inline styles cannot express. */
+    const CSS = [
+      `.${PREFIX}-node:hover { filter: brightness(1.06); }`,
+      `.${PREFIX}-node-expanded { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); }`,
+      `.${PREFIX}-node:focus-visible { outline: 2px solid var(--dsw-alias-label-primary, rgba(31, 35, 40, 0.95)); outline-offset: 2px; }`,
+      `.${PREFIX}-pulse { animation: ${PREFIX}-pulse 2.4s ease-in-out infinite; }`,
+      `@keyframes ${PREFIX}-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.74; } }`,
+      `.${PREFIX}-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }`,
+      `.${PREFIX}-wrap { overflow-wrap: anywhere; }`,
+      `.${PREFIX}-link:hover { text-decoration: underline; }`,
+      `.${PREFIX}-error { background: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14)); }`,
+      `@supports (background: color-mix(in srgb, currentColor 10%, transparent)) { .${PREFIX}-error { background: color-mix(in srgb, var(--dsw-static-red-500, rgba(239, 68, 68, 1)) 12%, transparent); } }`,
+      `.${PREFIX}-root { scrollbar-width: thin; scrollbar-color: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.3)) transparent; }`,
+      `.${PREFIX}-root::-webkit-scrollbar { width: 8px; }`,
+      `.${PREFIX}-root::-webkit-scrollbar-thumb { background: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.3)); border-radius: 4px; }`,
+      `@media (prefers-reduced-motion: reduce) { .${PREFIX}-pulse { animation: none; } }`,
+    ].join('\n');
+
+    /** Append the stylesheet exactly once; returns a disposer for plugin unload. */
+    function injectStyles() {
+      if (typeof document === 'undefined' || !document.head) return undefined;
+      const id = `${PREFIX}-style`;
+      if (!document.getElementById(id)) {
+        const el = document.createElement('style');
+        el.id = id;
+        el.textContent = CSS;
+        document.head.appendChild(el);
+      }
+      return () => {
+        const el = document.getElementById(id);
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+      };
+    }
+
+    function tpl(textValue, values) {
+      let out = textValue;
+      Object.keys(values).forEach((key) => {
+        out = out.split(`{${key}}`).join(String(values[key]));
+      });
+      return out;
+    }
+
+    function text(value) {
+      return typeof value === 'string' ? value : '';
+    }
+
+    function list(value) {
+      return Array.isArray(value) ? value : [];
+    }
+
+    function record(value) {
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    }
+
+    /** Finite numbers only; every count in the payload may be missing. */
+    function num(value) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    }
+
+    function numOr(value, fallback) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    }
+
+    function normalizeStatus(value) {
+      const status = text(value);
+      return STATUSES.indexOf(status) >= 0 ? status : 'todo';
+    }
+
+    /** Solid fill for the three actionable states, a quiet chip for todo. */
+    function statusStyle(status) {
+      if (status === 'done') return { background: T.green, borderColor: T.green, color: T.onSolid };
+      if (status === 'active') return { background: T.blue, borderColor: T.blue, color: T.onSolid };
+      if (status === 'blocked') return { background: T.red, borderColor: T.red, color: T.onSolid };
+      return { background: T.sunken, borderColor: T.border, color: T.text2 };
+    }
+
+    function statusColor(status) {
+      if (status === 'done') return T.green;
+      if (status === 'active') return T.blue;
+      if (status === 'blocked') return T.red;
+      return T.text3;
+    }
+
+    function statusWord(t, status) {
+      return t(`status_${status}`);
+    }
+
+    /**
+     * One "Depends on / Blocks" row inside the read panel: the arrow is easy to
+     * miss in a wide graph, so the panel states the relation in words too.
+     */
+    function chipRow(labelKey, links) {
+      return h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+        h('span', { style: metaLabelStyle() }, translateTop(labelKey)),
+        links.map((link, index) =>
+          h(
+            'span',
+            {
+              key: `${link.id}-${index}`,
+              title: link.title,
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                maxWidth: 220,
+                padding: '2px 7px',
+                borderRadius: 999,
+                border: `1px solid ${T.border}`,
+                background: T.bg,
+                fontSize: fs('meta'),
+                color: T.text,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              },
+            },
+            h('span', { style: dotStyle(statusColor(link.status)), 'aria-hidden': 'true' }),
+            h('span', { style: { fontFamily: MONO, color: T.text3 } }, link.id),
+            link.title ? h('span', { style: { color: T.text2 } }, link.title) : null,
+          ),
+        ),
+      );
+    }
+
+    function dotStyle(color) {
+      return { width: 8, height: 8, borderRadius: 4, background: color, flexShrink: 0, display: 'inline-block' };
+    }
+
+    /** Whole-unit relative time for a non-negative millisecond gap; '' when unknown. */
+    function ageText(ms, t) {
+      if (!Number.isFinite(ms) || ms < 0) return '';
+      const seconds = Math.round(ms / 1000);
+      if (seconds < 5) return t('just_now');
+      if (seconds < 60) return tpl(t('seconds_ago'), { n: seconds });
+      const minutes = Math.round(seconds / 60);
+      if (minutes < 60) return tpl(t('minutes_ago'), { n: minutes });
+      const hours = Math.round(minutes / 60);
+      if (hours < 24) return tpl(t('hours_ago'), { n: hours });
+      return tpl(t('days_ago'), { n: Math.round(hours / 24) });
+    }
+
+    /** Age in milliseconds of an ISO timestamp, or null when it cannot be parsed. */
+    function ageOf(iso, now) {
+      const ms = Date.parse(text(iso));
+      return Number.isFinite(ms) ? Math.max(0, now - ms) : null;
+    }
+
+    function boardOf(payload) {
+      return record(payload && payload.board) || {};
+    }
+
+    function tracksOf(board) {
+      return list(board && board.tracks).filter(record);
+    }
+
+    function nodesOf(track) {
+      return list(track && track.nodes).filter(record);
+    }
+
+    function countsOf(payload, board) {
+      const out = { done: 0, active: 0, blocked: 0, todo: 0 };
+      let seen = 0;
+      tracksOf(board).forEach((track) => {
+        nodesOf(track).forEach((node) => {
+          out[normalizeStatus(node.status)] += 1;
+          seen += 1;
+        });
+      });
+      if (seen === 0) {
+        // An empty board still carries Host-side totals worth showing verbatim.
+        const given = record(payload && payload.counts) || {};
+        STATUSES.forEach((status) => {
+          out[status] = numOr(given[status], 0);
+        });
+      }
+      return out;
+    }
+
+    /**
+     * Incoming edges per node, in render order.
+     * Explicit `depends_on` decides; without it each node depends on the one
+     * before it. Dangling and cross-track ids are dropped so no arrow is drawn
+     * to a pill that is not on screen, and a node never depends on itself.
+     */
+    function edgesOf(nodes) {
+      const byId = Object.create(null);
+      nodes.forEach((node) => {
+        const id = text(node.id);
+        if (id) byId[id] = node;
+      });
+      return nodes.map((node, index) => {
+        const explicit = Array.isArray(node.depends_on)
+          ? node.depends_on.filter((id) => typeof id === 'string' && id !== node.id && byId[id])
+          : null;
+        if (explicit !== null) return explicit;
+        const previous = index > 0 ? text(nodes[index - 1].id) : '';
+        return previous && previous !== text(node.id) ? [previous] : [];
+      });
+    }
+
+    /**
+     * Layered DAG for one track. `level(node)` is the longest path from any
+     * root, so a diamond or a fan-out keeps its shape instead of collapsing
+     * into a row. Pure: ragged data (missing ids, duplicate ids, cycles,
+     * dangling or cross-track depends_on) degrades to something renderable.
+     */
+    function graphOf(nodes, edges) {
+      const ids = nodes.map((node) => text(node.id));
+      const indexById = Object.create(null);
+      ids.forEach((id, index) => {
+        if (id && !(id in indexById)) indexById[id] = index;
+      });
+
+      const incoming = nodes.map(() => []);
+      const pairs = [];
+      const seen = Object.create(null);
+      edges.forEach((list_, target) => {
+        list(list_).forEach((id) => {
+          const source = indexById[text(id)];
+          if (source === undefined || source === target) return;
+          const key = `${source}>${target}`;
+          if (seen[key]) return;
+          seen[key] = true;
+          incoming[target].push(source);
+          pairs.push([source, target]);
+        });
+      });
+
+      // Longest-path relaxation. Capped growth makes a cycle settle instead of
+      // looping, and the pass count bounds the work on a malformed board.
+      const levels = nodes.map(() => 0);
+      const rounds = Math.min(nodes.length, 64) + 1;
+      for (let round = 0; round < rounds; round += 1) {
+        let changed = false;
+        incoming.forEach((sources, target) => {
+          sources.forEach((source) => {
+            const candidate = levels[source] + 1;
+            if (candidate > levels[target] && candidate < nodes.length) {
+              levels[target] = candidate;
+              changed = true;
+            }
+          });
+        });
+        if (!changed) break;
+      }
+
+      const columns = [];
+      levels.forEach((level, index) => {
+        const column = columns.find((entry) => entry.level === level);
+        if (column) column.items.push(index);
+        else columns.push({ level, items: [index] });
+      });
+      columns.sort((left, right) => left.level - right.level);
+      return { levels, columns, pairs };
+    }
+
+    /**
+     * One type scale for the whole board: four sizes, nothing in between.
+     * `scaleNow` is the text-size preset in force; BoardPanel sets it before it
+     * builds its element tree, so every nested component reads the same scale.
+     */
+    const TYPE = { meta: 11.5, body: 13, title: 15, heading: 18 };
+    let scaleNow = 1;
+    function fs(level) {
+      const size = TYPE[level] ? TYPE[level] : TYPE.body;
+      return Math.round(size * scaleNow * 10) / 10;
+    }
+
+    /** Two decimal-free pixels are plenty for an edge path. */
+    function px(value) {
+      return Math.round(value * 10) / 10;
+    }
+
+    /**
+     * Cubic from a source tile's right edge to a target's left. Returns null for
+     * a degenerate pair (a backward or same-column edge from malformed data):
+     * a curve with negative coordinates would be worse than no curve.
+     */
+    function edgeGeometry(sourceRect, targetRect, origin) {
+      const x1 = sourceRect.right - origin.left + 2;
+      const y1 = sourceRect.top - origin.top + sourceRect.height / 2;
+      const x2 = targetRect.left - origin.left - 7;
+      const y2 = targetRect.top - origin.top + targetRect.height / 2;
+      if (x2 - x1 < 8) return null;
+      const bend = Math.max(18, (x2 - x1) / 2);
+      return {
+        d: `M ${px(x1)} ${px(y1)} C ${px(x1 + bend)} ${px(y1)}, ${px(x2 - bend)} ${px(y2)}, ${px(x2)} ${px(y2)}`,
+        arrow: `M ${px(x2 + 1)} ${px(y2)} L ${px(x2 - 8)} ${px(y2 - 5.5)} L ${px(x2 - 5.5)} ${px(y2)} L ${px(x2 - 8)} ${px(y2 + 5.5)} Z`,
+      };
+    }
+
+    function edgeGeometryVertical(sourceRect, targetRect, origin) {
+      const x1 = sourceRect.left - origin.left + sourceRect.width / 2;
+      const y1 = sourceRect.bottom - origin.top + 3;
+      const x2 = targetRect.left - origin.left + targetRect.width / 2;
+      const y2 = targetRect.top - origin.top - 8;
+      if (y2 - y1 < 6) return null;
+      const bend = Math.max(10, (y2 - y1) / 2);
+      return {
+        d: `M ${px(x1)} ${px(y1)} C ${px(x1)} ${px(y1 + bend)}, ${px(x2)} ${px(y2 - bend)}, ${px(x2)} ${px(y2)}`,
+        arrow: `M ${px(x2)} ${px(y2 + 2)} L ${px(x2 - 5.5)} ${px(y2 - 8)} L ${px(x2 + 5.5)} ${px(y2 - 8)} Z`,
+      };
+    }
+
+    function sameEdges(left, right) {
+      if (!Array.isArray(left) || !Array.isArray(right)) return false;
+      if (left.length !== right.length) return false;
+      for (let index = 0; index < left.length; index += 1) {
+        if (left[index].d !== right[index].d) return false;
+      }
+      return true;
+    }
+
+    /**
+     * Edge paths measured from the live DOM. Anything unmeasurable is simply
+     * left out: the layer never throws and never draws a guessed arrow.
+     */
+    function useEdgePaths(wrapRef, tileRefs, pairs, signature, vertical) {
+      const [paths, setPaths] = React.useState([]);
+
+      React.useEffect(() => {
+        let frame = 0;
+        let disposed = false;
+        const measure = () => {
+          if (disposed) return;
+          const wrap = wrapRef.current;
+          if (!wrap || typeof wrap.getBoundingClientRect !== 'function') {
+            setPaths((previous) => (Array.isArray(previous) && previous.length === 0 ? previous : []));
+            return;
+          }
+          const origin = wrap.getBoundingClientRect();
+          if (!(origin.width > 0) || !(origin.height > 0)) {
+            setPaths((previous) => (Array.isArray(previous) && previous.length === 0 ? previous : []));
+            return;
+          }
+          const next = [];
+          pairs.forEach((pair) => {
+            const source = tileRefs.current[pair[0]];
+            const target = tileRefs.current[pair[1]];
+            if (!source || !target) return;
+            if (typeof source.getBoundingClientRect !== 'function') return;
+            if (typeof target.getBoundingClientRect !== 'function') return;
+            const a = source.getBoundingClientRect();
+            const b = target.getBoundingClientRect();
+            if (!(a.width > 0) || !(b.width > 0)) return;
+            const geometry = vertical ? edgeGeometryVertical(a, b, origin) : edgeGeometry(a, b, origin);
+            if (!geometry) return;
+            next.push({ key: `${pair[0]}>${pair[1]}`, from: pair[0], ...geometry });
+          });
+          setPaths((previous) => (sameEdges(previous, next) ? previous : next));
+        };
+        const schedule = () => {
+          if (frame || disposed) return;
+          if (typeof requestAnimationFrame === 'function') {
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              measure();
+            });
+          } else {
+            measure();
+          }
+        };
+
+        measure();
+
+        let observer = null;
+        if (typeof ResizeObserver === 'function' && wrapRef.current) {
+          try {
+            observer = new ResizeObserver(schedule);
+            observer.observe(wrapRef.current);
+            Object.keys(tileRefs.current).forEach((key) => {
+              const tile = tileRefs.current[key];
+              if (tile && typeof tile === 'object') {
+                try {
+                  observer.observe(tile);
+                } catch (error) {
+                  /* a tile the observer refuses is simply not watched */
+                }
+              }
+            });
+          } catch (error) {
+            observer = null;
+          }
+        }
+        const hasWindow = typeof window !== 'undefined' && window && typeof window.addEventListener === 'function';
+        if (hasWindow) window.addEventListener('resize', schedule);
+
+        return () => {
+          disposed = true;
+          if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+          if (observer && typeof observer.disconnect === 'function') observer.disconnect();
+          if (hasWindow) window.removeEventListener('resize', schedule);
+        };
+      }, [signature]);
+
+      return paths;
+    }
+
+    /**
+     * Dependency arrows are the only thing that says "these two cards are
+     * connected", so they are drawn in the source node's status colour, two
+     * pixels wide, at full opacity, with a filled 9 px head — a pale hairline
+     * is invisible against the borders it runs next to.
+     */
+    const EDGE_COLOR = {
+      done: 'var(--dsw-static-green-600, #16a34a)',
+      active: 'var(--dsw-static-blue-600, #2563eb)',
+      blocked: 'var(--dsw-static-red-600, #dc2626)',
+      todo: 'var(--dsw-alias-label-tertiary, #6e7781)',
+    };
+
+    function EdgeLayer(props) {
+      const opacity = props.dimmed ? 0.32 : 1;
+      const statusOf = props.statusOf || {};
+      const children = [];
+      list(props.edges).forEach((edge) => {
+        const stroke = EDGE_COLOR[statusOf[edge.from]] || EDGE_COLOR.todo;
+        children.push(
+          h('path', {
+            key: `edge-${edge.key}`,
+            d: edge.d,
+            fill: 'none',
+            stroke,
+            strokeWidth: EDGE_WIDTH,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            opacity,
+          }),
+        );
+        children.push(h('path', { key: `arrow-${edge.key}`, d: edge.arrow, fill: stroke, opacity }));
+      });
+      return h(
+        'svg',
+        {
+          'aria-hidden': 'true',
+          style: {
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            zIndex: 0,
+            width: '100%',
+            height: '100%',
+            pointerEvents: 'none',
+            overflow: 'visible',
+          },
+        },
+        children,
+      );
+    }
+
+    function useNow(intervalMs) {
+      const [now, setNow] = React.useState(() => Date.now());
+      React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), intervalMs);
+        return () => clearInterval(timer);
+      }, [intervalMs]);
+      return now;
+    }
+
+    function buttonStyle(active) {
+      return {
+        font: 'inherit',
+        fontSize: fs('meta'),
+        lineHeight: '18px',
+        padding: '2px 8px',
+        borderRadius: 6,
+        border: `1px solid ${active ? T.text2 : T.border}`,
+        background: active ? T.sunken : 'transparent',
+        color: active ? T.text : T.text2,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      };
+    }
+
+    function metaLabelStyle() {
+      return { fontSize: fs('meta'), letterSpacing: '0.05em', textTransform: 'uppercase', color: T.text2 };
+    }
+
+    /** Shared connected-graph glyph; the guide entry supplies the label. */
+    function BoardIcon(props) {
+      const size = (props && props.size) || 16;
+      const className = props && props.className;
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          className,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        h('rect', { x: 1.25, y: 2.25, width: 4.5, height: 4.5, rx: 1 }),
+        h('rect', { x: 1.25, y: 9.25, width: 4.5, height: 4.5, rx: 1 }),
+        h('rect', { x: 10.25, y: 5.75, width: 4.5, height: 4.5, rx: 1 }),
+        h('path', { d: 'M5.75 4.5h2.25v3.5h2.25M5.75 11.5h2.25V8h2.25' }),
+      );
+    }
+
+    /**
+     * One node tile inside a level column. Solid status fills carry white text,
+     * so the summary uses the on-solid colour rather than the muted secondary
+     * grey (grey on green/blue/red is what made the board hard to read). Clicking
+     * the tile opens the wider read panel below that track's graph.
+     */
+    function NodePill(props) {
+      const t = props.t;
+      const node = props.node;
+      const scale = props.scale || 1;
+      const px = (value) => Math.round(value * scale * 10) / 10;
+      const status = normalizeStatus(node.status);
+      const title = text(node.title) || text(node.id) || t('untitled_node');
+      const body = text(node.summary);
+      const nodeId = text(node.id);
+      const statusText = statusWord(t, status);
+      const label = body ? `${title} — ${body}` : `${title} — ${statusText}`;
+      const dim = props.dimmed && status !== 'active' && status !== 'blocked';
+      const style = statusStyle(status);
+      const expanded = Boolean(props.expanded);
+      const solid = status !== 'todo';
+      const soft = solid ? T.onSolid : T.text2;
+      const ellipsis = {
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+      };
+
+      const toggle = (event) => {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        props.onToggle();
+      };
+
+      return h(
+        'div',
+        {
+          ref: props.nodeRef,
+          role: 'button',
+          tabIndex: 0,
+          onClick: toggle,
+          onKeyDown: (event) => {
+            if (!event) return;
+            const key = event.key;
+            if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              toggle(event);
+            }
+          },
+          title: expanded
+            ? tpl(t('collapse_node'), { title })
+            : tpl(t('expand_node'), { title }),
+          'aria-label': expanded
+            ? tpl(t('collapse_node'), { title })
+            : tpl(t('expand_node'), { title }),
+          'aria-expanded': expanded ? 'true' : 'false',
+          className: `${PREFIX}-node${status === 'active' || status === 'blocked' ? ` ${PREFIX}-pulse` : ''}${expanded ? ` ${PREFIX}-node-expanded` : ''}`,
+          style: {
+            font: 'inherit',
+            display: 'block',
+            boxSizing: 'border-box',
+            width: '100%',
+            minWidth: 0,
+            textAlign: 'left',
+            padding: '7px 10px 8px',
+            borderRadius: 7,
+            border: `${expanded ? 2 : 1}px solid ${expanded ? soft : style.borderColor}`,
+            background: style.background,
+            color: style.color,
+            cursor: 'pointer',
+            opacity: dim ? 0.3 : 1,
+            transition: 'opacity 120ms ease',
+            overflow: 'hidden',
+          },
+        },
+        nodeId
+          ? h(
+              'div',
+              {
+                style: {
+                  fontFamily: MONO,
+                  fontSize: fs('meta'),
+                  lineHeight: `${px(14)}px`,
+                  opacity: 0.8,
+                  ...ellipsis,
+                },
+              },
+              nodeId,
+            )
+          : null,
+        h(
+          'div',
+          {
+            style: {
+              fontSize: fs('title'),
+              fontWeight: 600,
+              lineHeight: `${px(20)}px`,
+              marginTop: 2,
+              maxWidth: TILE_TITLE_MAX,
+              ...ellipsis,
+            },
+          },
+          title,
+        ),
+        body
+          ? h(
+              'div',
+              {
+                style: {
+                  fontSize: fs('body'),
+                  lineHeight: `${px(18)}px`,
+                  color: soft,
+                  opacity: 0.92,
+                  marginTop: 3,
+                  maxWidth: TILE_SUMMARY_MAX,
+                  ...ellipsis,
+                },
+              },
+              body,
+            )
+          : null,
+      );
+    }
+
+    /**
+     * The read panel a clicked tile opens: full-width inside that track's card,
+     * so the text can wrap and grow without widening the graph columns (widening
+     * them forced a horizontal scroll). Summary and next step are shown in full.
+     */
+    function NodePeek(props) {
+      const t = props.t;
+      const node = props.node;
+      const dependsLinks = list(props.dependsLinks);
+      const blocksLinks = list(props.blocksLinks);
+      const scale = props.scale || 1;
+      const px = (value) => Math.round(value * scale * 10) / 10;
+      const status = normalizeStatus(node.status);
+      const style = statusStyle(status);
+      const title = text(node.title) || text(node.id) || t('untitled_node');
+      const body = text(node.summary);
+      const next = text(node.next);
+      const wrap = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
+
+      return h(
+        'section',
+        {
+          'aria-label': tpl(t('open_node'), { title }),
+          style: {
+            position: 'relative',
+            zIndex: 2,
+            marginTop: 9,
+            padding: '11px 13px 12px',
+            borderRadius: 8,
+            border: `1px solid ${T.border}`,
+            background: T.sunken,
+            boxShadow: '0 6px 18px rgba(0, 0, 0, 0.12)',
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 } },
+          h('span', { style: dotStyle(style.background), 'aria-hidden': 'true' }),
+          h('span', { style: { fontSize: fs('body'), fontWeight: 600, color: T.text2 } }, statusWord(t, status)),
+          text(node.id)
+            ? h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, text(node.id))
+            : null,
+          h('span', { style: { flex: 1 } }),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: props.onCollapse,
+              className: `${PREFIX}-link`,
+              style: {
+                font: 'inherit',
+                fontSize: fs('meta'),
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                color: T.text3,
+                cursor: 'pointer',
+              },
+            },
+            t('collapse_node_short'),
+          ),
+        ),
+        h('div', { style: { fontSize: fs('heading'), fontWeight: 600, color: T.text, lineHeight: 1.4, ...wrap } }, title),
+        h(
+          'div',
+          {
+            style: {
+              fontSize: fs('title'),
+              lineHeight: 1.65,
+              color: body ? T.text : T.text3,
+              marginTop: 6,
+              ...wrap,
+            },
+          },
+          body || t('no_summary'),
+        ),
+        next
+          ? h(
+              'div',
+              { style: { marginTop: 8, fontSize: fs('body'), lineHeight: 1.6, color: T.text, ...wrap } },
+              h('span', { style: { color: T.text3 } }, `${t('next_blocker')}: `),
+              next,
+            )
+          : null,
+        dependsLinks.length || blocksLinks.length
+          ? h(
+              'div',
+              { style: { marginTop: 9, display: 'grid', gap: 5 } },
+              dependsLinks.length
+                ? chipRow('depends_on_heading', dependsLinks)
+                : null,
+              blocksLinks.length ? chipRow('blocks_heading', blocksLinks) : null,
+            )
+          : null,
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 9 } },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: props.onOpenNode,
+              className: `${PREFIX}-link`,
+              title: tpl(t('open_node'), { title }),
+              style: {
+                font: 'inherit',
+                fontSize: fs('body'),
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                color: T.text2,
+                cursor: 'pointer',
+              },
+            },
+            `${t('open_detail')} \u2192`,
+          ),
+          text(node.updated_at)
+            ? h('span', { style: { fontSize: fs('meta'), color: T.text3 } }, ageText(ageOf(node.updated_at, Date.now()), t))
+            : null,
+        ),
+      );
+    }
+
+    function Legend(props) {
+      const t = props.t;
+      const counts = props.counts;
+      const scale = props.scale || 1;
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: props.inline ? 0 : 10,
+          },
+        },
+        STATUSES.map((status) =>
+          h(
+            'span',
+            {
+              key: status,
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: fs('body'),
+                color: T.text,
+              },
+            },
+            h('span', { style: dotStyle(statusStyle(status).background), 'aria-hidden': 'true' }),
+            statusWord(t, status),
+            h('span', { style: { color: T.text3, ...NUM } }, String(counts[status])),
+          ),
+        ),
+      );
+    }
+
+    /**
+     * One track card: its nodes laid out as a left-to-right layered DAG, with
+     * measured edges behind the tiles so branches and fan-ins stay readable.
+     */
+    function TrackCard(props) {
+      const t = props.t;
+      const scale = props.scale || 1;
+      const px = (value) => Math.round(value * scale * 10) / 10;
+      const track = props.track;
+      const nodes = nodesOf(track);
+      const edges = edgesOf(nodes);
+      const graph = graphOf(nodes, edges);
+      // Keyed by node id because arrows are measured by id (frames re-index).
+      const statusOf = {};
+      nodes.forEach((node) => {
+        const statusId = text(node.id);
+        if (statusId) statusOf[statusId] = normalizeStatus(node.status);
+      });
+      const name = text(track.name) || text(track.id) || t('untitled_track');
+      const goal = text(track.goal);
+      const trackId = text(track.id);
+      const updatedAt = text(props.updatedAt);
+
+      const wrapRef = React.useRef(null);
+      const tileRefs = React.useRef(Object.create(null));
+      const keys = nodes.map((node, index) => text(node.id) || `node-${index}`);
+      const [expandedId, setExpandedId] = React.useState(null);
+      const collapsed = props.collapsed === true;
+      const tally = STATUSES.map((status) => ({
+        id: status,
+        count: nodes.filter((node) => normalizeStatus(node.status) === status).length,
+      })).filter((entry) => entry.count > 0);
+      // A node that left the board (or moved track) simply loses its expansion.
+      const expanded = nodes.some((node) => text(node.id) === expandedId) ? expandedId : null;
+      const expandedNode = expanded ? nodes.find((node) => text(node.id) === expanded) : null;
+      // Arrows are measured by node id, not by array position: a grouped track
+      // re-indexes every frame's nodes, so positions are not comparable.
+      const idPairs = [];
+      edgesOf(nodes).forEach((deps, index) => {
+        deps.forEach((dep) => idPairs.push([text(dep), keys[index]]));
+      });
+      const [collapsedGroups, setCollapsedGroups] = React.useState({});
+      const [collapsedProjects, setCollapsedProjects] = React.useState({});
+      const [showAll, setShowAll] = React.useState(false);
+      const signature = [
+        updatedAt,
+        keys.join(','),
+        idPairs.map((pair) => `${pair[0]}>${pair[1]}`).join(','),
+        expanded || '',
+        JSON.stringify(collapsedGroups),
+        String(nodes.length),
+        showAll ? 'all' : 'focus',
+      ].join('|');
+      const paths = useEdgePaths(wrapRef, tileRefs, idPairs, signature);
+
+      // The panel spells the arrows out: which cards this one waits for and
+      // which cards wait for it, with their titles instead of bare ids.
+      const linkChips = (idList) =>
+        list(idList)
+          .filter((id) => typeof id === 'string' && id)
+          .map((id) => {
+            const hit = nodes.find((node) => text(node.id) === text(id));
+            return {
+              id: text(id),
+              title: hit ? text(hit.title) : '',
+              status: hit ? normalizeStatus(hit.status) : 'todo',
+            };
+          });
+      const dependsLinks = expandedNode ? linkChips(expandedNode.depends_on) : [];
+      const blocksLinks = expanded
+        ? nodes
+            .filter((node) => list(node.depends_on).indexOf(expanded) >= 0)
+            .map((node) => ({
+              id: text(node.id),
+              title: text(node.title),
+              status: normalizeStatus(node.status),
+            }))
+        : [];
+
+      // Grouped cards: nodes sharing a `group` label are drawn inside one frame
+      // with its own header; nodes without a label fall into a trailing
+      // "Ungrouped" frame. Frames are per track and each gets its own DAG
+      // layout, so a group reads as one module of the track.
+      const groupNames = [];
+      nodes.forEach((node) => {
+        const groupName = text(node.group);
+        if (groupName && groupNames.indexOf(groupName) < 0) groupNames.push(groupName);
+      });
+      const hasGroups = groupNames.length > 0;
+      const frames = hasGroups
+        ? groupNames
+            .map((groupName) => ({
+              key: groupName,
+              label: groupName,
+              nodes: nodes.filter((node) => text(node.group) === groupName),
+            }))
+            .concat(
+              nodes.some((node) => !text(node.group))
+                ? [
+                    {
+                      key: '',
+                      label: t('ungrouped'),
+                      nodes: nodes.filter((node) => !text(node.group)),
+                    },
+                  ]
+                : [],
+            )
+        : [{ key: '', label: null, nodes }];
+
+      const frameTally = (frameNodes) =>
+        STATUSES.map((status) => ({
+          id: status,
+          count: frameNodes.filter((node) => normalizeStatus(node.status) === status).length,
+        })).filter((entry) => entry.count > 0);
+
+      // One frame's DAG: levels are computed inside the frame so its branches
+      // stay compact; the arrows themselves are drawn board-wide by tile id.
+      const renderColumns = (frameNodes) => {
+        const frameGraph = graphOf(frameNodes, edgesOf(frameNodes));
+        return frameGraph.columns.map((column) =>
+          h(
+            'div',
+            {
+              key: `level-${column.level}`,
+              'data-level': String(column.level),
+              style: {
+                position: 'relative',
+                zIndex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                flexShrink: 0,
+                width: COLUMN_WIDTH,
+              },
+            },
+            column.items.map((index) => {
+              const node = frameNodes[index];
+              // The arrow layer is keyed by the track-wide tile key, so a nameless
+              // node keeps the same `node-N` fallback here and in `idPairs`.
+              const tileId = keys[nodes.indexOf(node)] || text(node.id);
+              const nodeId = text(node.id);
+              return h(NodePill, {
+                key: `tile-${tileId}`,
+                t,
+                scale,
+                node,
+                nodeRef: (element) => {
+                  if (element) tileRefs.current[tileId] = element;
+                  else delete tileRefs.current[tileId];
+                },
+                dimmed: props.actionableOnly,
+                expanded: nodeId === expanded,
+                onToggle: () => setExpandedId((current) => (current === nodeId ? null : nodeId)),
+              });
+            }),
+          ),
+        );
+      };
+
+      const frameBody = (frameNodes) =>
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'flex-start', gap: COLUMN_GAP } },
+          renderColumns(frameNodes),
+        );
+
+      const renderFrame = (frame) => {
+        const frameCollapsed = collapsedGroups[frame.key] === true;
+        return h(
+          'section',
+          {
+            key: `frame-${frame.key || 'ungrouped'}`,
+            role: 'group',
+            'aria-label': frame.label,
+            'aria-expanded': frameCollapsed ? 'false' : 'true',
+            style: {
+              position: 'relative',
+              zIndex: 1,
+              border: `1px solid ${T.border}`,
+              borderRadius: 10,
+              background: T.sunken,
+              padding: '6px 9px 9px',
+            },
+          },
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+                flexWrap: 'wrap',
+                marginBottom: frameCollapsed ? 0 : 7,
+              },
+            },
+            h(
+              'button',
+              {
+                type: 'button',
+                onClick: () =>
+                  setCollapsedGroups((current) =>
+                    Object.assign({}, current, { [frame.key]: current[frame.key] !== true }),
+                  ),
+                title: frameCollapsed ? t('expand_group') : t('collapse_group'),
+                'aria-label': frameCollapsed ? t('expand_group') : t('collapse_group'),
+                'aria-expanded': frameCollapsed ? 'false' : 'true',
+                className: `${PREFIX}-link`,
+                style: {
+                  font: 'inherit',
+                  fontSize: fs('meta'),
+                  lineHeight: '14px',
+                  background: 'transparent',
+                  border: `1px solid ${T.border}`,
+                  borderRadius: 5,
+                  padding: '0 5px',
+                  color: T.text2,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                },
+              },
+              frameCollapsed ? '\u25b8' : '\u25be',
+            ),
+            h(
+              'span',
+              {
+                className: `${PREFIX}-wrap`,
+                style: { fontSize: fs('meta'), fontWeight: 600, color: T.text2, letterSpacing: '0.04em' },
+              },
+              frame.label,
+            ),
+            h(
+              'span',
+              { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap' } },
+              tpl(t(frame.nodes.length === 1 ? 'node_one' : 'node_count'), { n: frame.nodes.length }),
+            ),
+            h('span', { style: { flex: 1 } }),
+            frameTally(frame.nodes).map((entry) =>
+              h(
+                'span',
+                {
+                  key: `frame-tally-${frame.key}-${entry.id}`,
+                  style: {
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: fs('meta'),
+                    color: T.text2,
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                h('span', { style: dotStyle(statusColor(entry.id)), 'aria-hidden': 'true' }),
+                `${entry.count}`,
+              ),
+            ),
+          ),
+          frameCollapsed ? null : frameBody(frame.nodes),
+        );
+      };
+
+      // Board-level focus: a long track shows only the latest finished stage and
+      // whatever is being worked on now, so the overview stays two layers deep.
+      let lastDone = null;
+      let current = null;
+      nodes.forEach((node) => {
+        if (normalizeStatus(node.status) === 'done') lastDone = node;
+      });
+      nodes.forEach((node) => {
+        if (current) return;
+        if (normalizeStatus(node.status) === 'active') current = node;
+      });
+      if (!current) {
+        nodes.forEach((node) => {
+          if (current) return;
+          if (normalizeStatus(node.status) === 'todo') current = node;
+        });
+      }
+      const focused = [];
+      [lastDone, current].forEach((node) => {
+        if (node && focused.indexOf(node) < 0) focused.push(node);
+      });
+      const focusMode = !showAll && !hasGroups && nodes.length > 2 && focused.length > 0 && focused.length < nodes.length;
+      const focusButton = {
+        font: 'inherit',
+        fontSize: fs('meta'),
+        color: T.text2,
+        background: 'transparent',
+        border: 'none',
+        padding: '2px 0',
+        cursor: 'pointer',
+        textAlign: 'left',
+      };
+
+      const graphArea = focusMode
+        ? h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 7 } },
+            h('div', { style: { ...metaLabelStyle() } }, t('focus_hint')),
+            frameBody(focused),
+            h(
+              'button',
+              {
+                type: 'button',
+                onClick: () => setShowAll(true),
+                'aria-label': tpl(t('show_all_nodes'), { n: nodes.length }),
+                style: focusButton,
+              },
+              tpl(t('show_all_nodes'), { n: nodes.length }),
+            ),
+          )
+        : hasGroups
+        ? h(
+            'div',
+            {
+              'data-groups': String(groupNames.length),
+              style: { display: 'flex', flexDirection: 'column', gap: 10 },
+            },
+            frames.map(renderFrame),
+          )
+        : h(
+            'div',
+            { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            frameBody(nodes),
+            nodes.length > 2
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    onClick: () => setShowAll(false),
+                    'aria-label': t('focus_only'),
+                    style: focusButton,
+                  },
+                  t('focus_only'),
+                )
+              : null,
+          );
+
+      return h(
+        'section',
+        {
+          role: 'group',
+          'aria-label': name,
+          style: {
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            background: T.bg,
+            padding: '12px 14px 13px',
+            marginBottom: 12,
+          },
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            onClick: props.onOpenTrack,
+            title: tpl(t('open_track'), { name }),
+            'aria-label': tpl(t('open_track'), { name }),
+            className: `${PREFIX}-link`,
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              width: '100%',
+              textAlign: 'left',
+              font: 'inherit',
+              background: 'transparent',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              marginBottom: goal ? 2 : 7,
+            },
+          },
+          h(
+            'span',
+            { className: `${PREFIX}-wrap`, style: { fontSize: fs('heading'), fontWeight: 600, color: T.text } },
+            name,
+          ),
+          h('span', { 'aria-hidden': 'true', style: { color: T.text3, fontSize: fs('body') } }, '›'),
+          h(
+            'span',
+            { style: { fontSize: fs('body'), color: T.text3, whiteSpace: 'nowrap' } },
+            tpl(t(nodes.length === 1 ? 'node_one' : 'node_count'), { n: nodes.length }),
+          ),
+          h(
+            'span',
+            { style: { flex: 1 } },
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: (event) => {
+                if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+                props.onToggleCollapse();
+              },
+              title: collapsed ? t('expand_track') : t('collapse_track'),
+              'aria-label': collapsed ? t('expand_track') : t('collapse_track'),
+              'aria-expanded': collapsed ? 'false' : 'true',
+              className: `${PREFIX}-link`,
+              style: {
+                font: 'inherit',
+                fontSize: fs('body'),
+                lineHeight: '16px',
+                background: 'transparent',
+                border: `1px solid ${T.border}`,
+                borderRadius: 5,
+                padding: '0 6px',
+                color: T.text2,
+                cursor: 'pointer',
+                flexShrink: 0,
+              },
+            },
+            collapsed ? '\u25b8' : '\u25be',
+          ),
+        ),
+        collapsed
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 } },
+              h(
+                'span',
+                { style: { fontSize: fs('meta'), color: T.text3 } },
+                tpl(t('collapsed_groups'), { n: nodes.length }),
+              ),
+              tally.map((entry) =>
+                h(
+                  'span',
+                  {
+                    key: `tally-${entry.id}`,
+                    style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: fs('meta'), color: T.text2 },
+                  },
+                  h('span', { style: dotStyle(statusColor(entry.id)), 'aria-hidden': 'true' }),
+                  `${entry.count} ${statusWord(t, entry.id)}`,
+                ),
+              ),
+            )
+          : null,
+        goal
+          ? h(
+              'div',
+              {
+                className: `${PREFIX}-wrap`,
+                style: { fontSize: fs('body'), lineHeight: 1.5, color: T.text2, marginBottom: 9 },
+              },
+              `${t('goal')}: ${goal}`,
+            )
+          : null,
+        collapsed
+          ? null
+          : nodes.length > 0
+          ? h(
+              'div',
+              {
+                'data-edges': String(idPairs.length),
+                style: { position: 'relative', overflowX: 'auto', overflowY: 'hidden', marginTop: 2 },
+              },
+              h(
+                'div',
+                {
+                  ref: wrapRef,
+                  style: {
+                    position: 'relative',
+                    display: 'block',
+                    width: 'max-content',
+                    minWidth: '100%',
+                    padding: '2px 2px 6px',
+                  },
+                },
+                h(EdgeLayer, { edges: paths, dimmed: props.actionableOnly, statusOf }),
+                graphArea,
+              ),
+            )
+          : h('div', { style: { fontSize: fs('body'), color: T.text3 } }, t('empty_track')),
+        collapsed || !expandedNode
+          ? null
+          : h(NodePeek, {
+              key: 'peek',
+              t,
+              scale,
+              node: expandedNode,
+              dependsLinks,
+              blocksLinks,
+              onCollapse: () => setExpandedId(null),
+              onOpenNode: () => props.onOpenNode(text(expandedNode.id)),
+            }),
+      );
+    }
+
+    /** Resolve a node id anywhere on the board; null when it is gone. */
+    function findNode(tracks, nodeId) {
+      const wanted = text(nodeId);
+      if (!wanted) return null;
+      let found = null;
+      tracks.some((track) => {
+        return nodesOf(track).some((node) => {
+          if (text(node.id) !== wanted) return false;
+          found = { node, track };
+          return true;
+        });
+      });
+      return found;
+    }
+
+    /** Board-level breadcrumb; every segment but the last navigates. */
+    function Breadcrumb(props) {
+      const t = props.t;
+      const trail = list(props.trail);
+      const items = [];
+      trail.forEach((crumb, index) => {
+        if (index > 0) {
+          items.push(
+            h(
+              'span',
+              { key: `sep-${index}`, 'aria-hidden': 'true', style: { color: T.text3, fontSize: fs('meta') } },
+              '/',
+            ),
+          );
+        }
+        const label = text(crumb && crumb.label) || '—';
+        if (crumb && crumb.onClick) {
+          items.push(
+            h(
+              'button',
+              {
+                key: `crumb-${index}`,
+                type: 'button',
+                onClick: crumb.onClick,
+                title: label,
+                className: `${PREFIX}-link`,
+                style: {
+                  font: 'inherit',
+                  fontSize: fs('body'),
+                  fontWeight: 600,
+                  color: T.text2,
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 240,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                },
+              },
+              label,
+            ),
+          );
+        } else {
+          items.push(
+            h(
+              'span',
+              {
+                key: `crumb-${index}`,
+                'aria-current': 'page',
+                className: `${PREFIX}-wrap`,
+                style: { fontSize: fs('body'), fontWeight: 600, color: T.text, minWidth: 0 },
+              },
+              label,
+            ),
+          );
+        }
+      });
+      return h(
+        'nav',
+        {
+          'aria-label': t('crumb_board'),
+          style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 },
+        },
+        items,
+      );
+    }
+
+    /** The uppercase "stale" marker shared by the board and track pages. */
+    function staleBadge(t) {
+      return h(
+        'span',
+        {
+          title: t('stale_hint'),
+          style: {
+            fontSize: fs('meta'),
+            fontWeight: 600,
+            letterSpacing: '0.04em',
+            textTransform: 'uppercase',
+            padding: '0 5px',
+            borderRadius: 4,
+            border: `1px solid ${T.red}`,
+            color: T.red,
+            whiteSpace: 'nowrap',
+          },
+        },
+        t('stale'),
+      );
+    }
+
+    /** Solid status pill, shared by the node page header and the row list. */
+    function statusPill(t, status) {
+      const style = statusStyle(normalizeStatus(status));
+      return h(
+        'span',
+        {
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            padding: '1px 7px',
+            borderRadius: 999,
+            border: `1px solid ${style.borderColor}`,
+            background: style.background,
+            color: style.color,
+            fontSize: fs('meta'),
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          },
+        },
+        statusWord(t, normalizeStatus(status)),
+      );
+    }
+
+    /**
+     * Newest-first status changes. `titleOf` names the node (track page) and the
+     * dwell time is measured against the next older entry.
+     */
+    function HistoryList(props) {
+      const t = props.t;
+      const now = props.now;
+      const ordered = list(props.events)
+        .filter(record)
+        .map((event, index) => ({ event, index, at: Date.parse(text(event.at)) }))
+        .sort((left, right) => {
+          const leftAt = Number.isFinite(left.at) ? left.at : 0;
+          const rightAt = Number.isFinite(right.at) ? right.at : 0;
+          return rightAt - leftAt || right.index - left.index;
+        })
+        .slice(0, HISTORY_LIMIT);
+
+      const rows = [];
+      ordered.forEach((entry, index) => {
+        const event = entry.event;
+        const older = ordered[index + 1];
+        const when = ageText(Number.isFinite(entry.at) ? Math.max(0, now - entry.at) : NaN, t);
+        const from = text(event.from);
+        const to = text(event.to);
+        const who = typeof props.titleOf === 'function' ? text(props.titleOf(text(event.node))) : '';
+        const dwell =
+          older && Number.isFinite(entry.at) && Number.isFinite(older.at)
+            ? ageText(Math.max(0, entry.at - older.at), t)
+            : '';
+        rows.push(
+          h(
+            'li',
+            {
+              key: `${text(event.node)}-${text(event.at)}-${index}`,
+              style: {
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'baseline',
+                gap: 5,
+                padding: '3px 0',
+                fontSize: fs('meta'),
+                lineHeight: 1.5,
+                color: T.text2,
+                borderTop: index === 0 ? 'none' : `1px solid ${T.border}`,
+              },
+            },
+            h('span', { style: { color: T.text3, fontSize: fs('meta'), whiteSpace: 'nowrap', ...NUM } }, when || '—'),
+            h('span', { 'aria-hidden': 'true', style: { color: T.text3 } }, '·'),
+            who ? h('span', { className: `${PREFIX}-wrap`, style: { fontWeight: 600, color: T.text, minWidth: 0 } }, who) : null,
+            who ? h('span', { 'aria-hidden': 'true', style: { color: T.text3 } }, '·') : null,
+            from && to
+              ? h(
+                  'span',
+                  { style: { whiteSpace: 'nowrap' } },
+                  `${statusWord(t, normalizeStatus(from))} → ${statusWord(t, normalizeStatus(to))}`,
+                )
+              : null,
+            h(
+              'span',
+              { className: `${PREFIX}-wrap`, style: { flex: 1, minWidth: 60, color: T.text2 } },
+              text(event.summary) || '—',
+            ),
+            dwell
+              ? h(
+                  'span',
+                  { style: { color: T.text3, whiteSpace: 'nowrap', fontSize: fs('meta') } },
+                  tpl(t('history_dwell'), { age: dwell }),
+                )
+              : null,
+          ),
+        );
+      });
+
+      return h(
+        'div',
+        { style: { marginTop: 14 } },
+        h('div', { style: { ...metaLabelStyle(), marginBottom: 4 } }, t('history_heading')),
+        rows.length
+          ? h('ul', { style: { listStyle: 'none', margin: 0, padding: 0 } }, rows)
+          : h(
+              'div',
+              { className: `${PREFIX}-wrap`, style: { fontSize: fs('meta'), color: T.text3, lineHeight: 1.5 } },
+              t(props.emptyKey || 'history_empty_track'),
+            ),
+      );
+    }
+
+    /** One clickable node row on the track page. */
+    function NodeRow(props) {
+      const t = props.t;
+      const node = props.node;
+      const now = props.now;
+      const status = normalizeStatus(node.status);
+      const nodeId = text(node.id);
+      const title = text(node.title) || nodeId || t('untitled_node');
+      const summary = text(node.summary);
+      const next = text(node.next);
+      const detail = text(node.detail);
+      const depends = list(node.depends_on).filter((id) => typeof id === 'string' && id);
+      const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
+      const dim = props.dimmed && status !== 'active' && status !== 'blocked';
+
+      return h(
+        'button',
+        {
+          type: 'button',
+          onClick: props.onOpen,
+          title: tpl(t('open_node'), { title }),
+          'aria-label': tpl(t('open_node'), { title }),
+          style: {
+            display: 'block',
+            width: '100%',
+            textAlign: 'left',
+            font: 'inherit',
+            background: 'transparent',
+            border: `1px solid ${T.border}`,
+            borderRadius: 7,
+            padding: '7px 9px',
+            marginBottom: 7,
+            cursor: 'pointer',
+            opacity: dim ? 0.3 : 1,
+            transition: 'opacity 120ms ease',
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 3 } },
+          statusPill(t, status),
+          h(
+            'span',
+            { className: `${PREFIX}-wrap`, style: { fontSize: fs('title'), fontWeight: 600, color: T.text, minWidth: 0 } },
+            title,
+          ),
+          nodeId
+            ? h(
+                'span',
+                { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap' } },
+                nodeId,
+              )
+            : null,
+          h('span', { style: { flex: 1 } }),
+          updated
+            ? h('span', { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM } }, updated)
+            : null,
+          detail
+            ? h(
+                'span',
+                {
+                  title: tpl(t('detail_chars'), { n: detail.length }),
+                  style: {
+                    fontSize: fs('meta'),
+                    fontWeight: 700,
+                    letterSpacing: '0.04em',
+                    textTransform: 'uppercase',
+                    color: T.text2,
+                    background: T.sunken,
+                    border: `1px solid ${T.border}`,
+                    borderRadius: 4,
+                    padding: '0 4px',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                t('detail_badge'),
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { className: `${PREFIX}-wrap`, style: { fontSize: fs('body'), color: summary ? T.text : T.text3, lineHeight: 1.6 } },
+          summary || t('no_summary'),
+        ),
+        next
+          ? h(
+              'div',
+              { className: `${PREFIX}-wrap`, style: { fontSize: fs('body'), color: T.text2, lineHeight: 1.55, marginTop: 3 } },
+              `→ ${next}`,
+            )
+          : null,
+        depends.length
+          ? h(
+              'div',
+              { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, marginTop: 3, ...NUM } },
+              tpl(t('depends_on'), { ids: depends.join(', ') }),
+            )
+          : null,
+      );
+    }
+
+    /** Level 2: one track — goal, tallies, node rows, then the track history. */
+    /** Compact read-only dependency map: shows the branch wiring at a glance. */
+    function TrackGraph(props) {
+      const t = props.t;
+      const now = props.now;
+      const nodes = props.nodes;
+      const tileRefs = React.useRef({});
+      const wrapRef = React.useRef(null);
+      const graph = graphOf(nodes, edgesOf(nodes));
+      const keys = nodes.map((node, index) => text(node.id) || `node-${index}`);
+      const idPairs = [];
+      edgesOf(nodes).forEach((deps, index) => {
+        deps.forEach((dep) => idPairs.push([text(dep), keys[index]]));
+      });
+      const signature = [nodes.map((node) => text(node.id)).join('|'), String(idPairs.length)].join(';');
+      const paths = useEdgePaths(wrapRef, tileRefs, idPairs, signature, true);
+      const statusOf = {};
+      nodes.forEach((node, index) => {
+        const key = keys[index] || text(node.id) || `node-${index}`;
+        statusOf[key] = normalizeStatus(node.status);
+      });
+      const openNode = (node) => {
+        if (props.onOpenNode) props.onOpenNode(text(node.id));
+      };
+      return h(
+        'section',
+        {
+          className: `${PREFIX}-mini`,
+          style: {
+            background: T.sunken,
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            padding: '10px 12px 12px',
+            marginBottom: 14,
+          },
+        },
+        h(
+          'div',
+          { style: { ...metaLabelStyle(), marginBottom: 8 } },
+          t('branch_map'),
+        ),
+        h(
+          'div',
+          { style: { padding: '2px 0' } },
+          h(
+            'div',
+            {
+              ref: wrapRef,
+              className: `${PREFIX}-mini-flow`,
+              style: {
+                position: 'relative',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: MINI_GAP,
+              },
+            },
+          h(EdgeLayer, { edges: paths, dimmed: false, statusOf }),
+          graph.columns.map((column, columnIndex) =>
+            h(
+              'div',
+              {
+                key: `mini-row-${columnIndex}`,
+                className: `${PREFIX}-mini-row`,
+                style: {
+                  position: 'relative',
+                  zIndex: 1,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: MINI_GAP,
+                },
+              },
+              column.items.map((offset) => {
+                const node = nodes[offset];
+                const tileKey = keys[offset] || text(node.id) || `node-${offset}`;
+                const status = normalizeStatus(node.status);
+                const title = text(node.title) || text(node.id) || t('untitled_node');
+                const age = ageText(numOr(ageOf(node.updated_at, now), null), t);
+                return h(
+                  'div',
+                  {
+                    key: `mini-node-${tileKey}`,
+                    className: `${PREFIX}-mini-node`,
+                    role: 'button',
+                    tabIndex: 0,
+                    'aria-label': tpl(t('open_node'), { title }),
+                    ref: (element) => {
+                      if (element) tileRefs.current[tileKey] = element;
+                      else delete tileRefs.current[tileKey];
+                    },
+                    onClick: () => openNode(node),
+                    onKeyDown: (event) => {
+                      if (event && (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')) {
+                        if (typeof event.preventDefault === 'function') event.preventDefault();
+                        openNode(node);
+                      }
+                    },
+                    style: {
+                      width: MINI_COLUMN_WIDTH,
+                      flex: '0 0 auto',
+                      minHeight: 56,
+                      boxSizing: 'border-box',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'center',
+                      gap: 2,
+                      padding: '7px 9px 8px',
+                      border: `1px solid ${T.border}`,
+                      borderLeft: `3px solid ${statusColor(status)}`,
+                      borderRadius: 6,
+                      background: T.card,
+                      cursor: 'pointer',
+                      wordBreak: 'break-word',
+                      overflowWrap: 'anywhere',
+                    },
+                  },
+                  h(
+                    'span',
+                    {
+                      style: {
+                        fontSize: fs('title'),
+                        color: T.text,
+                        fontWeight: 600,
+                        lineHeight: 1.35,
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                        wordBreak: 'break-word',
+                        overflowWrap: 'anywhere',
+                      },
+                    },
+                    title,
+                  ),
+                  h(
+                    'span',
+                    {
+                      style: {
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: fs('meta'),
+                        color: T.text3,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        ...NUM,
+                      },
+                    },
+                    h('span', { style: { fontFamily: MONO, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis' } }, text(node.id)),
+                    h('span', { style: { color: statusColor(status), fontWeight: 600 } }, t(status)),
+                    age
+                      ? h('span', { style: { marginLeft: 'auto', opacity: 0.9 } }, age)
+                      : null,
+                  ),
+                );
+              }),
+            ),
+          ),
+          ),
+        ),
+      );
+    }
+
+    function TrackPage(props) {
+      const t = props.t;
+      const track = props.track;
+      const now = props.now;
+      const nodes = nodesOf(track);
+      const tally = { done: 0, active: 0, blocked: 0, todo: 0 };
+      nodes.forEach((node) => {
+        tally[normalizeStatus(node.status)] += 1;
+      });
+      const name = text(track.name) || text(track.id) || t('untitled_track');
+      const goal = text(track.goal);
+      const trackId = text(track.id);
+      const updatedAt = text(track.updated_at) || text(props.boardUpdatedAt);
+      const updatedAge = numOr(ageOf(updatedAt, now), null);
+      const updated = ageText(updatedAge, t);
+      const stale = updatedAge !== null && updatedAge > STALE_MS;
+      const events = list(props.events)
+        .filter(record)
+        .filter((event) => text(event.track) === trackId);
+      const titleOf = (nodeId) => {
+        const hit = nodes.filter((node) => text(node.id) === text(nodeId))[0];
+        return hit ? text(hit.title) || text(hit.id) : text(nodeId);
+      };
+
+      return h(
+        'div',
+        {},
+        h(
+          'div',
+          { style: { marginBottom: 10 } },
+          h(
+            'div',
+            { className: `${PREFIX}-wrap`, style: { fontSize: fs('heading'), fontWeight: 600, color: T.text, marginBottom: 3 } },
+            name,
+          ),
+          goal
+            ? h(
+                'div',
+                { className: `${PREFIX}-wrap`, style: { fontSize: fs('meta'), color: T.text3, lineHeight: 1.5 } },
+                `${t('goal')}: ${goal}`,
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 9 } },
+          h(Legend, { t, counts: tally, inline: true, scale: props.scale }),
+          h(
+            'span',
+            { style: { fontSize: fs('meta'), color: T.text3 } },
+            tpl(t(nodes.length === 1 ? 'node_one' : 'node_count'), { n: nodes.length }),
+          ),
+          updated
+            ? h('span', { style: { fontSize: fs('meta'), color: T.text3, ...NUM } }, tpl(t('updated_ago'), { age: updated }))
+            : null,
+          stale ? staleBadge(t) : null,
+        ),
+        nodes.length === 0
+          ? h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('empty_track'))
+          : nodes.length === 1
+            ? [
+                h('div', { key: 'heading', style: { ...metaLabelStyle(), marginBottom: 4 } }, t('nodes_heading')),
+                h(NodeRow, {
+                  key: text(nodes[0].id) || 'node-0',
+                  t,
+                  node: nodes[0],
+                  now,
+                  dimmed: props.actionableOnly,
+                  onOpen: () => props.onOpenNode(text(nodes[0].id)),
+                }),
+              ]
+            : [
+                h(TrackGraph, { key: 'map', t, nodes, now, onOpenNode: props.onOpenNode }),
+                h(
+                  'div',
+                  { key: 'map-hint', style: { fontSize: fs('meta'), color: T.text3, marginTop: 7 } },
+                  t('map_hint'),
+                ),
+              ],
+        h(HistoryList, { t, now, events, titleOf, emptyKey: 'history_empty_track' }),
+      );
+    }
+
+    /** Level 3: the deep page — detail, dependencies and per-node history. */
+    function NodePage(props) {
+      const t = props.t;
+      const node = props.node;
+      const track = record(props.track) || {};
+      const now = props.now;
+      const status = normalizeStatus(node.status);
+      const nodeId = text(node.id);
+      const title = text(node.title) || nodeId || t('untitled_node');
+      const summary = text(node.summary);
+      const next = text(node.next);
+      const detail = text(node.detail);
+      const created = ageText(numOr(ageOf(node.created_at, now), null), t);
+      const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
+      const trackName = text(track.name) || text(track.id) || t('untitled_track');
+
+      const entries = [];
+      list(props.tracks).forEach((each) => {
+        nodesOf(each).forEach((eachNode) => entries.push({ node: eachNode, track: each }));
+      });
+      const byId = Object.create(null);
+      entries.forEach((entry) => {
+        const id = text(entry.node.id);
+        if (id) byId[id] = entry;
+      });
+
+      const depends = list(node.depends_on)
+        .filter((id) => typeof id === 'string' && byId[id])
+        .map((id) => byId[id]);
+      const blocks = entries.filter((entry) => list(entry.node.depends_on).indexOf(nodeId) >= 0);
+      const trackId = text(track.id);
+
+      const link = (entry, key) => {
+        const entryId = text(entry.node.id);
+        const entryTitle = text(entry.node.title) || entryId;
+        const entryTrackId = text(entry.track && entry.track.id);
+        const entryTrackName = text(entry.track && entry.track.name) || entryTrackId;
+        return h(
+          'button',
+          {
+            key,
+            type: 'button',
+            onClick: () => props.onOpenNode(entryId),
+            title: tpl(t('open_node'), { title: entryTitle }),
+            className: `${PREFIX}-link`,
+            style: {
+              font: 'inherit',
+              display: 'inline-flex',
+              alignItems: 'baseline',
+              gap: 5,
+              maxWidth: '100%',
+              fontSize: fs('meta'),
+              color: T.text,
+              background: T.sunken,
+              border: `1px solid ${T.border}`,
+              borderRadius: 6,
+              padding: '1px 7px',
+              cursor: 'pointer',
+            },
+          },
+          h(
+            'span',
+            {
+              className: `${PREFIX}-wrap`,
+              style: { minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            },
+            entryTitle,
+          ),
+          h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, entryId),
+          entryTrackId && entryTrackId !== trackId
+            ? h(
+                'span',
+                {
+                  style: {
+                    fontSize: fs('meta'),
+                    color: T.text3,
+                    maxWidth: 92,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                entryTrackName,
+              )
+            : null,
+        );
+      };
+
+      const events = list(props.events)
+        .filter(record)
+        .filter((event) => text(event.node) === nodeId);
+
+      return h(
+        'div',
+        {},
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 2 } },
+          h(
+            'span',
+            { className: `${PREFIX}-wrap`, style: { fontSize: fs('title'), fontWeight: 600, color: T.text, minWidth: 0 } },
+            title,
+          ),
+          statusPill(t, status),
+          nodeId ? h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, nodeId) : null,
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: fs('meta'), color: T.text3, marginBottom: 10 } },
+          created ? h('span', { style: { ...NUM } }, tpl(t('created_ago'), { age: created })) : null,
+          updated ? h('span', { style: { ...NUM } }, tpl(t('updated_ago'), { age: updated })) : null,
+          text(track.id)
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: props.onOpenTrack,
+                  title: tpl(t('open_track'), { name: trackName }),
+                  className: `${PREFIX}-link`,
+                  style: {
+                    font: 'inherit',
+                    fontSize: fs('meta'),
+                    color: T.text2,
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                  },
+                },
+                trackName,
+              )
+            : null,
+        ),
+        h(
+          'div',
+          {
+            className: `${PREFIX}-wrap`,
+            style: { fontSize: fs('title'), color: summary ? T.text : T.text3, lineHeight: 1.65, marginBottom: 11 },
+          },
+          summary || t('no_summary'),
+        ),
+        h(
+          'div',
+          { style: { marginBottom: 12 } },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 } },
+            h('span', { style: metaLabelStyle() }, t('detail_heading')),
+            detail
+              ? h('span', { style: { fontSize: fs('meta'), color: T.text3, ...NUM } }, tpl(t('detail_chars'), { n: detail.length }))
+              : null,
+          ),
+          h(
+            'div',
+            {
+              className: `${PREFIX}-wrap`,
+              style: {
+                whiteSpace: 'pre-wrap',
+                fontSize: fs('title'),
+                lineHeight: 1.7,
+                color: detail ? T.text : T.text3,
+                background: T.sunken,
+                border: `1px solid ${T.border}`,
+                borderRadius: 6,
+                padding: '7px 9px',
+                maxHeight: 360,
+                overflowY: 'auto',
+              },
+            },
+            detail || t('detail_empty'),
+          ),
+        ),
+        h(
+          'div',
+          { style: { marginBottom: 12 } },
+          h('div', { style: { ...metaLabelStyle(), marginBottom: 3 } }, t('next_blocker')),
+          h(
+            'div',
+            {
+              className: `${PREFIX}-wrap`,
+              style: {
+                whiteSpace: 'pre-wrap',
+                fontSize: fs('body'),
+                lineHeight: 1.55,
+                color: next ? (status === 'blocked' ? T.red : T.text) : T.text3,
+              },
+            },
+            next || t('no_next'),
+          ),
+        ),
+        h(
+          'div',
+          { style: { marginBottom: 10 } },
+          h('div', { style: { ...metaLabelStyle(), marginBottom: 4 } }, t('depends_on_heading')),
+          depends.length
+            ? h(
+                'div',
+                { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+                depends.map((entry, index) => link(entry, `dep-${index}-${text(entry.node.id)}`)),
+              )
+            : h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('depends_none')),
+        ),
+        h(
+          'div',
+          { style: { marginBottom: 6 } },
+          h('div', { style: { ...metaLabelStyle(), marginBottom: 4 } }, t('blocks_heading')),
+          blocks.length
+            ? h(
+                'div',
+                { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+                blocks.map((entry, index) => link(entry, `blk-${index}-${text(entry.node.id)}`)),
+              )
+            : h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('blocks_none')),
+        ),
+        h(HistoryList, { t, now, events, emptyKey: 'history_empty_node' }),
+      );
+    }
+
+    function ErrorBanner(props) {
+      const t = props.t;
+      const rows = [];
+      if (props.payloadError) {
+        rows.push(h('div', { key: 'board' }, tpl(t('error_board'), { message: props.payloadError })));
+      } else if (props.degraded) {
+        rows.push(h('div', { key: 'generic' }, t('error_generic')));
+      }
+      if (props.fetchError) {
+        rows.push(h('div', { key: 'fetch' }, tpl(t('error_unreachable'), { message: props.fetchError })));
+      }
+      if (rows.length === 0) return null;
+
+      return h(
+        'div',
+        {
+          className: `${PREFIX}-error`,
+          role: 'status',
+          style: {
+            border: `1px solid ${T.red}`,
+            borderRadius: 8,
+            padding: '6px 9px',
+            marginBottom: 9,
+            color: T.red,
+            fontSize: fs('meta'),
+            lineHeight: 1.5,
+          },
+        },
+        rows,
+      );
+    }
+
+    function EmptyState(props) {
+      const t = props.t;
+      const hintStyle = {
+        display: 'block',
+        fontFamily: MONO,
+        fontSize: fs('meta'),
+        lineHeight: 1.55,
+        color: T.text2,
+        background: T.sunken,
+        borderRadius: 5,
+        padding: '4px 7px',
+        marginTop: 4,
+        overflowX: 'auto',
+        whiteSpace: 'pre',
+      };
+      return h(
+        'div',
+        {
+          style: {
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            background: T.bg,
+            padding: '11px 12px 12px',
+          },
+        },
+        h('div', { style: { fontSize: fs('body'), fontWeight: 600, color: T.text, marginBottom: 4 } }, t('empty_title')),
+        h(
+          'div',
+          { className: `${PREFIX}-wrap`, style: { fontSize: fs('meta'), color: T.text2, lineHeight: 1.55 } },
+          t('empty_body'),
+        ),
+        h('div', { style: { ...metaLabelStyle(), marginTop: 9 } }, t('empty_hint_label')),
+        h('code', { style: hintStyle }, t('empty_hint_1')),
+        h('code', { style: hintStyle }, t('empty_hint_2')),
+      );
+    }
+
+    /**
+     * The board body: polls the Host route, keeps the last good payload across
+     * failures, and renders header, legend, tracks and detail. Rendered both on
+     * the full page (`variant: 'page'`) and, unchanged, inside a narrow pane.
+     */
+    function BoardPanel(props) {
+      const variant = props.variant === 'page' ? 'page' : 'pane';
+      const page = variant === 'page';
+      const closePanel = props.closePanel;
+      const t = props.t || translateTop;
+      const tRef = React.useRef(t);
+      tRef.current = t;
+
+      const [payload, setPayload] = React.useState(null);
+      const [fetchError, setFetchError] = React.useState('');
+      const [fetching, setFetching] = React.useState(false);
+      const [view, setView] = React.useState({ kind: 'board' });
+      const [actionableOnly, setActionableOnly] = React.useState(false);
+      const [density, setDensity] = React.useState(readDensity);
+      const scale = DENSITIES[density] ? DENSITIES[density].scale : 1;
+      // Every nested component reads the same type scale; render is synchronous
+      // so setting it here lands before any child style object is built.
+      scaleNow = scale;
+      const pickDensity = (index) => {
+        setDensity(index);
+        writeDensity(index);
+      };
+      const [collapsedAll, setCollapsedAll] = React.useState(false);
+      const [collapsedMap, setCollapsedMap] = React.useState({});
+      const autoCollapsed = React.useRef(false);
+
+      // A big board should fit one screen without shrinking the type: on the
+      // first look every track starts folded to its header + tallies, and an
+      // explicit "expand/collapse all" choice is remembered.
+      React.useEffect(() => {
+        if (autoCollapsed.current || !payload) return;
+        autoCollapsed.current = true;
+        let stored = '';
+        try {
+          if (typeof localStorage !== 'undefined' && localStorage) {
+            stored = localStorage.getItem('exp-board-collapsed-all') || '';
+          }
+        } catch (error) {
+          stored = '';
+        }
+        if (stored) return;
+        if (tracksOf(boardOf(payload)).length < 5) return;
+        setCollapsedAll(true);
+      }, [payload]);
+      const payloadRef = React.useRef(null);
+      const loadRef = React.useRef(null);
+      const now = useNow(CLOCK_MS);
+
+      React.useEffect(() => {
+        let disposed = false;
+        let timer = 0;
+        let busy = false;
+        let controller = null;
+
+        const hidden = () => typeof document !== 'undefined' && document.visibilityState !== 'visible';
+
+        const schedule = () => {
+          if (disposed) return;
+          if (timer) clearTimeout(timer);
+          const delay = hidden() ? POLL_HIDDEN_MS : POLL_MS;
+          timer = setTimeout(() => {
+            timer = 0;
+            void load();
+          }, delay);
+        };
+
+        const load = async () => {
+          if (disposed || busy) return;
+          busy = true;
+          setFetching(true);
+          if (timer) {
+            clearTimeout(timer);
+            timer = 0;
+          }
+          const abort = new AbortController();
+          controller = abort;
+          const guard = setTimeout(() => abort.abort(), FETCH_TIMEOUT_MS);
+          try {
+            const response = await fetch(ROUTE, {
+              cache: 'no-store',
+              headers: { accept: 'application/json' },
+              signal: abort.signal,
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const body = await response.json();
+            if (disposed) return;
+            const next = record(body) || {};
+            payloadRef.current = next;
+            setPayload(next);
+            setFetchError('');
+          } catch (err) {
+            if (disposed) return;
+            const aborted = Boolean(err) && err.name === 'AbortError';
+            const message = aborted ? tRef.current('error_timeout') : text(err && err.message) || String(err);
+            setFetchError(message);
+          } finally {
+            clearTimeout(guard);
+            if (controller === abort) controller = null;
+            busy = false;
+            if (!disposed) {
+              setFetching(false);
+              schedule();
+            }
+          }
+        };
+
+        loadRef.current = () => {
+          void load();
+        };
+
+        const onVisibility = () => {
+          if (disposed) return;
+          if (hidden()) {
+            schedule();
+            return;
+          }
+          if (timer) {
+            clearTimeout(timer);
+            timer = 0;
+          }
+          void load();
+        };
+
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', onVisibility);
+        }
+        void load();
+
+        return () => {
+          disposed = true;
+          if (timer) clearTimeout(timer);
+          if (controller) controller.abort();
+          if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', onVisibility);
+          }
+          loadRef.current = null;
+        };
+      }, []);
+
+      const board = boardOf(payload);
+      const tracks = tracksOf(board);
+      const counts = countsOf(payload, board);
+      const total = STATUSES.reduce((sum, status) => sum + counts[status], 0);
+      const title = text(board.title) || t('board_title_default');
+      const boardAge = ageOf(board.updated_at, now);
+      const updatedText = boardAge === null ? '' : tpl(t('updated_ago'), { age: ageText(boardAge, t) });
+      const stale = boardAge !== null && boardAge > STALE_MS;
+      const payloadError = text(payload && payload.error);
+      const degraded = Boolean(payload) && payload.ok === false && !payloadError;
+      const loading = !payload && !fetchError;
+
+      /* -------------------------------- depth ---------------------------------- */
+
+      // Resolve the current view against the freshly polled board; a page whose
+      // track/node vanished falls back one level in the effect below.
+      const currentNode = view.kind === 'node' ? findNode(tracks, view.nodeId) : null;
+      let currentTrack = null;
+      if (view.kind === 'track' || view.kind === 'node') {
+        const wantedTrack = text(view.trackId);
+        currentTrack = tracks.filter((track) => text(track.id) === wantedTrack)[0] || null;
+      }
+      if (currentNode) currentTrack = currentNode.track;
+      const atNode = view.kind === 'node' && Boolean(currentNode);
+      const atTrack = Boolean(currentTrack) && !atNode;
+      const depth = atNode ? 3 : atTrack ? 2 : 1;
+      const breadcrumbTrack = currentTrack || (currentNode ? currentNode.track : null);
+      const trackName = breadcrumbTrack
+        ? text(breadcrumbTrack.name) || text(breadcrumbTrack.id) || t('untitled_track')
+        : '';
+      const nodeTitle = currentNode
+        ? text(currentNode.node.title) || text(currentNode.node.id) || t('untitled_node')
+        : '';
+
+      const fallbackKey = `${view.kind}:${text(view.trackId)}:${text(view.nodeId)}`;
+      React.useEffect(() => {
+        if (!payload) return;
+        if (view.kind === 'node' && !currentNode) {
+          setView(currentTrack ? { kind: 'track', trackId: text(currentTrack.id) } : { kind: 'board' });
+          return;
+        }
+        if (view.kind === 'track' && !currentTrack) setView({ kind: 'board' });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [payload, fallbackKey, Boolean(currentNode), Boolean(currentTrack)]);
+
+      const refresh = React.useCallback(() => {
+        if (loadRef.current) loadRef.current();
+      }, []);
+      const toggleFilter = React.useCallback(() => setActionableOnly((value) => !value), []);
+
+      const openBoard = () => setView({ kind: 'board' });
+      const openTrack = (trackId) => setView({ kind: 'track', trackId: text(trackId) });
+      const openNode = (nodeId) => {
+        const wanted = text(nodeId);
+        const entry = findNode(tracks, wanted);
+        setView({ kind: 'node', nodeId: wanted, trackId: entry ? text(entry.track.id) : text(view.trackId) });
+      };
+      const goBack = () => {
+        if (atNode && breadcrumbTrack) setView({ kind: 'track', trackId: text(breadcrumbTrack.id) });
+        else setView({ kind: 'board' });
+      };
+
+      const trail =
+        depth === 1
+          ? [{ label: title }]
+          : depth === 2
+            ? [{ label: t('crumb_board'), onClick: openBoard }, { label: trackName }]
+            : [
+                { label: t('crumb_board'), onClick: openBoard },
+                { label: trackName, onClick: () => openTrack(text(breadcrumbTrack && breadcrumbTrack.id)) },
+                { label: nodeTitle },
+              ];
+
+      const events = list(board.events).filter(record);
+      const body = [];
+      if (loading) {
+        body.push(
+          h('div', { key: 'loading', style: { fontSize: fs('body'), color: T.text3, padding: '6px 0' } }, t('loading')),
+        );
+      } else if (payload && tracks.length === 0 && !payloadError && !degraded) {
+        body.push(h(EmptyState, { key: 'empty', t }));
+      } else if (atNode) {
+        body.push(
+          h(NodePage, {
+            key: `node-${text(currentNode.node.id)}`,
+            t,
+            now,
+            node: currentNode.node,
+            track: currentNode.track,
+            tracks,
+            events,
+            onOpenNode: openNode,
+            onOpenTrack: () => openTrack(text(currentNode.track && currentNode.track.id)),
+          }),
+        );
+      } else if (atTrack) {
+        body.push(
+          h(TrackPage, {
+            key: `track-${text(currentTrack.id)}`,
+            t,
+            now,
+            track: currentTrack,
+            events,
+            boardUpdatedAt: text(board.updated_at),
+            actionableOnly,
+            onOpenNode: openNode,
+          }),
+        );
+      } else {
+        const gridStyle = page
+          ? { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(560px, 1fr))', gap: 12, alignContent: 'start' }
+          : { display: 'block' };
+        const renderCard = (track, index) => {
+          const trackId = text(track.id) || `track-${index}`;
+          return h(TrackCard, {
+            key: trackId,
+            t,
+            scale,
+            collapsed: Object.prototype.hasOwnProperty.call(collapsedMap, trackId) ? collapsedMap[trackId] : collapsedAll,
+            onToggleCollapse: () =>
+              setCollapsedMap((current) => {
+                const next = { ...current };
+                const effective = Object.prototype.hasOwnProperty.call(current, trackId) ? current[trackId] : collapsedAll;
+                next[trackId] = !effective;
+                return next;
+              }),
+            track,
+            updatedAt: text(board.updated_at),
+            actionableOnly,
+            onOpenTrack: () => openTrack(trackId),
+            onOpenNode: openNode,
+          });
+        };
+
+        const projects = [];
+        const projectIndex = Object.create(null);
+        tracks.forEach((track, index) => {
+          const label = text(track.group);
+          const key = label || '';
+          if (!Object.prototype.hasOwnProperty.call(projectIndex, key)) {
+            projectIndex[key] = projects.length;
+            projects.push({ key, label, items: [] });
+          }
+          projects[projectIndex[key]].items.push({ track, index });
+        });
+        const grouped = projects.some((project) => project.key !== '');
+
+        if (!grouped) {
+          body.push(h('div', { key: 'tracks', style: gridStyle }, tracks.map(renderCard)));
+        } else {
+          const projectNodes = [];
+          projects.forEach((project) => {
+            const collapsed = Boolean(collapsedProjects[project.key]);
+            const label = project.label || t('ungrouped');
+            const heading = h(
+              'div',
+              {
+                key: `project-${project.key || 'none'}-head`,
+                className: `${PREFIX}-project-head`,
+                style: {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '6px 10px',
+                  marginTop: 4,
+                  marginBottom: 8,
+                  background: T.sunken,
+                  border: `1px solid ${T.border}`,
+                  borderRadius: 7,
+                },
+              },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  'aria-expanded': collapsed ? 'false' : 'true',
+                  'aria-label': tpl(t(collapsed ? 'expand_group' : 'collapse_group'), { group: label }),
+                  title: tpl(t(collapsed ? 'expand_group' : 'collapse_group'), { group: label }),
+                  onClick: () =>
+                    setCollapsedProjects((current) => ({ ...current, [project.key]: !collapsed })),
+                  style: {
+                    border: 'none',
+                    background: 'transparent',
+                    padding: 0,
+                    width: 16,
+                    color: T.text3,
+                    cursor: 'pointer',
+                    fontSize: fs('title'),
+                    lineHeight: 1,
+                  },
+                },
+                collapsed ? '▸' : '▾',
+              ),
+              h('span', { style: { fontSize: fs('title'), fontWeight: 600, color: T.text } }, label),
+              h(
+                'span',
+                { style: { fontSize: fs('meta'), color: T.text3, ...NUM } },
+                tpl(t(project.items.length === 1 ? 'track_one' : 'track_count'), { n: project.items.length }),
+              ),
+            );
+            projectNodes.push(
+              h(
+                'section',
+                {
+                  key: `project-${project.key || 'none'}`,
+                  className: `${PREFIX}-project`,
+                  'aria-label': label,
+                  'aria-expanded': collapsed ? 'false' : 'true',
+                  style: { marginBottom: 12 },
+                },
+                heading,
+                collapsed ? null : h('div', { style: gridStyle }, project.items.map((item) => renderCard(item.track, item.index))),
+              ),
+            );
+          });
+          body.push(h('div', { key: 'projects' }, projectNodes));
+        }
+      }
+
+      return h(
+        'div',
+        {
+          className: `${PREFIX}-root`,
+          role: 'region',
+          'aria-label': t('title'),
+          'aria-busy': fetching ? 'true' : 'false',
+          style: {
+            boxSizing: 'border-box',
+            height: '100%',
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            padding: page ? '16px 20px 24px' : '12px 12px 16px',
+            color: T.text,
+            fontSize: Math.round(TYPE.body * scaleNow * 10) / 10,
+            lineHeight: 1.45,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 3 } },
+          depth > 1
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: goBack,
+                  title: t('back'),
+                  'aria-label': t('back'),
+                  style: { ...buttonStyle(false), padding: '2px 7px' },
+                },
+                `‹ ${t('back')}`,
+              )
+            : null,
+          h(Breadcrumb, { t, trail }),
+          h('span', { style: { flex: 1 } }),
+          page && typeof closePanel === 'function'
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: closePanel,
+                  title: t('back_to_chat'),
+                  style: buttonStyle(false),
+                },
+                t('back_to_chat'),
+              )
+            : null,
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: refresh,
+              disabled: fetching,
+              title: t('refresh'),
+              'aria-label': t('refresh'),
+              style: { ...buttonStyle(false), opacity: fetching ? 0.55 : 1, cursor: fetching ? 'default' : 'pointer' },
+            },
+            t('refresh'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: toggleFilter,
+              title: t('filter_hint'),
+              'aria-pressed': actionableOnly ? 'true' : 'false',
+              style: buttonStyle(actionableOnly),
+            },
+            t(actionableOnly ? 'filter_actionable' : 'filter_all'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => {
+                setCollapsedAll((current) => {
+                  const next = !current;
+                  try {
+                    if (typeof localStorage !== 'undefined' && localStorage) {
+                      localStorage.setItem('exp-board-collapsed-all', next ? '1' : '0');
+                    }
+                  } catch (error) {
+                    // storage may be unavailable; the choice then lasts one visit
+                  }
+                  setCollapsedMap({});
+                  return next;
+                });
+                setCollapsedMap({});
+              },
+              'aria-pressed': collapsedAll ? 'true' : 'false',
+              title: collapsedAll ? t('expand_all') : t('collapse_all'),
+              style: buttonStyle(collapsedAll),
+            },
+            t(collapsedAll ? 'expand_all' : 'collapse_all'),
+          ),
+          h(
+            'div',
+            {
+              role: 'group',
+              'aria-label': t('density'),
+              title: t('density_hint'),
+              style: { display: 'inline-flex', alignItems: 'center', gap: 2 },
+            },
+            h('span', { style: { fontSize: fs('meta'), color: T.text3, marginRight: 3 } }, t('density')),
+            DENSITIES.map((entry, index) =>
+              h(
+                'button',
+                {
+                  key: `density-${entry.id}`,
+                  type: 'button',
+                  onClick: () => pickDensity(index),
+                  'aria-pressed': index === density ? 'true' : 'false',
+                  title: t(`density_${entry.id}`),
+                  style: {
+                    ...buttonStyle(index === density),
+                    padding: '2px 7px',
+                    fontSize: fs('meta'),
+                  },
+                },
+                t(`density_${entry.id}`),
+              ),
+            ),
+          ),
+        ),
+        depth === 1
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 9 } },
+              updatedText
+                ? h('span', { style: { fontSize: fs('meta'), color: T.text2, ...NUM } }, updatedText)
+                : null,
+              h(
+                'span',
+                { style: { fontSize: fs('meta'), color: T.text2 } },
+                tpl(t(total === 1 ? 'node_one' : 'node_count'), { n: total }),
+              ),
+              stale ? staleBadge(t) : null,
+            )
+          : null,
+        h(ErrorBanner, { key: 'banner', t, payloadError, fetchError, degraded }),
+        depth === 1 ? h(Legend, { key: 'legend', t, counts, scale }) : null,
+        body,
+      );
+    }
+
+    /**
+     * The full page opened from the left-rail entry: the same board body, laid
+     * out wide enough for several tracks side by side.
+     */
+    function BoardPage(props) {
+      return h(BoardPanel, Object.assign({}, props, { variant: 'page' }));
+    }
+
+    /**
+     * Translator bound to this plugin's namespace in `apply`; components fall
+     * back to it when the slot forwards no `t` prop.
+     */
+    let translateTop = (key) => (DICT.en[key] !== undefined ? DICT.en[key] : key);
+
+    return {
+      inject: ['slots', 'locale', 'layout'],
+      apply(ctx) {
+        const locale = ctx.locale;
+        if (locale && typeof locale.register === 'function' && typeof locale.bind === 'function') {
+          try {
+            ctx.effect(() => locale.register(NS, DICT), 'exp-board: dictionaries');
+            translateTop = locale.bind(NS);
+          } catch (err) {
+            console.error('[exp-board] locale registration failed, falling back to English', err);
+          }
+        }
+
+        const t = (key) => translateTop(key);
+
+        ctx.effect(() => injectStyles(), 'exp-board: styles');
+
+        const backToChat = () => {
+          const layout = ctx.layout;
+          if (layout && typeof layout.selectPanel === 'function') layout.selectPanel(null);
+        };
+
+        /* The page itself, keyed by the same id the rail entry below carries. */
+        ctx.slots.inject('main', () =>
+          ctx.slots.register(
+            {
+              name: 'main',
+              key: PANEL_ID,
+              locale: NS,
+              inject: () => ({ closePanel: backToChat }),
+            },
+            BoardPage,
+          ),
+        );
+
+        /* The left-rail entry: its id is what the shell dispatches to `main`. */
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: PANEL_ID,
+              order: 10,
+              locale: NS,
+              label: () => t('panel_label'),
+            },
+            BoardIcon,
+          ),
+        );
+      },
+    };
+  },
+});

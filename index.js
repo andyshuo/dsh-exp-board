@@ -1,0 +1,1289 @@
+/**
+ * Host half of `@local/dsh-exp-board`.
+ *
+ * Keeps one small JSON file as the single source of truth for a high-level
+ * experiment board: tracks, each with an ordered list of nodes carrying a
+ * status (`done | active | blocked | todo`), a one-sentence summary, and the
+ * next step. The agent maintains it through the `board_*` tools; the client
+ * half renders the same file as a live flow graph and polls
+ * `GET /exp-board/state`.
+ *
+ * Invariants:
+ * - This plugin is the only writer. Every tool body reads, mutates and writes
+ *   synchronously, so two calls in the same Host process cannot interleave
+ *   between the read and the write; there is no cross-process lock.
+ * - Writes are atomic: serialize, `mkdir -p`, write `state.json.tmp-<pid>-<hex>`
+ *   in the same directory, `chmod 0644` the temp file, then rename over the target.
+ * - Nothing is ever deleted. A corrupt file is reported as an error and is
+ *   never overwritten, so the board cannot lose data silently.
+ * - `summary` and `next` are one sentence (whitespace collapsed, max 280
+ *   characters), never logs. `detail` is the deeper layer behind the drill-down
+ *   pages: multi-line allowed, trimmed, max 4000 characters, still no raw logs.
+ */
+
+import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+export const name = 'exp-board';
+
+export const inject = ['connection', 'webServer', 'tools'];
+
+const ROUTE_PATH = '/exp-board/state';
+
+const EMPTY_TITLE = 'Research Tracks';
+const STATUSES = ['done', 'active', 'blocked', 'todo'];
+const MAX_EVENTS = 200;
+const ROUTE_EVENT_LIMIT = 20;
+const MAX_TEXT = 280;
+const MAX_DETAIL = 4000;
+const MAX_GROUP = 40;
+const MAX_TITLE = 160;
+const MAX_GOAL = 400;
+const MAX_LISTED_IDS = 40;
+
+/* -------------------------------------------------------------------------- */
+/* paths, small utilities                                                     */
+/* -------------------------------------------------------------------------- */
+
+/** Board file location: `EXP_BOARD_FILE`, else `$DSH_HOME/experiment-board/state.json`. */
+function boardFile() {
+  const explicit = (process.env.EXP_BOARD_FILE || '').trim();
+  if (explicit !== '') return explicit;
+  const home = (process.env.DSH_HOME || '').trim() || join(homedir(), '.dsh');
+  return join(home, 'experiment-board', 'state.json');
+}
+
+/** Current time as an ISO-8601 UTC string. */
+function nowIso() {
+  return new Date().toISOString();
+}
+
+/** String-or-empty helper for normalizing stored values. */
+function text(value) {
+  return typeof value === 'string' ? value : '';
+}
+
+/** One-line description of a thrown value. */
+function describe(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Collapse every whitespace run (newlines included) to one space. */
+function collapse(value) {
+  return value.replace(/\s+/gu, ' ').trim();
+}
+
+/** Stored `detail`: line endings unified, trimmed, capped for hand-edited files. */
+function normalizeDetail(value) {
+  const unified = value.replace(/\r\n?/gu, '\n').trim();
+  return unified.length > MAX_DETAIL ? unified.slice(0, MAX_DETAIL) : unified;
+}
+
+/** Stored `group`: whitespace folded to one space so hand-edited files load. */
+function normalizeGroup(value) {
+  const group = collapse(value);
+  return group.length > MAX_GROUP ? group.slice(0, MAX_GROUP) : group;
+}
+
+/** Escape one literal string for use inside a RegExp. */
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+/** Render a bounded, comma-separated id list for an error or hint. */
+function listIds(ids) {
+  if (ids.length === 0) return '(none)';
+  const shown = ids.slice(0, MAX_LISTED_IDS).join(', ');
+  return ids.length > MAX_LISTED_IDS ? `${shown}, … (+${ids.length - MAX_LISTED_IDS} more)` : shown;
+}
+
+/** Humanized age of an ISO timestamp: `just now`, `12m ago`, `3h ago`, `2d ago`. */
+function relativeTime(iso) {
+  const parsed = typeof iso === 'string' ? Date.parse(iso) : Number.NaN;
+  if (!Number.isFinite(parsed)) return 'never';
+  const seconds = Math.floor((Date.now() - parsed) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 60) return 'just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(parsed).toISOString().slice(0, 10);
+}
+
+/* -------------------------------------------------------------------------- */
+/* board shape                                                                */
+/* -------------------------------------------------------------------------- */
+
+/** The board used whenever there is no readable file yet. */
+function emptyBoard() {
+  return { version: 1, title: EMPTY_TITLE, updated_at: null, tracks: [], events: [] };
+}
+
+/** One stored node, coerced to the canonical shape. */
+function normalizeNode(raw, index) {
+  const node = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const updatedAt = text(node.updated_at) || null;
+  const detail = normalizeDetail(text(node.detail));
+  const group = normalizeGroup(text(node.group));
+  const normalized = {
+    id: text(node.id) || `node-${index + 1}`,
+    title: text(node.title) || text(node.id) || `Node ${index + 1}`,
+    status: STATUSES.includes(node.status) ? node.status : 'todo',
+    summary: text(node.summary),
+    next: text(node.next),
+    created_at: text(node.created_at) || updatedAt,
+    updated_at: updatedAt,
+  };
+  if (detail !== '') normalized.detail = detail;
+  if (group !== '') normalized.group = group;
+  // An empty `depends_on` is treated as absent so the UI's sequential default
+  // (each node points at the previous one) still draws edges.
+  if (Array.isArray(node.depends_on)) {
+    const deps = node.depends_on.filter(dep => typeof dep === 'string' && dep !== '');
+    if (deps.length > 0) normalized.depends_on = deps;
+  }
+  return normalized;
+}
+
+/** One stored event, coerced to the canonical shape. */
+function normalizeEvent(raw) {
+  return {
+    at: text(raw.at),
+    node: text(raw.node),
+    track: text(raw.track),
+    from: text(raw.from),
+    to: text(raw.to),
+    summary: text(raw.summary),
+  };
+}
+
+/** The parsed file, coerced to the canonical shape. Unknown keys are dropped. */
+function normalizeBoard(raw) {
+  const board = {
+    version: 1,
+    title: text(raw.title) || EMPTY_TITLE,
+    updated_at: text(raw.updated_at) || null,
+    tracks: [],
+    events: [],
+  };
+  const tracks = Array.isArray(raw.tracks) ? raw.tracks : [];
+  for (let index = 0; index < tracks.length; index += 1) {
+    const rawTrack = tracks[index];
+    if (rawTrack === null || typeof rawTrack !== 'object' || Array.isArray(rawTrack)) continue;
+    const rawNodes = Array.isArray(rawTrack.nodes) ? rawTrack.nodes : [];
+    board.tracks.push({
+      id: text(rawTrack.id) || `track${index + 1}`,
+      name: text(rawTrack.name) || text(rawTrack.id) || `Track ${index + 1}`,
+      goal: text(rawTrack.goal),
+      ...(text(rawTrack.group) ? { group: text(rawTrack.group) } : {}),
+      nodes: rawNodes.map((node, nodeIndex) => normalizeNode(node, nodeIndex)),
+    });
+  }
+  const events = Array.isArray(raw.events) ? raw.events : [];
+  board.events = events
+    .filter(event => event !== null && typeof event === 'object' && !Array.isArray(event))
+    .map(normalizeEvent)
+    .slice(-MAX_EVENTS);
+  return board;
+}
+
+/* -------------------------------------------------------------------------- */
+/* storage                                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** File mtime in ms, or null when the file cannot be stat'ed. */
+function mtimeOf(file) {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read the board without throwing. Missing file -> empty board; unreadable or
+ * invalid file -> empty board plus a human-readable `error`.
+ * @returns {{ board: object, file: string, error: string | null, mtimeMs: number | null }}
+ */
+function readState() {
+  const file = boardFile();
+  let source;
+  try {
+    source = readFileSync(file, 'utf8');
+  } catch (error) {
+    const code = error !== null && typeof error === 'object' ? error.code : undefined;
+    if (code === 'ENOENT') return { board: emptyBoard(), file, error: null, mtimeMs: null };
+    return { board: emptyBoard(), file, error: `cannot read board file (${file}): ${describe(error)}`, mtimeMs: null };
+  }
+  const mtimeMs = mtimeOf(file);
+  let parsed;
+  try {
+    parsed = JSON.parse(source);
+  } catch (error) {
+    return {
+      board: emptyBoard(),
+      file,
+      error: `board file is not valid JSON (${file}): ${describe(error)}`,
+      mtimeMs,
+    };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { board: emptyBoard(), file, error: `board file is not a JSON object (${file})`, mtimeMs };
+  }
+  return { board: normalizeBoard(parsed), file, error: null, mtimeMs };
+}
+
+/** Read the board for a write; any read problem becomes a clear tool error. */
+function readBoardOrFail() {
+  const state = readState();
+  if (state.error !== null) throw new Error(state.error);
+  return state;
+}
+
+/**
+ * Serialize and atomically replace the board file. Sets `updated_at` to now and
+ * returns the exact object that was written.
+ * @param {object} board - board whose tracks and events are persisted.
+ */
+function writeState(board) {
+  const file = boardFile();
+  const directory = dirname(file);
+  const next = {
+    version: 1,
+    title: board.title,
+    updated_at: nowIso(),
+    tracks: board.tracks,
+    events: board.events.slice(-MAX_EVENTS),
+  };
+  const body = `${JSON.stringify(next, null, 2)}\n`;
+  mkdirSync(directory, { recursive: true });
+  const temporary = join(directory, `state.json.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  writeFileSync(temporary, body, { encoding: 'utf8', mode: 0o644 });
+  chmodSync(temporary, 0o644);
+  renameSync(temporary, file);
+  return next;
+}
+
+/* -------------------------------------------------------------------------- */
+/* board queries                                                              */
+/* -------------------------------------------------------------------------- */
+
+/** Tally node statuses across the given tracks. */
+function tally(tracks) {
+  const counts = { done: 0, active: 0, blocked: 0, todo: 0 };
+  let total = 0;
+  for (const track of tracks) {
+    for (const node of track.nodes) {
+      total += 1;
+      counts[STATUSES.includes(node.status) ? node.status : 'todo'] += 1;
+    }
+  }
+  return { total, counts };
+}
+
+/** `3 done, 2 active, 1 blocked, 1 todo` */
+function countsText(counts) {
+  return `${counts.done} done, ${counts.active} active, ${counts.blocked} blocked, ${counts.todo} todo`;
+}
+
+/** `7 nodes (3 done, 2 active, 1 blocked, 1 todo)` */
+function tallyText(tracks) {
+  const { total, counts } = tally(tracks);
+  return `${total} node${total === 1 ? '' : 's'} (${countsText(counts)})`;
+}
+
+/** Resolve a track by id, then by exact (case-insensitive) name. */
+function findTrack(board, reference) {
+  const wanted = typeof reference === 'string' ? reference.trim() : '';
+  if (wanted === '') throw new Error('A non-empty "track" id is required.');
+  const byId = board.tracks.find(track => track.id === wanted);
+  if (byId !== undefined) return byId;
+  const lower = wanted.toLowerCase();
+  const byName = board.tracks.find(track => track.name.toLowerCase() === lower);
+  if (byName !== undefined) return byName;
+  const known = board.tracks.map(track => `${track.id} (${track.name})`);
+  throw new Error(
+    `Unknown track "${wanted}". ${
+      known.length === 0
+        ? 'The board has no tracks yet — create one with board_add_track { name, goal }.'
+        : `Known tracks: ${known.join(', ')}.`
+    }`,
+  );
+}
+
+/** Resolve a node by id anywhere on the board. */
+function findNode(board, reference) {
+  const wanted = typeof reference === 'string' ? reference.trim() : '';
+  if (wanted === '') throw new Error('A non-empty "node" id is required.');
+  for (const track of board.tracks) {
+    for (const node of track.nodes) {
+      if (node.id === wanted) return { track, node };
+    }
+  }
+  const known = board.tracks.flatMap(track => track.nodes.map(node => node.id));
+  throw new Error(
+    `Unknown node "${wanted}". ${
+      known.length === 0
+        ? 'The board has no nodes yet — create a track with board_add_track and add nodes with board_add_node.'
+        : `Known node ids: ${listIds(known)}.`
+    }`,
+  );
+}
+
+/** Node id prefix derived from a track id: `track1` -> `t1`, other -> `t<id>`. */
+function nodeIdPrefix(trackId) {
+  const clean = String(trackId).toLowerCase().replace(/[^a-z0-9]/gu, '');
+  const base = clean.startsWith('track') ? clean.slice(5) : clean;
+  return `t${base === '' ? 'x' : base}`;
+}
+
+/** Next free node id inside one track (`t1-1`, `t1-2`, …). */
+function nextNodeId(track) {
+  const prefix = nodeIdPrefix(track.id);
+  const pattern = new RegExp(`^${escapeRegExp(prefix)}-(\\d+)$`, 'u');
+  let highest = 0;
+  for (const node of track.nodes) {
+    const match = pattern.exec(node.id);
+    if (match !== null) highest = Math.max(highest, Number(match[1]));
+  }
+  return `${prefix}-${highest + 1}`;
+}
+
+/** Next free track id (`track1`, `track2`, …). */
+function nextTrackId(board) {
+  let highest = 0;
+  for (const track of board.tracks) {
+    const match = /^track(\d+)$/u.exec(track.id);
+    if (match !== null) highest = Math.max(highest, Number(match[1]));
+  }
+  return `track${highest + 1}`;
+}
+
+/** `- done    t1-1 Data Prep — 完成預處理 → 進入訓練` */
+function nodeLine(node) {
+  const parts = [`- ${node.status.padEnd(7)} ${node.id} ${node.title}`];
+  if (node.summary !== '') parts.push(`— ${node.summary}`);
+  if (node.next !== '') parts.push(`→ ${node.next}`);
+  return parts.join(' ');
+}
+
+/** `# Track 1: … — goal` */
+function trackHeading(track) {
+  const group = typeof track.group === 'string' && track.group !== '' ? `[${track.group}] ` : '';
+  const heading = track.goal === '' ? `# ${group}${track.name}` : `# ${group}${track.name} — ${track.goal}`;
+  return heading;
+}
+
+/* -------------------------------------------------------------------------- */
+/* argument parsing (the tool layer validates its own schema)                 */
+/* -------------------------------------------------------------------------- */
+
+/** The raw argument object, defensively narrowed. */
+function argumentObject(args) {
+  return args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {};
+}
+
+/** Whether a key was explicitly supplied with a non-null value. */
+function supplied(input, key) {
+  return Object.hasOwn(input, key) && input[key] !== undefined && input[key] !== null;
+}
+
+/** Required non-empty single-line string. */
+function requireText(input, key, label, limit) {
+  const value = input[key];
+  if (typeof value !== 'string') throw new Error(`${label} requires a "${key}" string.`);
+  const collapsed = collapse(value);
+  if (collapsed === '') throw new Error(`${label} requires a non-empty "${key}".`);
+  if (limit !== undefined && collapsed.length > limit) {
+    throw new Error(`${label} "${key}" is ${collapsed.length} characters; keep it to at most ${limit}.`);
+  }
+  return collapsed;
+}
+
+/** Optional single-line string; missing/null -> `undefined`. */
+function optionalText(input, key, label, limit) {
+  if (!supplied(input, key)) return undefined;
+  const value = input[key];
+  if (typeof value !== 'string') throw new Error(`${label} "${key}" must be a string.`);
+  const collapsed = collapse(value);
+  if (limit !== undefined && collapsed.length > limit) {
+    throw new Error(`${label} "${key}" is ${collapsed.length} characters; keep it to at most ${limit}.`);
+  }
+  return collapsed;
+}
+
+/** One-sentence status text: required, non-empty, whitespace collapsed, max 280. */
+function parseSummary(value, label) {
+  if (typeof value !== 'string') throw new Error(`${label} "summary" must be a string.`);
+  const collapsed = collapse(value);
+  if (collapsed === '') throw new Error(`${label} requires a non-empty "summary".`);
+  if (collapsed.length > MAX_TEXT) {
+    throw new Error(
+      `${label} "summary" is ${collapsed.length} characters; summaries are one sentence of at most ${MAX_TEXT} characters — never paste logs.`,
+    );
+  }
+  return collapsed;
+}
+
+/** One-sentence next step; empty string clears the field. */
+function parseNext(value, label) {
+  if (typeof value !== 'string') throw new Error(`${label} "next" must be a string.`);
+  const collapsed = collapse(value);
+  if (collapsed.length > MAX_TEXT) {
+    throw new Error(
+      `${label} "next" is ${collapsed.length} characters; keep the next step to at most ${MAX_TEXT} characters — never paste logs.`,
+    );
+  }
+  return collapsed;
+}
+
+/**
+ * Deep notes for a node: multi-line allowed (no whitespace collapsing), `\r\n`
+ * unified to `\n`, trimmed, max 4000 characters. An empty string clears it.
+ */
+function parseDetail(value, label, field = 'detail') {
+  if (typeof value !== 'string') throw new Error(`${label} "${field}" must be a string.`);
+  const detail = value.replace(/\r\n?/gu, '\n').trim();
+  if (detail.length > MAX_DETAIL) {
+    throw new Error(
+      `${label} "${field}" is ${detail.length} characters; the deep notes field is capped at ${MAX_DETAIL} characters — keep the short version in "summary" and keep raw logs out.`,
+    );
+  }
+  return detail;
+}
+
+/**
+ * Short group label for a node: one collapsed line, at most 40 characters.
+ * Cards sharing a group are framed together in the UI. An empty string clears it.
+ */
+function parseGroup(value, label, field = 'group') {
+  if (typeof value !== 'string') throw new Error(`${label} "${field}" must be a string.`);
+  const group = collapse(value.trim());
+  if (group.length > MAX_GROUP) {
+    throw new Error(
+      `${label} "${field}" is ${group.length} characters; a group name is one short label of at most ${MAX_GROUP} characters.`,
+    );
+  }
+  return group;
+}
+
+/** A status value; missing/empty/null -> `undefined`. */
+function parseStatus(value, label) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') throw new Error(`${label} "status" must be a string.`);
+  const status = value.trim().toLowerCase();
+  if (!STATUSES.includes(status)) {
+    throw new Error(`Unknown status "${String(value)}". Valid statuses: ${STATUSES.join(', ')}.`);
+  }
+  return status;
+}
+
+/** An explicit node id (`t1-4`, `ablation-2`, …). */
+function parseNodeId(value, label) {
+  if (typeof value !== 'string') throw new Error(`${label} "id" must be a string.`);
+  const id = value.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id)) {
+    throw new Error(`Invalid ${label} "id" "${id}"; use letters, digits, "-", "_" or "." and start with a letter or digit.`);
+  }
+  return id;
+}
+
+/** Explicit track id, same alphabet as node ids. */
+function parseTrackId(value) {
+  if (typeof value !== 'string') throw new Error('board_add_track "id" must be a string.');
+  const id = value.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id)) {
+    throw new Error(`Invalid board_add_track "id" "${id}"; use letters, digits, "-", "_" or "." and start with a letter or digit.`);
+  }
+  return id;
+}
+
+/** Position of a node id inside a track, or `-1`. */
+function nodeIndex(track, id) {
+  return track.nodes.findIndex(node => node.id === id);
+}
+
+/**
+ * `depends_on` as a list of node ids anywhere on the board (cross-track edges
+ * are allowed; the flow graph only draws same-track ones, the node page resolves
+ * both). An absent or empty list is stored as absent so the UI keeps its
+ * sequential default.
+ */
+function parseDependsOn(value, board, label = 'board_add_node') {
+  if (!Array.isArray(value)) throw new Error(`${label} "depends_on" must be an array of node ids.`);
+  const boardIds = [];
+  for (const candidate of board.tracks) for (const node of candidate.nodes) boardIds.push(node.id);
+  const ids = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      throw new Error(`${label} "depends_on" must contain non-empty node id strings.`);
+    }
+    const id = entry.trim();
+    if (!boardIds.includes(id)) {
+      throw new Error(`Unknown "depends_on" node "${id}" on the board. Known node ids: ${listIds(boardIds)}.`);
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids.length === 0 ? undefined : ids;
+}
+
+/**
+ * `depends_on` edges of the whole board as `Map<nodeId, string[]>` — every track,
+ * cross-track edges included. Used to keep the dependency graph acyclic.
+ */
+function dependencyEdges(board) {
+  const edges = new Map();
+  for (const track of board.tracks) {
+    for (const node of track.nodes) {
+      edges.set(node.id, Array.isArray(node.depends_on) ? node.depends_on.slice() : []);
+    }
+  }
+  return edges;
+}
+
+/** First cycle in the graph as a closed path (`a → b → a`), or `null` when it is acyclic. */
+function findDependencyCycle(edges) {
+  const done = new Set();
+  const onPath = new Set();
+  const path = [];
+  const visit = id => {
+    if (done.has(id)) return null;
+    if (onPath.has(id)) return [...path.slice(path.indexOf(id)), id];
+    onPath.add(id);
+    path.push(id);
+    for (const target of edges.get(id) ?? []) {
+      if (!edges.has(target)) continue;
+      const found = visit(target);
+      if (found) return found;
+    }
+    path.pop();
+    onPath.delete(id);
+    done.add(id);
+    return null;
+  };
+  for (const id of edges.keys()) {
+    const found = visit(id);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Reject an edit whose `depends_on` edges would close a loop. The graph is
+ * acyclic before the edit, so a candidate cycle is always a cycle this edit
+ * created; the prior graph is still checked so a corrupt file cannot be blamed
+ * on the caller.
+ */
+function assertNewDependencyCycle(beforeEdges, board) {
+  const cycle = findDependencyCycle(dependencyEdges(board));
+  if (cycle === null) return;
+  const existing = findDependencyCycle(beforeEdges);
+  if (existing !== null) throw new Error(`The board already contains a dependency cycle: ${existing.join(' → ')}.`);
+  throw new Error(`"depends_on" would create a cycle: ${cycle.join(' → ')}.`);
+}
+
+/** The duplicate-`active` warning line, or `''`. */
+function duplicateActiveWarning(track, node) {
+  if (node.status !== 'active') return '';
+  const others = track.nodes.filter(other => other.id !== node.id && other.status === 'active').map(other => other.id);
+  if (others.length === 0) return '';
+  return `Warning: ${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} also active in this track.`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* tool output contract                                                       */
+/* -------------------------------------------------------------------------- */
+
+const CONTENT_OUTPUT = {
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: { content: { type: 'string' } },
+    required: ['content'],
+  },
+  render: (_args, value) => [{ type: 'text', text: value.content }],
+};
+
+/* -------------------------------------------------------------------------- */
+/* tools                                                                      */
+/* -------------------------------------------------------------------------- */
+
+/** `board_view` — compact plain-text render of the whole board or one track. */
+function boardViewTool() {
+  return {
+    name: 'board_view',
+    description:
+      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. Pass "track" to read a single track, and "full" to also print each node\'s depends_on and deep notes.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        track: {
+          type: 'string',
+          description: 'Optional track id (e.g. "track2") or exact track name. Omit for the whole board.',
+        },
+        full: {
+          type: 'boolean',
+          description:
+            'Also print each node\'s depends_on ids and the full multi-line detail. Omit for the compact view.',
+        },
+      },
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const state = readBoardOrFail();
+      const board = state.board;
+      const filter = supplied(input, 'track') ? findTrack(board, input.track) : null;
+      return { content: formatView(board, filter, input.full === true) };
+    },
+  };
+}
+
+/** The text produced by `board_view`. `full` adds group, depends_on and detail. */
+function formatView(board, filter, full = false) {
+  if (board.tracks.length === 0) {
+    return [
+      `${board.title} — empty board`,
+      '',
+      'No tracks yet. Create one with board_add_track { name, goal }, then add nodes with board_add_node { track, title, status, summary, next }.',
+    ].join('\n');
+  }
+  const tracks = filter === null ? board.tracks : [filter];
+  const { total, counts } = tally(tracks);
+  const lines = [
+    `${board.title} — updated ${relativeTime(board.updated_at)} · ${total} node${total === 1 ? '' : 's'} (${countsText(counts)})`,
+  ];
+  for (let index = 0; index < tracks.length; index += 1) {
+    const track = tracks[index];
+    if (index > 0) lines.push('');
+    lines.push(trackHeading(track));
+    if (track.nodes.length === 0) {
+      lines.push('- (no nodes yet — add one with board_add_node { track, title })');
+      continue;
+    }
+    for (const node of track.nodes) {
+      lines.push(nodeLine(node));
+      if (!full) continue;
+      if (typeof node.group === 'string' && node.group !== '') {
+        lines.push(`  group: ${node.group}`);
+      }
+      if (Array.isArray(node.depends_on) && node.depends_on.length > 0) {
+        lines.push(`  depends_on: ${node.depends_on.join(', ')}`);
+      }
+      if (typeof node.detail === 'string' && node.detail !== '') {
+        for (const detailLine of node.detail.split('\n')) lines.push(`  | ${detailLine}`);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
+/** `board_update` — update status, summary and/or next step of one node. */
+function boardUpdateTool() {
+  return {
+    name: 'board_update',
+    description:
+      'Experiment board: update one existing node\'s status, one-sentence summary, next step, or deep notes. Status is one of done, active, blocked, todo. Mark active only when work is actually in flight; mark blocked only together with a concrete blocker in "next". Keep "summary" to one sentence (max 280 characters) — it is a status, never a log, so paste no raw logs. "detail" REPLACES the deep layer behind the node page and "append_detail" adds one more block to it (both max 4000 characters, still no raw logs); use append_detail to keep the old notes instead of silently overwriting them. Update the existing node instead of adding a duplicate. "group" sets a short group label (max 40 characters) that frames this card together with the cards sharing it in the UI; an empty string clears it.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string', description: 'Node id to update, e.g. "t1-2".' },
+        status: { type: 'string', enum: STATUSES, description: 'New status: done, active, blocked or todo.' },
+        summary: { type: 'string', description: 'New one-sentence status (max 280 characters, never logs).' },
+        next: { type: 'string', description: 'New next step or blocker (max 280 characters). Empty string clears it.' },
+        detail: {
+          type: 'string',
+          description:
+            'Deep notes for the node page: multi-line, max 4000 characters, never raw logs. REPLACES the whole field; empty string clears it. Use append_detail to add to the existing notes.',
+        },
+        append_detail: {
+          type: 'string',
+          description:
+            'One more block of deep notes appended to the existing detail on a new line (max 4000 characters for the result). Keeps the old notes.',
+        },
+        group: {
+          type: 'string',
+          description:
+            'Short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty string clears it.',
+        },
+      },
+      required: ['node'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_update';
+      const nodeId = requireText(input, 'node', label, 120);
+      const status = parseStatus(input.status, label);
+      const hasSummary = supplied(input, 'summary');
+      const hasNext = supplied(input, 'next');
+      const hasDetail = supplied(input, 'detail');
+      const hasAppend = supplied(input, 'append_detail');
+      const hasGroup = supplied(input, 'group');
+      if (status === undefined && !hasSummary && !hasNext && !hasDetail && !hasAppend && !hasGroup) {
+        throw new Error(
+          'board_update needs at least one of "status", "summary", "next", "detail", "append_detail" or "group".',
+        );
+      }
+      const state = readBoardOrFail();
+      const board = state.board;
+      const { track, node } = findNode(board, nodeId);
+
+      const now = nowIso();
+      const previous = node.status;
+      const nextStatus = status === undefined ? previous : status;
+      const statusChanged = nextStatus !== previous;
+      if (hasSummary) node.summary = parseSummary(input.summary, label);
+      if (hasGroup) {
+        const group = parseGroup(input.group, label);
+        if (group === '') delete node.group;
+        else node.group = group;
+      }
+      if (hasNext) node.next = parseNext(input.next, label);
+      if (hasDetail) {
+        const detail = parseDetail(input.detail, label);
+        if (detail === '') delete node.detail;
+        else node.detail = detail;
+      }
+      if (hasAppend) {
+        const addition = parseDetail(input.append_detail, label, 'append_detail');
+        if (addition === '') throw new Error(`${label} "append_detail" needs at least one line of text.`);
+        const existing = typeof node.detail === 'string' && node.detail !== '' ? node.detail : '';
+        const merged = existing === '' ? addition : `${existing}\n${addition}`;
+        if (merged.length > MAX_DETAIL) {
+          throw new Error(
+            `${label} "append_detail" would make "detail" ${merged.length} characters; the deep notes field is capped at ${MAX_DETAIL} characters — pass "detail" with the trimmed text you want to keep instead.`,
+          );
+        }
+        node.detail = merged;
+      }
+      node.status = nextStatus;
+      node.updated_at = now;
+      if (statusChanged) {
+        board.events.push({
+          at: now,
+          node: node.id,
+          track: track.id,
+          from: previous,
+          to: nextStatus,
+          summary: node.summary,
+        });
+      }
+      writeState(board);
+
+      const lines = [nodeLine(node), `Track: ${track.name} — ${tallyText([track])}`];
+      const warning = duplicateActiveWarning(track, node);
+      if (warning !== '') lines.push(warning);
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
+/** `board_add_node` — append (or insert) one node into an existing track. */
+function boardAddNodeTool() {
+  return {
+    name: 'board_add_node',
+    description:
+      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "depends_on" optionally names node ids anywhere on the board, including other tracks.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        track: { type: 'string', description: 'Track id (e.g. "track1") or exact track name.' },
+        title: { type: 'string', description: 'Short node title, e.g. "Train Baseline".' },
+        id: { type: 'string', description: 'Optional explicit node id (e.g. "t1-4"). Auto-assigned when omitted.' },
+        after: { type: 'string', description: 'Optional node id to insert after; default appends to the track.' },
+        status: { type: 'string', enum: STATUSES, description: 'Initial status; defaults to todo.' },
+        summary: { type: 'string', description: 'One-sentence status (max 280 characters, never logs).' },
+        next: { type: 'string', description: 'Next step or blocker (max 280 characters).' },
+        detail: {
+          type: 'string',
+          description: 'Optional multi-line deep notes (max 4000 characters, never raw logs); empty is ignored.',
+        },
+        group: {
+          type: 'string',
+          description: 'Optional short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty is ignored.',
+        },
+        depends_on: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional node ids in the same track this node depends on.',
+        },
+      },
+      required: ['track', 'title'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_add_node';
+      const trackRef = requireText(input, 'track', label, 120);
+      const title = requireText(input, 'title', label, MAX_TITLE);
+      const state = readBoardOrFail();
+      const board = state.board;
+      const dependencyEdgesBefore = dependencyEdges(board);
+      const track = findTrack(board, trackRef);
+
+      let id = nextNodeId(track);
+      if (supplied(input, 'id')) {
+        id = parseNodeId(input.id, label);
+        if (board.tracks.some(candidate => candidate.nodes.some(node => node.id === id))) {
+          throw new Error(`Node id "${id}" already exists on the board.`);
+        }
+      }
+      const status = parseStatus(input.status, label) ?? 'todo';
+      const summary = supplied(input, 'summary') ? parseSummary(input.summary, label) : '';
+      const next = supplied(input, 'next') ? parseNext(input.next, label) : '';
+      const detail = supplied(input, 'detail') ? parseDetail(input.detail, label) : '';
+      const group = supplied(input, 'group') ? parseGroup(input.group, label) : '';
+      const dependsOn = supplied(input, 'depends_on') ? parseDependsOn(input.depends_on, board) : undefined;
+
+      let index = track.nodes.length;
+      if (supplied(input, 'after')) {
+        const afterId = requireText(input, 'after', label, 120);
+        const found = track.nodes.findIndex(node => node.id === afterId);
+        if (found < 0) {
+          throw new Error(
+            `Unknown "after" node "${afterId}" in track "${track.id}". Known node ids: ${listIds(track.nodes.map(node => node.id))}.`,
+          );
+        }
+        index = found + 1;
+      }
+
+      const node = { id, title, status, summary, next };
+      if (dependsOn !== undefined) node.depends_on = dependsOn;
+      if (detail !== '') node.detail = detail;
+      if (group !== '') node.group = group;
+      const stamp = nowIso();
+      node.created_at = stamp;
+      node.updated_at = stamp;
+      track.nodes.splice(index, 0, node);
+      assertNewDependencyCycle(dependencyEdgesBefore, board);
+      writeState(board);
+
+      const lines = [nodeLine(node), `Board: ${tallyText(board.tracks)}`];
+      const warning = duplicateActiveWarning(track, node);
+      if (warning !== '') lines.push(warning);
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
+/** `board_add_track` — create a new track. */
+function boardAddTrackTool() {
+  return {
+    name: 'board_add_track',
+    description:
+      'Experiment board: create a track — one research thread with a short name and a one-line goal. Create one per experiment line, then fill it with nodes via board_add_node and keep them current with board_update.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: { type: 'string', description: 'Track name, e.g. "Track 1: Dataset A (World Model Baseline)".' },
+        goal: { type: 'string', description: 'One-line goal of the track (max 400 characters).' },
+        group: {
+          type: 'string',
+          description:
+            'Optional project group — tracks sharing a group are collected under one collapsible heading on the board (max 40 characters, e.g. "C1").',
+        },
+        id: { type: 'string', description: 'Optional explicit track id (e.g. "track4"). Auto-assigned when omitted.' },
+      },
+      required: ['name'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_add_track';
+      const trackName = requireText(input, 'name', label, MAX_TITLE);
+      const goal = optionalText(input, 'goal', label, MAX_GOAL) ?? '';
+      const group = supplied(input, 'group') ? parseGroup(input.group, label) : '';
+      const state = readBoardOrFail();
+      const board = state.board;
+
+      let id = nextTrackId(board);
+      if (supplied(input, 'id')) {
+        id = parseTrackId(input.id);
+        if (board.tracks.some(track => track.id === id)) throw new Error(`Track id "${id}" already exists on the board.`);
+      }
+      board.tracks.push({ id, name: trackName, goal, ...(group === '' ? {} : { group }), nodes: [] });
+      writeState(board);
+
+      return {
+        content: [
+          `Created ${id} — ${trackName}${group === '' ? '' : ` (group ${group})`}`,
+          `Board: ${tallyText(board.tracks)}`,
+        ].join('\n'),
+      };
+    },
+  };
+}
+
+/** `board_edit` — rename the board, a track or a node; move and reorder nodes. */
+function boardEditTool() {
+  return {
+    name: 'board_edit',
+    description:
+      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track, moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), or rewrites its deep notes and short group label. Status, summary and next step belong to board_update.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        target: { type: 'string', enum: ['board', 'track', 'node'], description: 'What to edit: board, track or node.' },
+        track: {
+          type: 'string',
+          description: 'target=track: the track to edit (id or exact name). target=node: destination track when moving the node.',
+        },
+        node: { type: 'string', description: 'target=node: the node id to edit, e.g. "t1-2".' },
+        title: {
+          type: 'string',
+          description: 'target=board: new board title. target=node: new node title (max 160 characters).',
+        },
+        name: { type: 'string', description: 'target=track: new track name (max 160 characters).' },
+        goal: { type: 'string', description: 'target=track: new one-line goal (max 400 characters). Empty string clears it.' },
+        before: { type: 'string', description: 'target=node: node id in the destination track to place this node before.' },
+        after: { type: 'string', description: 'target=node: node id in the destination track to place this node after.' },
+        depends_on: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'target=node: replace the dependency list with these same-track node ids; an empty array clears it.',
+        },
+        detail: {
+          type: 'string',
+          description:
+            'target=node: replace the multi-line deep notes (max 4000 characters, never raw logs). Empty string clears it.',
+        },
+        group: {
+          type: 'string',
+          description:
+            'target=node: short group label — cards sharing a group are framed together in the UI (max 40 characters). Empty string clears it.',
+        },
+      },
+      required: ['target'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_edit';
+      const target = typeof input.target === 'string' ? input.target.trim().toLowerCase() : '';
+      if (!['board', 'track', 'node'].includes(target)) {
+        throw new Error('board_edit "target" must be one of board, track, node.');
+      }
+      const state = readBoardOrFail();
+      const board = state.board;
+      const dependencyEdgesBefore = dependencyEdges(board);
+
+      if (target === 'board') {
+        const title = requireText(input, 'title', label, MAX_TITLE);
+        board.title = title;
+        writeState(board);
+        return { content: `Board title: ${board.title}` };
+      }
+
+      if (target === 'track') {
+        if (!supplied(input, 'track')) throw new Error('board_edit target=track needs "track".');
+        if (!supplied(input, 'name') && !supplied(input, 'goal') && !supplied(input, 'group')) {
+          throw new Error('board_edit target=track needs "name", "goal" and/or "group".');
+        }
+        const track = findTrack(board, requireText(input, 'track', label, 120));
+        if (supplied(input, 'name')) track.name = requireText(input, 'name', label, MAX_TITLE);
+        if (supplied(input, 'goal')) track.goal = optionalText(input, 'goal', label, MAX_GOAL) ?? '';
+        if (supplied(input, 'group')) {
+          const group = parseGroup(input.group, label);
+          if (group === '') delete track.group;
+          else track.group = group;
+        }
+        writeState(board);
+        return { content: [trackHeading(track), `Track: ${track.id} — ${tallyText([track])}`].join('\n') };
+      }
+
+      if (!supplied(input, 'node')) throw new Error('board_edit target=node needs "node".');
+      if (!['title', 'track', 'before', 'after', 'depends_on', 'detail', 'group'].some(key => supplied(input, key))) {
+        throw new Error(
+          'board_edit target=node needs at least one of "title", "track", "before", "after", "depends_on", "detail" or "group".',
+        );
+      }
+      if (supplied(input, 'before') && supplied(input, 'after')) {
+        throw new Error('board_edit target=node accepts "before" or "after", not both.');
+      }
+      const nodeId = requireText(input, 'node', label, 120);
+      const found = findNode(board, nodeId);
+      const node = found.node;
+      const moving = supplied(input, 'track');
+      const destination = moving ? findTrack(board, requireText(input, 'track', label, 120)) : found.track;
+      const notes = [];
+
+      if (supplied(input, 'title')) node.title = requireText(input, 'title', label, MAX_TITLE);
+
+      if (supplied(input, 'detail')) {
+        const detail = parseDetail(input.detail, label);
+        if (detail === '') delete node.detail;
+        else node.detail = detail;
+      }
+
+      if (supplied(input, 'group')) {
+        const group = parseGroup(input.group, label);
+        if (group === '') delete node.group;
+        else node.group = group;
+      }
+
+      const beforeId = supplied(input, 'before') ? requireText(input, 'before', label, 120) : '';
+      const afterId = supplied(input, 'after') ? requireText(input, 'after', label, 120) : '';
+      if (beforeId === nodeId || afterId === nodeId) throw new Error('board_edit cannot place a node relative to itself.');
+
+      let explicitDeps;
+      if (supplied(input, 'depends_on')) explicitDeps = parseDependsOn(input.depends_on, board, label) ?? [];
+      if (explicitDeps !== undefined && explicitDeps.includes(nodeId)) {
+        throw new Error('board_edit "depends_on" cannot name the node itself.');
+      }
+
+      const reposition = moving || beforeId !== '' || afterId !== '';
+      if (reposition) {
+        const destinationIds = destination.nodes.map(other => other.id).filter(id => id !== nodeId);
+        if (beforeId !== '' && !destinationIds.includes(beforeId)) {
+          throw new Error(`Unknown "before" node "${beforeId}" in track "${destination.id}". Known node ids: ${listIds(destinationIds)}.`);
+        }
+        if (afterId !== '' && !destinationIds.includes(afterId)) {
+          throw new Error(`Unknown "after" node "${afterId}" in track "${destination.id}". Known node ids: ${listIds(destinationIds)}.`);
+        }
+        const origin = found.track;
+        origin.nodes.splice(nodeIndex(origin, nodeId), 1);
+        let index = destination.nodes.length;
+        if (beforeId !== '') index = nodeIndex(destination, beforeId);
+        if (afterId !== '') index = nodeIndex(destination, afterId) + 1;
+        destination.nodes.splice(index, 0, node);
+      }
+
+      const onBoard = new Set();
+      for (const candidate of board.tracks) {
+        for (const other of candidate.nodes) if (other.id !== nodeId) onBoard.add(other.id);
+      }
+      const wanted = explicitDeps === undefined ? (Array.isArray(node.depends_on) ? node.depends_on : []) : explicitDeps;
+      const kept = wanted.filter(id => onBoard.has(id));
+      const dropped = wanted.filter(id => !onBoard.has(id));
+      if (dropped.length > 0) {
+        notes.push(`Dropped depends_on entries that are no longer on the board: ${dropped.join(', ')}.`);
+      }
+      if (kept.length > 0) node.depends_on = kept;
+      else delete node.depends_on;
+      assertNewDependencyCycle(dependencyEdgesBefore, board);
+      node.updated_at = nowIso();
+      writeState(board);
+
+      const lines = [nodeLine(node), `Track: ${destination.name} — ${tallyText([destination])}`];
+      if (destination !== found.track) lines.push(`Moved ${node.id} from ${found.track.name}.`);
+      lines.push(...notes);
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
+/** `board_delete` — remove one node or one track. */
+function boardDeleteTool() {
+  return {
+    name: 'board_delete',
+    description:
+      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it; deleting a non-empty track requires "cascade": true. There is no undo, so retire work that really happened with board_update instead of deleting it.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string', description: 'Node id to delete, e.g. "t1-3".' },
+        track: { type: 'string', description: 'Track id or exact name to delete.' },
+        cascade: { type: 'boolean', description: 'Allow deleting a track together with its nodes. Defaults to false.' },
+      },
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_delete';
+      const hasNode = supplied(input, 'node');
+      const hasTrack = supplied(input, 'track');
+      if (hasNode === hasTrack) throw new Error('board_delete needs exactly one of "node" or "track".');
+      const state = readBoardOrFail();
+      const board = state.board;
+
+      /** Remove `id` from every depends_on list; returns how many references went away. */
+      const stripDependency = id => {
+        let pruned = 0;
+        for (const candidate of board.tracks) {
+          for (const sibling of candidate.nodes) {
+            if (!Array.isArray(sibling.depends_on)) continue;
+            const next = sibling.depends_on.filter(entry => entry !== id);
+            if (next.length === sibling.depends_on.length) continue;
+            pruned += sibling.depends_on.length - next.length;
+            if (next.length > 0) sibling.depends_on = next;
+            else delete sibling.depends_on;
+          }
+        }
+        return pruned;
+      };
+
+      if (hasNode) {
+        const nodeId = requireText(input, 'node', label, 120);
+        const { track, node } = findNode(board, nodeId);
+        track.nodes.splice(nodeIndex(track, nodeId), 1);
+        const pruned = stripDependency(nodeId);
+        const eventsBefore = board.events.length;
+        board.events = board.events.filter(event => event.node !== nodeId);
+        const prunedEvents = eventsBefore - board.events.length;
+        writeState(board);
+        const lines = [`Deleted ${node.id} ${node.title} from ${track.name}`];
+        if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${node.id}.`);
+        if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for ${node.id}.`);
+        lines.push(`Track: ${track.name} — ${tallyText([track])}`);
+        return { content: lines.join('\n') };
+      }
+
+      const track = findTrack(board, requireText(input, 'track', label, 120));
+      const cascade = input.cascade === true;
+      if (track.nodes.length > 0 && !cascade) {
+        throw new Error(
+          `Track ${track.id} still has ${track.nodes.length} node${track.nodes.length === 1 ? '' : 's'}. Delete them with board_delete { node, ... } or pass "cascade": true to remove the whole track.`,
+        );
+      }
+      const removedIds = track.nodes.map(node => node.id);
+      board.tracks = board.tracks.filter(candidate => candidate.id !== track.id);
+      let pruned = 0;
+      for (const id of removedIds) pruned += stripDependency(id);
+      const removed = new Set(removedIds);
+      const eventsBefore = board.events.length;
+      board.events = board.events.filter(event => !removed.has(event.node));
+      const prunedEvents = eventsBefore - board.events.length;
+      writeState(board);
+      const lines = [`Deleted ${track.id} — ${track.name} (${removedIds.length} node${removedIds.length === 1 ? '' : 's'})`];
+      if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to its nodes.`);
+      if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for its nodes.`);
+      lines.push(`Board: ${tallyText(board.tracks)}`);
+      return { content: lines.join('\n') };
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* HTTP route                                                                 */
+/* -------------------------------------------------------------------------- */
+
+/** JSON response with the no-store contract the client expects. */
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.statusCode = status;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.setHeader('cache-control', 'no-store');
+  res.end(body);
+}
+
+/**
+ * Enforce the connection policy before answering anything.
+ * @returns the rejection status, or undefined when the request may proceed.
+ */
+function requestRejection(ctx, req) {
+  let connection;
+  try {
+    connection = ctx.connection;
+  } catch {
+    return undefined;
+  }
+  if (connection === undefined || connection === null || typeof connection.requestRejection !== 'function') {
+    return undefined;
+  }
+  try {
+    const rejection = connection.requestRejection(req);
+    if (rejection === undefined || rejection === null) return undefined;
+    return typeof rejection === 'number' ? rejection : 403;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whole-board payload served to the client panel. */
+function statePayload() {
+  const state = readState();
+  const board = state.board;
+  const { counts } = tally(board.tracks);
+  const payload = {
+    ok: true,
+    board: {
+      version: 1,
+      title: board.title,
+      updated_at: board.updated_at,
+      tracks: board.tracks,
+      events: board.events.slice(-ROUTE_EVENT_LIMIT),
+    },
+    file: state.file,
+    ageMs: ageMsOf(board, state.mtimeMs),
+    counts,
+  };
+  if (state.error !== null) payload.error = state.error;
+  return payload;
+}
+
+/** Age of the last successful write in ms; falls back to the file mtime. */
+function ageMsOf(board, mtimeMs) {
+  const parsed = typeof board.updated_at === 'string' ? Date.parse(board.updated_at) : Number.NaN;
+  const then = Number.isFinite(parsed) ? parsed : mtimeMs;
+  if (!Number.isFinite(then)) return null;
+  return Math.max(0, Date.now() - then);
+}
+
+/** `GET /exp-board/state` handler. A broken board never becomes an HTTP 500. */
+function createStateHandler(ctx) {
+  return function handleState(req, res) {
+    const rejection = requestRejection(ctx, req);
+    if (rejection !== undefined) {
+      res.statusCode = rejection;
+      res.end();
+      return;
+    }
+    if (req.method !== 'GET') {
+      res.statusCode = 405;
+      res.setHeader('allow', 'GET');
+      res.end();
+      return;
+    }
+    try {
+      sendJson(res, 200, statePayload());
+    } catch (error) {
+      sendJson(res, 200, {
+        ok: true,
+        board: { ...emptyBoard(), events: [] },
+        file: boardFile(),
+        ageMs: null,
+        counts: { done: 0, active: 0, blocked: 0, todo: 0 },
+        error: `board service error: ${describe(error)}`,
+      });
+    }
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* plugin entry                                                               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Register the board route and the six `board_*` tools.
+ * @param {object} ctx - plugin context.
+ */
+export function apply(ctx) {
+  const handler = createStateHandler(ctx);
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'exact', path: ROUTE_PATH, handler }),
+    'exp-board: state route',
+  );
+
+  const tools = [
+    [boardViewTool(), 'exp-board: board_view tool'],
+    [boardUpdateTool(), 'exp-board: board_update tool'],
+    [boardAddNodeTool(), 'exp-board: board_add_node tool'],
+    [boardAddTrackTool(), 'exp-board: board_add_track tool'],
+    [boardEditTool(), 'exp-board: board_edit tool'],
+    [boardDeleteTool(), 'exp-board: board_delete tool'],
+  ];
+  for (const [definition, label] of tools) {
+    ctx.effect(() => ctx.tools.register(definition), label);
+  }
+}

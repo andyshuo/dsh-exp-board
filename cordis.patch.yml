@@ -1,0 +1,5 @@
+# Adds the experiment board plugin to the desktop composition: agent-facing
+# tools that maintain tracks/node status, and a left-sidebar page with track/node drill-down.
+- insert:
+    - id: exp-board
+      name: '@local/dsh-exp-board'

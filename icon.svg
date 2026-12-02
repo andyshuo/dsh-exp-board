@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Experiment board">
+  <rect x="5.5" y="9.5" width="53" height="14" rx="6" stroke="currentColor" stroke-width="3.2"/>
+  <rect x="5.5" y="40.5" width="30" height="14" rx="6" stroke="currentColor" stroke-width="3.2"/>
+  <path d="M35.5 40.5v-3.6a4 4 0 0 0-4-4H15" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" opacity="0.55"/>
+  <circle cx="15" cy="16.5" r="4" fill="#2ea043"/>
+  <circle cx="29" cy="16.5" r="4" fill="#1f6feb"/>
+  <circle cx="44" cy="16.5" r="4" fill="#da3633"/>
+  <circle cx="20.5" cy="47.5" r="4" fill="#1f6feb"/>
+</svg>

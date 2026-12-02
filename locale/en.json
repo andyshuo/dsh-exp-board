@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Experiment Board",
+    "description": "Agent-maintained experiment board on its own page from the left sidebar: tracks and nodes with status, summary and next step, and drill-down track / node pages carrying the detailed notes."
+  }
+}

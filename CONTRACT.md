@@ -1,0 +1,511 @@
+# dsh-exp-board — build contract (coordination sheet, not shipped)
+
+DSH Desktop plugin that gives the agent tools to maintain a **high-level experiment board**
+(tracks → nodes with status) and renders it live as a full page opened from the left sidebar.
+
+Package: `@local/dsh-exp-board` · plugin id: `exp-board` · dir: `/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board`
+Reference implementations to copy patterns from (local, plain-JS, proven in this profile):
+
+- `/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-github-inbox/index.js` — Host HTTP route registered with
+  `ctx.webServer.register({ kind: 'exact', path, handler })` + `ctx.connection.requestRejection(req)` policy gate
+  (see its `handler`, `reject`, `sendJson`, `apply` around lines 590–660).
+- `/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-github-inbox/client.js` — client module-loader factory,
+  locale dict, polling fetch, `--dsw-alias-*` styling.
+- `.../dsh/node_modules/@deepseek-ai/dsh-timeline/src/client/index.ts` (inside the app bundle; read with
+  `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" -e '...'` or the read tool) — left-rail entry plus main-panel page registration.
+- `.../@deepseek-ai/dsh-timeline/src/tools.ts` — Host tool definition shape.
+
+## Hard rules
+
+- Host `index.js`: plain ESM, **Node builtins only**. Do NOT import `@deepseek-ai/*` (the linked package cannot
+  resolve them). `ctx.effect(...)` returns/takes disposers; tools are plain object literals:
+  `{ name, description, parameters: <JSON Schema object>, output: { schema, render }, async execute(args, exec) }`.
+- Client `client.js`: `window.__ModuleLoader__.load({ id: '@local/dsh-exp-board', factory(require) {...} })`,
+  `const React = require('react')`, `h = React.createElement`, **no JSX, no imports**, return
+  `{ inject: [...], apply(ctx) {...} }`.
+- Every file is UTF-8, LF, 2-space indent. No `console.log` noise in the Host (one startup-free line is fine).
+- Do not touch files outside your scope. Do not delete anything. Do not create temp files outside the repo
+  (use `.scratch/` inside the repo if truly needed — prefer no files at all).
+- Tests: this plugin has no test suite; the verifier checks behavior through real tool calls and the GUI.
+
+## Board data model (single source of truth)
+
+File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`.
+
+```json
+{
+  "version": 1,
+  "title": "Research Tracks",
+  "updated_at": "2026-12-02T14:05:00.000Z",
+  "tracks": [
+    {
+      "id": "track1",
+      "name": "Track 1: Dataset A (World Model Baseline)",
+      "goal": "完成 camera-only baseline 訓練與閉環評估",
+      "nodes": [
+        {
+          "id": "t1-1",
+          "title": "Data Prep",
+          "status": "done",
+          "summary": "完成 1.2M frames 預處理與 shard 切分",
+          "next": "進入訓練",
+          "updated_at": "2026-12-02T13:50:00.000Z",
+          "depends_on": []
+        }
+      ]
+    }
+  ],
+  "events": [
+    { "at": "2026-12-02T13:50:00.000Z", "node": "t1-1", "track": "track1", "from": "active", "to": "done", "summary": "完成 1.2M frames 預處理與 shard 切分" }
+  ]
+}
+```
+
+- `status` ∈ `done | active | blocked | todo` (lowercase). Anything else is rejected.
+- `node.id` unique across the whole board. `track.id` unique. Track ids are `track<N>` by default; node ids are
+  `<trackId-without-dash>-<N>` (e.g. `track1` → `t1-1`, `t2-3`).
+- `summary` one sentence, free text, **max 280 chars, newlines collapsed to a space**; it is a status, never a log.
+  `next` max 280 chars, optional.
+- `depends_on` optional array of node ids **anywhere on the board** (cross-track allowed); the flow graph only draws
+  same-track pairs, the node page resolves both directions board-wide. Default: sequential
+  (each node points at the previous one) when `depends_on` is absent.
+- At most one `active` node per track is the intended convention; the writer does NOT enforce it but reports a
+  warning when a second one appears.
+- `events` capped at the newest 200. `updated_at` = time of the last successful write.
+- Missing file → an empty board on read (`{version:1,title:'Research Tracks',tracks:[],events:[]}`); first write
+  creates the directory recursively.
+- Writes are atomic: serialize, `mkdir(dir, {recursive:true})`, write `state.json.tmp-<pid>-<rand>` in the same
+  directory, `fs.renameSync` over the target, `chmodSync(0o644)` on the temp before rename. Pretty-print with
+  2 spaces and a trailing newline.
+- Corrupt/unreadable JSON on write: back up nothing (no deletes allowed), throw a clear tool error
+  `board file is not valid JSON (<path>): <message>`.
+
+## Host HTTP route (client data source)
+
+`GET /exp-board/state` → `200 application/json`, `cache-control: no-store`:
+
+```json
+{
+  "ok": true,
+  "board": { "version": 1, "title": "...", "updated_at": "...", "tracks": [...], "events": [...last 20] },
+  "file": "/Users/kuotsaishuo/.dsh/experiment-board/state.json",
+  "ageMs": 12345,
+  "counts": { "done": 0, "active": 0, "blocked": 0, "todo": 0 }
+}
+```
+
+- Must pass the connection policy gate (copy `reject()` from github-inbox) before answering.
+- Only `GET`; anything else `405` with `allow: GET`.
+- Unreadable/corrupt board file must NOT 500: answer `200` with `ok:true`, empty board, and an
+  `error: "<message>"` field so the panel can show it.
+
+## Agent tools (Host)
+
+Registered globally through `ctx.tools.register(...)` exactly like the timeline package (plain object, no
+`defineTool`). All return canonical values shaped `{ content: string }` with
+`output = { schema: { type:'object', properties:{ content:{type:'string'} }, required:['content'], additionalProperties:false },
+render: (_a, v) => [{ type:'text', text: v.content }] }`.
+
+1. `board_view` — params `{ track?: string, full?: boolean }`. Content: compact plain-text board (one `summary` line per
+   node; `full: true` adds a `depends_on:` line and the `| `-prefixed `detail` lines under each node), e.g.
+
+```
+Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 todo)
+# Track 1: Dataset A (World Model Baseline) — 完成 camera-only baseline 訓練與閉環評估
+- done    t1-1 Data Prep — 完成 1.2M frames 預處理與 shard 切分 → 進入訓練
+- active  t1-2 Train Baseline — Val loss 0.42，預計 2 小時後收斂 → 存 checkpoint 並跑 eval
+- blocked t2-2 Scale Up — 卡在 CUDA OOM → 調整 gradient accumulation 與 FP8
+```
+
+Include node ids, status word, title, summary, and `→ next` when set; one blank line between tracks; when the
+board is empty say so and show the `board_add_track` hint. `track` filters to one track (error on unknown id).
+
+2. `board_update` — params `{ node: string(required), status?: enum, summary?: string, next?: string, detail?: string, append_detail?: string }`.
+   `detail` replaces the field (empty clears); `append_detail` appends one block on a new line and keeps the old notes, and
+   the merged text must stay within 4000 characters.
+   At least one of status/summary/next must be present. Appends an event when status changes. Content: the
+   updated single node line, then `Track: <name> — <counts>`; on a duplicate-`active` warning append
+   `Warning: <other node id> is also active in this track.`
+
+3. `board_add_node` — params `{ track(required), title(required), id?, after?, status?, summary?, next?, depends_on? }`.
+   `after` = insert after this node id (default append). Auto id when omitted. Content: created node line + board counts.
+
+4. `board_add_track` — params `{ name(required), goal?, id? }`. Content: `Created track1 — <name>` + counts.
+
+5. `board_edit` — params `{ target(required): 'board'|'track'|'node', track?, node?, title?, name?, goal?, before?, after?, depends_on? }`.
+   `target:'board'` needs `title`; `target:'track'` needs `track` plus at least one of `name`/`goal` (empty `goal` clears it);
+   `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`. `track` on a node edit is the
+   destination track (the node is removed from its old track and inserted at `before`/`after`, else appended);
+   `before` and `after` are mutually exclusive and must name a sibling in the destination track, never the node itself.
+   `depends_on` replaces the list wholesale (`[]` clears), is validated against every node on the board, and entries that no
+   longer exist are dropped with a `Dropped depends_on entries that are no longer on the board …` line. Bumps the node's `updated_at`, appends no
+   event (identity/order changes are not status transitions). Content: node line + `Track: …` (+ `Moved <id> from <track>`).
+
+6. `board_delete` — params `{ node?: string, track?: string, cascade?: boolean }`. Exactly one of `node`/`track`. Deleting a node
+   strips every `depends_on` reference to it board-wide (reported as `Dropped N depends_on reference(s)`). Deleting a track
+   requires `cascade: true` when it still has nodes; it removes the track and strips cross-track references to its node ids.
+   No undo, no backup file (deletion is limited to rows inside the board JSON). Content: `Deleted <id> <title> from <track>` +
+   pruned-reference note + `Track: …` counts (track deletion reports board counts).
+
+Tool names are global; prefix descriptions with "Experiment board:" and tell the model: keep `summary` to one
+sentence, never paste logs, mark `blocked` only with a concrete blocker in `next`, mark `active` when work is
+actually in flight, update the existing node instead of adding a duplicate.
+
+## Client UI (left rail entry + main page)
+
+- `inject: ['slots', 'locale', 'layout']`; `ctx.effect(() => ctx.locale.register('exp-board', DICT))`;
+  `const t = ctx.locale.bind('exp-board')`; `PANEL_ID = 'exp-board'` is used for both slots.
+- Left-rail entry (above the workspace list): `ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+  name:'sidebar.panellist', id: PANEL_ID, order: 10, locale:'exp-board', label: () => t('panel_label') },
+  BoardIcon))` — the owner passes `{ size, active }`; the glyph draws with `currentColor`.
+- Full page: `ctx.slots.inject('main', () => ctx.slots.register({ name:'main', key: PANEL_ID,
+  locale:'exp-board', inject: () => ({ closePanel }) }, BoardPage))`, where
+  `closePanel = () => ctx.layout.selectPanel(null)`. The shell dispatches `main` by the sidebar entry id, so the
+  two ids must match; `BoardPage` renders the shared `BoardPanel` with `variant:'page'`.
+- The board polls `GET /exp-board/state` every 3000 ms while `document.visibilityState === 'visible'` and every
+  15000 ms otherwise; `AbortController` timeout 8000 ms; keep last good data on failure and show a compact error
+  banner ("Could not reach the board service — <message>"); render "Loading…" only on the first request.
+- Layout: header (board title, "Back to chat" on the page, `updated Xm ago` mono/muted, stale chip when age >
+  10 min, Refresh button, filter toggle "Actionable only"); legend; one card per track (name + goal); nodes as
+  pills in a wrapping row with `→` arrows, sequential edges by default or `depends_on`; click a node selects it
+  and fills a detail panel (title, status, summary, next, last updated, track). Filter dims non-`active`/non-
+  `blocked` nodes to 30 % opacity (do NOT hide them, so adjacency stays readable) while keeping arrows visible.
+  Page variant lays the cards out in `repeat(auto-fit, minmax(520px, 1fr))` and pads wider.
+- Status colors: `done` = `--dsw-static-green-500`, `active` = `--dsw-static-blue-500` (subtle pulse ok),
+  `blocked` = `--dsw-static-red-500`, `todo` = `--dsw-alias-bg-layer-3` with `--dsw-alias-border-l1` border.
+  Text `--dsw-alias-label-primary/-secondary/-tertiary`; surfaces `--dsw-alias-bg-layer-2/-3`; borders
+  `--dsw-alias-border-l1`. No hard-coded hex outside artwork.
+- Empty state (no tracks): one line explaining the agent creates the board, plus a monospace hint of the tool
+  call form. All visible strings go through `t(...)` with both `en` and `zh` dictionaries (profile is zh).
+
+## Files & ownership
+
+| File | Owner |
+|---|---|
+| `index.js` (Host: storage, route, tools) | host-dev |
+| `client.js`, `locale/en.json`, `locale/zh.json` | client-dev |
+| `package.json`, `cordis.patch.yml`, `icon.svg`, `docs/detail.md`, `README.md`, `CONTRACT.md` | lead |
+
+`meta.title` = `Experiment Board`, `meta.description` = `Agent-maintained experiment board on its own page from the left sidebar: tracks and nodes with status, summary and next step, and drill-down track / node pages carrying the detailed notes.` — put these two keys in `locale/en.json` + `locale/zh.json`.
+## Page depth (v1.2): node `detail` + drill-down pages
+
+**Goal (user, 2026-12-02):** the board is one page; pressing a page must open a *new* page, deeper, so it can
+carry more detailed information than one summary line.
+
+### Data model additions (host)
+
+- `node.detail: string` — free-form, **multi-line allowed** (newlines kept, `\r\n` → `\n`), leading/trailing
+  whitespace trimmed, hard cap **4000 characters** (over → error naming the exact length). Empty string clears it.
+  It is the deep layer: what was tried, decisions, numbers, failure modes. Still no raw logs (no stack dumps, no
+  per-step dumps); a short bullet list is fine.
+- `node.created_at: string` — ISO timestamp stamped when `board_add_node` creates the node; preserved by
+  `board_update` and `board_edit`. Files written by v1.1 have no `created_at`; normalize it to
+  `updated_at` when absent (null when both absent).
+- `normalizeNode` keeps `detail` (multi-line, truncated to 4000 when longer in a hand-edited file) and
+  `created_at`; unknown keys still dropped. `writeState` unchanged (atomic tmp+chmod+rename, stamps board
+  `updated_at`).
+
+### Host tool changes (index.js)
+
+- `board_add_node`: new optional string param `detail` (same validation), stored when supplied; also stamps
+  `created_at = nowIso()`.
+- `board_update`: new optional string param `detail`. Supplied → validated and assigned (empty string clears).
+  The "at least one field" check becomes `status` / `summary` / `next` / `detail`.
+- `board_edit` (target `node`): new optional string param `detail`, same rules; it counts as a supplied field for
+  the "at least one field to change" check. When `detail` is not supplied it is left untouched.
+- Tool text output keeps its current shape (no detail echo); descriptions mention `detail` = multi-line deep
+  notes, max 4000 chars, never raw logs.
+- `board_view` output unchanged (still one `summary` line per node).
+
+### Client UI changes (client.js) — three-level depth
+
+State: `view = { kind: 'board' } | { kind: 'track', trackId } | { kind: 'node', nodeId }`, plus an optional
+breadcrumb trail derived from it. One `poll` loop as today (single component keeps ownership of payload +
+`fetchError` + `selectedId` removal), last-good data retained across failures.
+
+- **Board page (level 1):** unchanged cards, but clicking a **track header/name** opens the track page and clicking
+  a **node pill** opens the node page. The old inline detail panel is removed (the node page replaces it).
+- **Track page (level 2):** breadcrumb `Board / <track name>`; header: goal, status tally chips, node count,
+  `updated <age>`, stale chip, Refresh + filter toggle; node **rows** (one per node, `depends_on` order preserved):
+  status pill, id + title, summary line, next step (muted, prefixed arrow), `updated <age>`, a `detail` badge when
+  detail is present, and compact depends-on ids. Clicking a row → node page. Below the rows, a **History** list of
+  this track's events (newest first, at most 30): `<age> · <node title> · <from> → <to> · <summary>`.
+- **Node page (level 3):** breadcrumb `Board / <track name> / <node title>`; title row with status pill, id, meta
+  (`created <age>`, `updated <age>`); `summary`; **Detail** block: `detail` rendered with `whiteSpace: 'pre-wrap'`
+  on a sunken surface (`--dsw-alias-bg-layer-3`), scrollable, with a muted "no detail recorded yet — the agent
+  fills this with board_update { detail }" hint when empty; **Next / blocker**; **Depends on** (clickable node ids
+  with their titles, resolves across tracks); **Blocks** (nodes anywhere on the board whose `depends_on` names this
+  node, clickable); **History**: per-node events newest first with `from → to` and the dwell time in the previous
+  status.
+- Navigation: every page shows a back control (one level up) and clickable breadcrumb segments; `Esc` not
+  required. If a poll shows the current track/node disappeared, fall back one level (node → track → board), and
+  keep the board page when the whole board is empty. Deep links are not persisted (no URL/router) — state is
+  component-local, so a page refresh returns to the board.
+- All new visible strings go through `t(...)` with both `en` and `zh` (parity checked by the harness). Theme tokens
+  only (`--dsw-alias-*`, `--dsw-static-*`), no hard-coded hex outside artwork; long text must wrap
+  (`overflowWrap: 'anywhere'`) and never push the layout wider than the panel.
+- `main` page header keeps `Back to chat`; the rail entry, slot registrations, polling cadences and route contract
+  are unchanged.
+
+### Verification checklist for v1.2
+
+1. Host: create node with `detail` (multi-line), read back via `board_view`/state file; `board_update` edits and
+   clears detail; 4001 chars rejected with exact counter; `created_at` set on add and preserved on update/edit.
+2. Client harness: render all three levels from a seeded payload (board → track → node), assert track rows carry
+   summary/next/detail badge, node page renders multi-line detail with `preWhite`, dependents/depends-on resolve
+   across tracks, breadcrumb back works, and en/zh key parity holds.
+3. Live: reload via `plugin_manager set_plugin` disable→enable, then a fresh subagent calls the tools to add a
+   node with detail; user refreshes the GUI and clicks board → track → node.
+
+## v1.3: agent-ergonomics fixes from the fresh-agent skill smoke test
+
+Found by `/Users/kuotsaishuo/.dsh/skills/experiment-board/SKILL.md`-driven smoke test (a fresh agent following only the skill):
+
+- `depends_on` is board-wide: `parseDependsOn(value, board, label)` validates against every node id on the board and the
+  message names board-wide ids. `board_add_node` and `board_edit` both accept cross-track ids; `board_edit` keeps them on a
+  move (only ids that disappeared from the board are dropped). The client flow graph still draws only same-track edges, so
+  cross-track input falls back to sequential order there while the node page lists both directions.
+- `board_update` gained `append_detail` (append on a new line, result capped at 4000) because plain `detail` replaces the
+  field silently — the single most destructive surprise for an agent writing accumulated notes.
+- `board_view` gained `full: true` (per-node `depends_on:` line + `| `-prefixed detail lines) so an agent can verify deep
+  notes and edges from the tool instead of reading the state file.
+- `board_delete` now prunes the removed node's `events` entries (and a cascade-deletes whole track's), reporting
+  `Removed N history entries …`; before v1.3 the log kept orphan events pointing at nodes that no longer exist.
+- Skill text updated for the rest of the smoke-test gaps: `target` is mandatory on `board_edit` with a per-target parameter
+  map, `track` accepts an id or the exact name while `node` accepts only an id, `status` defaults to `todo` on add, ids are
+  auto-assigned and returned, the duplicate-`active` warning reads `Warning: t1-1 is also active in this track.`, and the
+  four write-tool output shapes are documented so an agent can confirm success without a second read.
+
+## v1.4: branches, arbitrary connections, compact cards
+
+User ask: the board must express branches and connections between multiple cards, card text must not be
+oversized, and the skill must document the whole process.
+
+- Host (`index.js`, 1153 → 1212 lines): `dependencyEdges(board)` (:511) maps every node to its `depends_on`
+  targets board-wide; `findDependencyCycle(edges)` (:522) is an iterative-state DFS over that graph and
+  returns the first cycle as a closed path; `assertNewDependencyCycle(beforeEdges, board)` (:554) runs from
+  `board_add_node` (:817) and `board_edit` (:997) right before `writeState`, so a rejected write leaves the
+  file byte-identical. Cycle message: `"depends_on" would create a cycle: t1-1 → t1-2 → t1-1.`; a board that
+  already contains a cycle (hand-edited file) throws the defensive `The board already contains a dependency
+  cycle: …`. Diamonds, fan-out, fan-in and cross-track edges are all accepted. `board_update` cannot change
+  `depends_on`, so it needs no check.
+- Client (`client.js`, 1684 → 1992 lines): the `→` pill row is gone. `graphOf(nodes, edges)` (:375) computes
+  `level(node)` by longest-path relaxation (capped, so a cycle settles), groups nodes into columns and dedupes
+  pairs; `TrackCard` (:753) renders columns as flex stacks inside a horizontally scrollable frame.
+  `edgeGeometry` (:435) builds a cubic bezier + arrowhead from measured rects and returns `null` for
+  backward/same-column pairs; `useEdgePaths` (:460) measures the wrap and every tile, re-measures on
+  `ResizeObserver`, window resize and each new data signature; `EdgeLayer` (:542) is an absolutely positioned
+  SVG behind the tiles, fainter (0.28) in actionable-filter mode so connections stay visible. `NodePill`
+  (:636) became a fixed-width tile: title 11.5/600 with `TILE_TITLE_MAX = 210`, summary 10.5 with
+  `TILE_SUMMARY_MAX = 260`, both ellipsised single lines, mono id 9.5. Node page edge chips (:1327) show the
+  counterpart title and the foreign track name for cross-track entries. Locale keys unchanged (62/62).
+- Skill v1.4: new sections "分支與多對多連線" (branch/merge/cross-track recipes, no-cycle rule, don't draw
+  spaghetti) and "卡片文字要短（看板是給人一眼掃的）" (title ≤ 20 chars, card shows ~60 chars of summary,
+  short track names, don't repeat the same text at three levels, 3–8 nodes per track), and "完整流程" — a
+  six-step lifecycle (接手判斷 → 開場建板 → 每次推進 → 卡住/失敗 → 收尾/切換 → 回覆前 → 什麼時候不要用),
+  replacing the old three-bullet 建議流程.
+- Verification: host harness 20/20 (`cycle` rejected atomically, diamond accepted, cross-track accepted,
+  self-dep keeps its own error, legal 1500-node chain deep-checked without stack overflow) plus the older
+  16/16 suite green; client harness 26/26 (columns, edge counts, measured curve geometry, arrowhead position,
+  cross-track draws nothing, 11.5/10.5/9.5 typography with ellipsis, empty/ragged/no-throw cases) plus the
+  older 46/46 render suite green and locale parity 62/62.
+
+## v1.5: in-place card expansion (2026-12-02)
+
+User feedback: the compact tile is too small to read; pressing a card must show its text in full, wrapped,
+and larger. Implemented in `client.js` only (host/tools/data unchanged):
+
+- constants: `TILE_EXPANDED_WIDTH = 460` next to `COLUMN_WIDTH` (232).
+- `NodePill` is now a `div` with `role="button"`, `tabIndex=0`, `aria-expanded`, and toggles on click and on
+  Enter/Space; collapsed it renders exactly the old three ellipsised lines, expanded it renders the title
+  at 13 px/1.45 (`pre-wrap`), the full summary at 12 px/1.55 (`pre-wrap`, `overflow-wrap:anywhere`), the
+  next step, and a footer with an `Open node page` button (the drill-down stays reachable) plus the status.
+- `TrackCard` owns `expandedId` (one open card per track), drops it when that node leaves the board,
+  widens the owning column to `TILE_EXPANDED_WIDTH` (other columns stay 232 px), and puts `expandedId` into
+  the measurement signature so `useEdgePaths` re-measures the arrows after the width change.
+- locale: `expand_node`, `collapse_node`, `collapse_node_short`, `open_detail` (en/zh, 66 keys parity).
+- verification: `.scratch/expand-harness.js` 22/22 (collapsed shape, expand on click, wrapped full summary,
+  next line, 13 px title, 232→460 column width, edges re-measured, collapse, Enter/Space, node-page link,
+  track header navigation); older suites still green (`dag-harness.js` 26/26, `harness-v12.js` 36/36,
+  `locale-parity.js` 66/66).
+
+## v1.6: readability pass (2026-12-02)
+
+User feedback after v1.5: "it is hard to read now", with three picks — the whole board's type is too small
+and dense, text is small *and grey* on the filled tiles, and expanding caused a horizontal scroll / messy
+layout. Client-only changes again:
+
+- contrast fix (the real bug): filled `done`/`active`/`blocked` tiles used `T.text2` (secondary grey) for the
+  summary on a solid green/blue/red fill. They now use `T.onSolid` at `opacity: 0.92`; `todo` tiles keep
+  `T.text2` on the quiet `sunken` fill.
+- scale: `COLUMN_WIDTH` 232 → 268, `COLUMN_GAP` 34 → 42, `TILE_TITLE_MAX` 210 → 248,
+  `TILE_SUMMARY_MAX` 260 → 306; tile id 9.5 → 10.5 px, title 11.5 → 13 px (`lineHeight 18`),
+  summary 10.5 → 11.5 px (`lineHeight 16`), padding `4px 8px 5px` → `6px 9px 7px`; track card name
+  12.5 → 14.5 px, node count 10.5 → 11.5 px, goal 11 → 12.5 px in `T.text2`, legend 11 → 12 px in
+  `T.text`; page grid `minmax(520px…)` → `minmax(600px…)`; track card padding `9px 11px 10px` →
+  `12px 14px 13px`, `marginBottom` 9 → 12.
+- expand without horizontal scroll: `TILE_EXPANDED_WIDTH` is **gone** — columns never widen. A click now
+  opens `NodePeek`, a full-width `section` rendered under that track's graph inside the same track card
+  (15 px title, 13 px `pre-wrap` summary in `T.text`, 12.5 px next step, status dot + id + age, a
+  `collapse` control, and an `Open node page` button). `TrackCard.expandedNode` holds the resolved node;
+  `onCollapse` clears `expandedId`. `useEdgePaths` no longer needs the expanded id in its signature
+  (widths never change), though including it is harmless.
+- reading surfaces bumped too: track-page row title 12.5 → 14 px, row summary 11.5 → 12.5 px in `T.text`,
+  row next 11 → 12 px in `T.text2`; node-page summary 12.5 → 13.5 px (`lineHeight 1.6`), detail block
+  12 → 13.5 px (`lineHeight 1.65`), next/blocker 12 → 13 px, `metaLabelStyle()` 10.5 → 11.5 px in `T.text2`.
+- verification: `.scratch/expand-harness.js` **27/27** (collapsed-on-solid white text, no grey, columns
+  stay 268 px, panel appears/15 px title/13 px wrapped summary/next/link/collapse, collapse control closes,
+  tile click toggles, Enter opens, Space closes, node-page link navigates, track header still works);
+  `.scratch/dag-harness.js` 26/26 (its typography assertions were updated to the new sizes);
+  `.scratch/harness-v12.js` 36/36; `.scratch/locale-parity.js` 66/66.
+
+## v1.7: one more readability notch (2026-12-02)
+
+Same client file, second pass after the user still could not read the board (this model cannot see rendered
+pixels, so the pass was driven by the complaint plus the DOM harness):
+- `COLUMN_WIDTH` 268 → 304, `COLUMN_GAP` 42 → 46, `TILE_TITLE_MAX` 248 → 284, `TILE_SUMMARY_MAX` 306 → 344;
+  tile id 10.5 → 11 px, title 13 → 14 px (`lineHeight 19`), summary 11.5 → 12.5 px (`lineHeight 17`),
+  padding `6px 9px 7px` → `7px 10px 8px`.
+- `NodePeek` panel: title 15 → 16.5 px, summary 13 → 14 px (`lineHeight 1.65`), next 12.5 → 13.5 px,
+  status word 11.5 → 12 px.
+- track card: name 14.5 → 16 px, node count 11.5 → 12 px, goal 12.5 → 13 px; legend 12 → 12.5 px;
+  board root `fontSize` 13 → 13.5 px, page padding `18px 24px 28px` → `22px 28px 34px`; page grid
+  `minmax(600px…)` → `minmax(640px…)`.
+- track page rows: title 14 → 15 px, summary 12.5 → 13.5 px, next 12 → 13 px.
+- node page: summary 13.5 → 14.5 px, detail 13.5 → 14.5 px (`lineHeight 1.7`).
+- verification: expand harness 27/27, DAG harness 26/26, v1.2 harness 36/36, locale parity 66/66 (all
+  assertions retuned to the new numbers).
+
+## v1.8: fit-the-screen controls (2026-12-02)
+
+User: "i need to scroll to go through the cards". Readability and density pull in opposite directions, so
+this pass gives explicit control instead of guessing another size:
+- `DENSITIES` const: `[{id:'compact',scale:0.86},{id:'standard',scale:1},{id:'large',scale:1.15}]`,
+  `DENSITY_KEY = 'exp-board-density'`, `readDensity()` / `writeDensity(index)` guarded with
+  `typeof localStorage !== 'undefined'` + try/catch (the board works without persistence).
+- header control: `role="group"` labelled `t('density')` with three pressed-state buttons
+  (`density_compact/standard/large`), plus `density_hint` title. `NodePill`, `NodePeek`, `Legend`,
+  `TrackCard` header and the board root `fontSize` (13.5 × scale) all take `scale` and route sizes through
+  a local `px(value) = round(value * scale * 10) / 10`.
+- auto-density: on first payload, if nothing is stored and `tracksOf(boardOf(payload)).length >= 6`,
+  the board starts at `compact` once (`autoDensity` ref); an explicit pick persists and wins.
+- `TrackCard` gained `collapsed` state + a chevron button (`aria-expanded`, `collapse_track` /
+  `expand_track`) that hides the graph and the read panel and shows `collapsed_groups` plus per-status
+  tally chips using the new `statusColor()` helper. The name button still opens the track page.
+- board-level `collapsedAll` + `collapsedMap` state: the header button `collapse_all` / `expand_all`
+  (`aria-pressed`) resets the map and folds/restores every card at once; a card's effective state is
+  `collapsedMap[trackId] ?? collapsedAll`, and its chevron toggles only that entry.
+- layout: page padding `22px 28px 34px` → `16px 20px 24px`, page grid `minmax(640px…)` → `minmax(560px…)`,
+  grid gap 12 → 10, `COLUMN_GAP` 46 → 40.
+- locale +8 keys (`density*`, `collapse_track`, `expand_track`, `collapsed_groups`) → 74/74 en/zh.
+- verification: new `.scratch/density-harness.js` **14/14** (three size buttons, standard default, body
+  font 13.5 → 11.61 on Compact → 15.525 on Large, compact persists to localStorage, tile title scales,
+  chevron present per card, collapsing hides that card's tiles and shows the tally, aria-expanded
+  round-trips, expand restores the graph); regressions: expand 27/27, DAG 26/26, v1.2 36/36, locale 74/74.
+
+## v1.9: readable type + folded-by-default overview (2026-12-02)
+
+The user's complaint stayed "hard to read" even at v1.7 sizes, so the size knob went up once more and the
+"fit more on screen" problem is now solved by folding instead of shrinking:
+- constants: `COLUMN_WIDTH` 304 → 332, `COLUMN_GAP` 40 → 44, `TILE_TITLE_MAX` 284 → 312,
+  `TILE_SUMMARY_MAX` 344 → 376; tile id 11 → 11.5 px, title 14 → 15 px (`lineHeight 20`),
+  summary 12.5 → 13 px (`lineHeight 18`); `NodePeek` title 16.5 → 18 px, summary 14 → 15 px,
+  next 13.5 → 14 px; track card name 16 → 17 px; board root `fontSize` 13.5 → 14 px.
+- `DENSITIES` scales 0.86/1/1.15 → **0.9/1/1.25** (Large is now genuinely large: 17.5 px body,
+  18.75 px tile title).
+- the auto-compact-on-first-visit effect is gone; instead `autoCollapsed` folds every track on the first
+  look when the board has ≥ 5 tracks, and the explicit `Collapse all` / `Expand all` choice is written to
+  `localStorage['exp-board-collapsed-all']` so it survives reloads (the toggle also clears per-track
+  overrides via `setCollapsedMap({})`).
+- verification: DAG 26/26, expand 27/27, density 20/20, v1.2 pages 36/36, locale 76/76 (all assertions
+  retuned to the new numbers; the DAG fixture stubs `exp-board-collapsed-all = '0'` because its board has
+  6 tracks and would otherwise start folded).
+
+## v1.10: one type scale for every block (2026-12-02)
+
+User: "why don't you limit the number of fonts for every block" — the client had grown **12+ ad-hoc font
+sizes** (9.5, 10, 10.5, 11, 11.5, 12, 12.5, 13, 13.5, 14, 15, 16, 16.5, 18). Replaced with a single scale:
+`const TYPE = { meta: 11.5, body: 13, title: 15, heading: 18 }` plus `fs(level)` (module scope, multiplies by
+the text-size preset) and `let scaleNow = 1`, which `BoardPanel` sets right after it resolves `scale` so every
+nested component reads one scale. All 64 `fontSize` declarations are now `fs(...)`; there is no literal size
+left in `client.js`.
+- `meta` — node ids, ages/timestamps, counts, legend, hints, breadcrumb separators, history times.
+- `body` — node summaries, next steps, track goals, list rows, empty-state text.
+- `title` — tile titles, reading text (peek summary, node-page summary, `detail` block), row titles.
+- `heading` — track names on cards, track/track-page titles, node-page title, peek title.
+- the board root font is `TYPE.body × preset` (13 / 11.7 / 16.3 px for compact/standard/large), so the three
+  presets scale the whole scale rather than individual lines.
+- verification: DAG 26/26, expand 27/27, density 20/20 (retuned to 13 / 11.7 / 16.3 body sizes),
+  v1.2 pages 36/36, locale 76/76.
+
+## v1.11: dependency arrows you can actually follow (2026-12-02)
+
+User: "the problem is that this arrow does not show clearly if i press into the fucking card". The old layer drew
+`1.2 px` hairlines in `T.text3` at `opacity 0.75` (0.28 dimmed), which disappears next to the panel and card
+borders. Now:
+- `EdgeLayer` colours each curve by the **source node's status** (`EDGE_COLOR`: done `--dsw-static-green-600`
+  #16a34a, active `--dsw-static-blue-600` #2563eb, blocked `--dsw-static-red-600` #dc2626, todo
+  `--dsw-alias-label-tertiary` #6e7781), `EDGE_WIDTH` 1.2 → 2, `opacity` 1 (0.32 when dimmed), paths carry
+  `from: pair[0]` and `TrackCard` builds `statusOf[index]` from the node list.
+- arrowhead is now a filled notched head (9 px reach: `M x2+1 y2 L x2-8 y2-5.5 L x2-5.5 y2 L x2-8 y2+5.5 Z`) so
+  the tip sits on the target card's left edge instead of floating short of it.
+- the expanded card's panel now also prints the relation as chips: `chipRow('depends_on_heading' | 'blocks_heading', links)`
+  with status dot + mono id + title (cross-track counterparts get their title from the track's own node list;
+  unknown ids fall back to the bare id). `TrackCard` computes `dependsLinks` from `expandedNode.depends_on` and
+  `blocksLinks` from the nodes that depend on it, and passes them to `NodePeek`.
+- verification: DAG 28/28 (two new assertions: 2 px status-coloured curves, filled heads in the same colour),
+  expand 27/27, density 20/20, v1.2 pages 36/36, locale 76/76.
+
+## v1.12: grouped cards (2026-12-02)
+
+User (m01345): "also i want to have the ability to group the cards"; the clarified choice was **組框 + 標題，整組可折疊**
+(a frame with a title that can be collapsed — not tags, not drag-and-drop).
+**Host (index.js, done by host-dev4, 1212 → 1269 lines):** `MAX_GROUP = 40` (:41); `normalizeGroup(value)` collapses
+whitespace runs and clamps to 40 (:84–89); `normalizeNode` keeps `group` when non-empty (:131, :142);
+`parseGroup(value, label, field = 'group')` (:453–466) rejects >40 with
+`<label> "group" is N characters; a group name is one short label of at most 40 characters.`; `board_add_node`
+schema+apply (:787, :803–808, :840, :857–858); `board_update` schema+apply with `""` clearing the field
+(:687, :704–709, :725–730, :737–743); `board_edit` target=node the same (:914, :943–948, :984–987, :1009–1013);
+`formatView` full mode prints `  group: <name>` right after the node line and before `  depends_on:` (:665–671).
+Route payload unchanged (it serves the raw board). host-dev4's harness `.scratch/host-dev4-group.mjs` 20/20,
+`.scratch/lead-v13-host.mjs` and `.scratch/host-dev3-cycle.mjs` still green.
+**Client (client.js):** `idPairs` are built by **id** (`edgesOf(nodes)` → `[sourceId, targetId]`) because frames
+re-index nodes, and `tileRefs` is keyed by the track-wide tile key (nameless nodes keep the `node-N` fallback);
+`collapsedGroups` state in `TrackCard`; `groupNames` ordered by first appearance, `frames` = one per label plus a
+trailing ungrouped frame; `renderColumns(frameNodes)` computes `graphOf(frameNodes, edgesOf(frameNodes))` per frame
+(so levels are frame-local) while the single `EdgeLayer` still draws every id-keyed cable; `renderFrame` emits
+`section[role=group][aria-label=<label>][aria-expanded]` with a chevron button (`collapse_group`/`expand_group`),
+the label, `node_count`, a flex spacer and per-status tally dots; `graphArea` = frame stack (`data-groups`) when
+grouped, otherwise the old flat `frameBody(nodes)`; the graph container keeps `data-edges` = `idPairs.length` and
+`wrapRef`/`display:block`. Locale grew to **79 keys** (`collapse_group`, `expand_group`, `ungrouped`).
+Verification: new `.scratch/group-harness.js` **16/16** (3 frames for Phase A/Phase B/Ungrouped, 2+2+1 cards,
+frame headers show count + tally, plain track has no frames, all 7 cards rendered once, 4 cross-frame curves
+measured, collapse hides only that frame's cards and flips `aria-expanded`), DAG 28/28, expand 27/27,
+density 20/20, v1.2 pages 36/36, locale 79/79.
+
+## v1.14.1: 白畫面修正(2026-12-02)
+
+Track page 的依賴關係圖(`client.js:1981`)把 mono 字串當物件展開:`{ style: { ...MONO, … } }`。`MONO` 是字串,展開後 style 物件出現 `"0","1","2"…` 這些 key;vm harness 沒有 DOM 所以照樣通過,但真實瀏覽器的 `CSSStyleDeclaration` 索引屬性只有 getter,React 賦值時丟錯 → 整個 panel 變白。
+
+- 修正:`{ ...MONO }` → `{ fontFamily: MONO }`(`grep -n '\.\.\.MONO' client.js` 應為空)。
+- 掃過其他展開:剩下只有 `...NUM`(物件)、`...metaLabelStyle()`、`...buttonStyle()`、`...geometry`、`...current`、`...wrap`,全是物件,安全。
+- 教訓:**顏色 / 字型這類字串常數不可以 `...` 展開到 style**;harness 的 stub React 不會驗 style,這類錯誤只有真實 DOM 才會炸 → 之後動 style 時一律用明確屬性名(`fontFamily: MONO`、`color: T.text3`)。
+
+## v1.14.2: track 頁只留依賴關係圖(2026-12-02)
+
+使用者原話:「don't need this if we have the full grph」——track 頁原本圖下面還有一份節點列(summary/next/依賴/詳細徽章),跟圖重複。
+
+- `TrackPage`:`nodes.length > 1` 時只渲染 `TrackGraph` + 一行 `map_hint`(「點卡片看完整內容，或進入詳細頁。」);`nodes.length === 1` 仍渲染原本那一個 `NodeRow`(沒有圖可畫);`nodes.length === 0` 仍是 `empty_track`。`nodes_heading` 只在單節點時出現。
+- `TrackGraph` 的迷你卡升級成唯一資訊來源:`MINI_COLUMN_WIDTH` 196→240、`MINI_GAP` 26→30、`minHeight` 34→56、padding `5px 8px 6px`→`7px 9px 8px`;內容順序改成 標題(2 行 clamp,15 px/600)→ meta 列(mono id + 狀態字 + 更新時間,`...NUM`)。`TrackGraph` 因此多收一個 `now`(由 `TrackPage` 傳入)以算 age。
+- locale 84 鍵(en/zh 對齊):新增 `map_hint`。
+- harness 更新(行為變更是刻意的):`harness-v12` 的 track 頁斷言改成「圖取代節點列 / 每個節點一張卡 / 提示存在 / 點迷你卡進節點頁」,`expand-harness` 的「track page renders its node list」改成「renders the dependency map」。全部重跑:v12 35/35、mini 9/9、expand 27/27、dag 28/28、density 20/20、group 16/16、focus 13/13、locale 84/84。
+
+## v1.14.3: track 頁依賴圖改成上下堆疊(2026-12-02)
+
+使用者原話:「i need 換行 你這一條還要我滾 太難用了」——一條 14 節點的鏈在 track 頁被排成 14 個水平欄,要左右滾才看得到。
+
+- 版面:`graph.columns` 改成由上往下的列。外層 `-mini-flow`:`display:flex; flexDirection:'column'; gap: MINI_GAP`;每一層一個 `-mini-row`:`display:flex; flexWrap:'wrap'; gap: MINI_GAP`。移除 `overflowX:'auto'` 與 `width:'max-content'`。
+- 卡片固定 `width: MINI_COLUMN_WIDTH`(240)+ `flex:'0 0 auto'`,所以在頁寬內自動換行。
+- 箭頭:`edgeGeometryVertical(source, target, origin)` = 來源底邊中點 → 目標頂邊中點,`M x1 y1 C x1 (y1+bend) x2 (y2-bend) x2 y2`,`bend = max(10, dy/2)`;箭頭往下 `M x2 y2+2 L x2-5.5 y2-8 L x2+5.5 y2-8 Z`。`useEdgePaths(..., vertical)` 第 5 個參數切換幾何;只有 `TrackGraph` 傳 `true`,看板卡片仍用水平幾何。
+- 踩到的坑:用字串比對替換 `useEdgePaths(...)` 時打到 `TrackCard`(看板)那個呼叫,結果 track 圖量到 0 條線、看板反而用垂直幾何——修法是指定行號分別改(看板 `client.js:1130` 不傳第 5 參數、`TrackGraph` `client.js:1897` 傳 `true`)。
+- harness:`mini-harness` 的假 rect 改成上下錯位(Alpha top 2 / Beta+Gamma top 110 / Delta top 218,height 56,wrap 760×300),新增「圖是上下堆疊且沒有 overflowX」的斷言,`isWrap` 判斷加上 `-mini-flow` className。全部重跑:mini 10/10、v12 35/35、expand 27/27、dag 28/28、density 20/20、group 16/16、focus 13/13。
