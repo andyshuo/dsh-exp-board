@@ -311,16 +311,16 @@ test('two pending route writes and a tool call in between all persist', async t 
   seedBoard(box.stateFile, sampleBoard());
 
   const requestA = makeWriteRequest(NODE, null, { manual: true });
-  const requestB = makeWriteRequest(NODE, null, { manual: true });
+  const requestB = makeWriteRequest(COMMENT, null, { manual: true });
   const writeA = requestRoute(box, NODE, requestA);
-  const writeB = requestRoute(box, NODE, requestB);
+  const writeB = requestRoute(box, COMMENT, requestB);
 
   // The tool runs while both routes are still waiting for their bodies.
   await box.call('board_add_track', { name: 'Tool Track', goal: 'between' });
 
   requestA.sendBody(JSON.stringify({ track: 'track1', title: 'Route A' }));
   requestA.finishBody();
-  requestB.sendBody(JSON.stringify({ track: 'track1', title: 'Route B' }));
+  requestB.sendBody(JSON.stringify({ node: 't1-2', body: 'route B note' }));
   requestB.finishBody();
 
   await Promise.all([writeA.done, writeB.done]);
@@ -331,6 +331,11 @@ test('two pending route writes and a tool call in between all persist', async t 
   const names = board.tracks.map(track => track.name);
   assert.ok(names.includes('Tool Track'), 'the tool write was lost');
   const titles = board.tracks.flatMap(track => track.nodes.map(node => node.title));
-  assert.equal(titles.filter(title => title === 'Route A').length, 1, 'route A write was lost or duplicated');
-  assert.equal(titles.filter(title => title === 'Route B').length, 1, 'route B write was lost or duplicated');
+  assert.equal(titles.filter(title => title === 'Route A').length, 1, 'the node route write was lost or duplicated');
+  const comments = board.tracks[0].nodes[1].comments ?? [];
+  assert.equal(
+    comments.filter(comment => comment.body === 'route B note').length,
+    1,
+    'the comment route write was lost or duplicated',
+  );
 });
