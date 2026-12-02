@@ -1267,3 +1267,288 @@ describe('track-page card creation', () => {
     }
   });
 });
+
+describe('inline detail images', () => {
+  const PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  );
+  const IMAGE_ID = 'c414cd0e204de974';
+  const UPLOAD_ID = 'feedfacecafebeef';
+
+  /** The node `t1-4` payload with this ticket's detail/images fields. */
+  function imageBoard(extra = {}) {
+    const payload = fixtureBoard();
+    const target = payload.board.tracks[0].nodes.find((each) => each.id === 't1-4');
+    payload.board.tracks[0].nodes[0].images = [];
+    target.detail = 'tried LR 1e-4';
+    Object.assign(target, extra);
+    return payload;
+  }
+
+  function openNodePage(board) {
+    const openTrack = labelled(board.tree, 'Open track page — Baseline');
+    assert.equal(openTrack.length, 1);
+    const trackPage = board.click(openTrack[0]);
+    const openNode = labelled(trackPage, 'Open node page — Tune schedule');
+    assert.equal(openNode.length, 1);
+    return board.click(openNode[0]);
+  }
+
+  function detailTextarea(tree) {
+    return findAll(tree, (element) => element.type === 'textarea' && element.props.maxLength === 4000)[0];
+  }
+
+  function editButton(tree) {
+    return findAll(tree, (element) => element.type === 'button' && element.props.title === 'Edit')[0];
+  }
+
+  function imageFile(overrides = {}) {
+    return {
+      name: 'shot.png',
+      type: 'image/png',
+      size: PNG.length,
+      arrayBuffer: async () => PNG.buffer.slice(PNG.byteOffset, PNG.byteOffset + PNG.byteLength),
+      ...overrides,
+    };
+  }
+
+  test('parses ![alt](asset:<id>) into an inline image with plain flow styles', async () => {
+    const payload = imageBoard({
+      detail: `tried LR 1e-4\n![val loss curve](asset:${IMAGE_ID})\nwarm restart`,
+      images: [{ id: IMAGE_ID, label: 'stored label', added_at: NOW }],
+    });
+    const board = await renderBoard(payload);
+    try {
+      const page = openNodePage(board);
+      assert.match(textOf(page), /tried LR 1e-4/);
+      assert.match(textOf(page), /warm restart/);
+
+      const images = findAll(page, (element) => element.type === 'img');
+      assert.equal(images.length, 1);
+      assert.equal(images[0].props.src, `/exp-board/asset?id=${IMAGE_ID}`);
+      assert.equal(images[0].props.alt, 'val loss curve');
+      const style = images[0].props.style;
+      assert.equal(style.display, 'block');
+      assert.equal(style.maxWidth, '100%');
+      assert.equal(style.height, 'auto');
+      assert.equal(style.margin, '10px 0');
+      assert.equal('maxHeight' in style, false);
+      assert.equal('background' in style, false);
+      assert.equal('border' in style, false);
+      assert.equal('borderRadius' in style, false);
+      assert.match(textOf(findAll(page, (element) => element.type === 'figcaption')[0]), /val loss curve/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an unknown asset id becomes an error line and never throws', async () => {
+    const payload = imageBoard({
+      detail: 'before ![missing](asset:aaaaaaaaaaaaaaaa) after',
+      images: [],
+    });
+    const board = await renderBoard(payload);
+    try {
+      const page = openNodePage(board);
+      assert.equal(findAll(page, (element) => element.type === 'img').length, 0);
+      assert.match(textOf(page), /Image aaaaaaaaaaaaaaaa does not exist on this node/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('http, javascript and raw HTML in detail stay plain text', async () => {
+    const payload = imageBoard({
+      detail: '![a](http://example.com/a.png)\n![b](javascript:alert(1))\n<img src=x onerror=1>',
+      images: [],
+    });
+    const board = await renderBoard(payload);
+    try {
+      const page = openNodePage(board);
+      assert.equal(findAll(page, (element) => element.type === 'img').length, 0);
+      const text = textOf(page);
+      assert.match(text, /http:\/\/example\.com\/a\.png/);
+      assert.match(text, /javascript:alert\(1\)/);
+      assert.match(text, /<img src=x onerror=1>/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the bottom gallery is gone; an unembedded image is one collapsed row', async () => {
+    const payload = imageBoard({
+      detail: 'plain text',
+      images: [{ id: IMAGE_ID, label: 'orphan', added_at: NOW }],
+    });
+    const board = await renderBoard(payload);
+    try {
+      let page = openNodePage(board);
+      const text = textOf(page);
+      assert.match(text, /1 image not embedded/);
+      assert.doesNotMatch(text, /Images/);
+      assert.equal(findAll(page, (element) => element.type === 'img').length, 0);
+
+      page = board.click(labelled(page, '1 image not embedded')[0]);
+      const images = findAll(page, (element) => element.type === 'img');
+      assert.equal(images.length, 1);
+      assert.equal(images[0].props.src, `/exp-board/asset?id=${IMAGE_ID}`);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('paste uploads an image and inserts its syntax at the cursor', async () => {
+    const payload = imageBoard({ detail: 'before\nafter', images: [] });
+    let posted = null;
+    const board = await renderBoard(payload, {
+      fetch: async (url, options) => {
+        if (url !== '/exp-board/image') return jsonResponse(payload);
+        posted = JSON.parse(options.body);
+        return jsonResponse({
+          ok: true,
+          node: 't1-4',
+          image: { id: UPLOAD_ID, label: 'shot', added_at: NOW },
+          count: 1,
+        });
+      },
+    });
+    try {
+      let page = openNodePage(board);
+      page = board.click(editButton(page));
+
+      const input = findAll(page, (element) => element.type === 'input' && element.props.type === 'file')[0];
+      assert.ok(input, 'the editor has a file picker');
+      assert.equal(input.props.accept, 'image/png,image/jpeg,image/gif,image/webp');
+      assert.equal(input.props.multiple, true);
+
+      const textarea = detailTextarea(page);
+      assert.ok(textarea, 'the editor textarea is open');
+      let prevented = false;
+      textarea.props.onPaste({
+        clipboardData: {
+          items: [
+            { kind: 'string', type: 'text/plain', getAsFile: () => null },
+            { kind: 'file', type: 'image/png', getAsFile: () => imageFile() },
+          ],
+        },
+        target: { selectionStart: 7, selectionEnd: 7 },
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      assert.equal(prevented, true, 'an image paste is handled, not typed as text');
+      const settled = await board.renderer.settle();
+
+      assert.ok(posted, 'the image route was called');
+      assert.equal(posted.node, 't1-4');
+      assert.equal(posted.label, 'shot');
+      assert.match(posted.data, /^data:image\/png;base64,/u);
+      assert.equal(detailTextarea(settled).props.value, `before\n![shot](asset:${UPLOAD_ID})after`);
+      assert.match(textOf(settled), /Added 1 image \(1 \/ 8\)/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a file name containing brackets still inserts parseable syntax', async () => {
+    const payload = imageBoard({ detail: 'before\nafter', images: [] });
+    const board = await renderBoard(payload, {
+      fetch: async (url) => {
+        if (url !== '/exp-board/image') return jsonResponse(payload);
+        return jsonResponse({
+          ok: true,
+          node: 't1-4',
+          image: { id: UPLOAD_ID, label: 'a［b］c', added_at: NOW },
+          count: 1,
+        });
+      },
+    });
+    let inserted = '';
+    try {
+      let page = openNodePage(board);
+      page = board.click(editButton(page));
+      detailTextarea(page).props.onPaste({
+        clipboardData: {
+          items: [{ kind: 'file', type: 'image/png', getAsFile: () => imageFile({ name: 'a[b]c.png' }) }],
+        },
+        target: { selectionStart: 7, selectionEnd: 7 },
+        preventDefault: () => {},
+      });
+      const settled = await board.renderer.settle();
+      inserted = detailTextarea(settled).props.value;
+      assert.equal(inserted, `before\n![a［b］c](asset:${UPLOAD_ID})after`, 'brackets cannot break the alt');
+    } finally {
+      board.dispose();
+    }
+
+    const rendered = await renderBoard(
+      imageBoard({
+        detail: inserted,
+        images: [{ id: UPLOAD_ID, label: 'a]b', added_at: NOW }],
+      }),
+    );
+    try {
+      const page = openNodePage(rendered);
+      const images = findAll(page, (element) => element.type === 'img');
+      assert.equal(images.length, 1, 'the inserted syntax parses back into an image');
+      assert.equal(images[0].props.src, `/exp-board/asset?id=${UPLOAD_ID}`);
+    } finally {
+      rendered.dispose();
+    }
+  });
+
+  test('a bad type, an oversized image and a full node are blocked before any request', async () => {
+    const cases = [
+      { file: imageFile({ name: 'note.txt', type: 'text/plain', size: 8 }), message: /Only PNG, JPEG, GIF and WebP/ },
+      {
+        file: imageFile({ name: 'huge.png', size: 4 * 1024 * 1024 + 1, arrayBuffer: async () => PNG.buffer }),
+        message: /larger than 4 MiB/,
+      },
+    ];
+    for (const item of cases) {
+      const payload = imageBoard({ detail: 'keep me', images: [] });
+      const board = await renderBoard(payload);
+      try {
+        let page = openNodePage(board);
+        page = board.click(editButton(page));
+        detailTextarea(page).props.onPaste({
+          clipboardData: { items: [{ kind: 'file', type: item.file.type === 'text/plain' ? 'image/bmp' : item.file.type, getAsFile: () => item.file }] },
+          target: { selectionStart: 0, selectionEnd: 0 },
+          preventDefault: () => {},
+        });
+        const settled = await board.renderer.settle();
+        assert.equal(board.fetches.filter((request) => request.url === '/exp-board/image').length, 0);
+        assert.match(textOf(settled), item.message);
+        assert.equal(detailTextarea(settled).props.value, 'keep me');
+      } finally {
+        board.dispose();
+      }
+    }
+
+    const full = imageBoard({
+      detail: 'keep me',
+      images: Array.from({ length: 8 }, (_, index) => ({
+        id: `${String(index).repeat(16)}`.slice(0, 16),
+        label: `image ${index}`,
+        added_at: NOW,
+      })),
+    });
+    const board = await renderBoard(full);
+    try {
+      let page = openNodePage(board);
+      page = board.click(editButton(page));
+      detailTextarea(page).props.onPaste({
+        clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => imageFile() }] },
+        target: { selectionStart: 0, selectionEnd: 0 },
+        preventDefault: () => {},
+      });
+      const settled = await board.renderer.settle();
+      assert.equal(board.fetches.filter((request) => request.url === '/exp-board/image').length, 0);
+      assert.match(textOf(settled), /already has 8 images/);
+      assert.equal(detailTextarea(settled).props.value, 'keep me');
+    } finally {
+      board.dispose();
+    }
+  });
+});

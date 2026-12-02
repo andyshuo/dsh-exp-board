@@ -205,13 +205,13 @@ function openNodePage(board, target) {
 }
 
 describe('node page images', () => {
-  test('renders one figure per image with the asset route, alt text and caption', async () => {
+  test('renders inline images inside the detail text between its paragraphs', async () => {
     const target = node('t1-2', 'Tune schedule', {
       status: 'done',
-      detail: 'tried LR 1e-4',
+      detail: `tried LR 1e-4\n![val loss curve](asset:${WEBP_ID})\n![train loss](asset:${PNG_ID})\nwarm restart`,
       images: [
         { id: PNG_ID, label: 'train loss', added_at: NOW },
-        { id: WEBP_ID, label: 'val loss', added_at: NOW, alt: 'Validation loss curve' },
+        { id: WEBP_ID, label: 'val loss', added_at: NOW },
       ],
     });
     const board = await renderBoard(target);
@@ -219,52 +219,58 @@ describe('node page images', () => {
       const page = openNodePage(board, target);
 
       const figures = findAll(page, (element) => element.type === 'figure');
-      assert.equal(figures.length, 2, 'one figure per image');
+      assert.equal(figures.length, 2, 'one figure per inline image');
 
       const images = findAll(page, (element) => element.type === 'img');
       assert.equal(images.length, 2);
       assert.deepEqual(
         images.map((element) => element.props.src),
-        [`/exp-board/asset?id=${PNG_ID}`, `/exp-board/asset?id=${WEBP_ID}`],
+        [`/exp-board/asset?id=${WEBP_ID}`, `/exp-board/asset?id=${PNG_ID}`],
+        'images follow the order of the detail text',
       );
       assert.deepEqual(
         images.map((element) => element.props.alt),
-        ['train loss', 'Validation loss curve'],
-        'alt falls back to the label, and an explicit alt wins',
+        ['val loss curve', 'train loss'],
+        'the Markdown alt is the image alt and caption',
       );
       assert.ok(
         images.every((element) => element.props.loading === 'lazy'),
-        'images load lazily',
+        'inline images load lazily',
       );
       assert.ok(
-        images.every(
-          (element) =>
-            element.props.style.maxWidth === '100%' &&
-            element.props.style.maxHeight === 320 &&
-            element.props.style.objectFit === 'contain' &&
-            element.props.style.borderRadius === 6,
-        ),
-        'the image keeps its bounded, contained layout',
+        images.every((element) => {
+          const style = element.props.style;
+          return (
+            style.display === 'block' &&
+            style.maxWidth === '100%' &&
+            style.height === 'auto' &&
+            style.margin === '10px 0' &&
+            !('maxHeight' in style) &&
+            !('background' in style) &&
+            !('border' in style) &&
+            !('borderRadius' in style)
+          );
+        }),
+        'the image is plain flow content with no frame or fixed height',
       );
 
       const captions = findAll(page, (element) => element.type === 'figcaption');
       assert.equal(captions.length, 2);
-      assert.match(textOf(captions[0]), /train loss/);
-      assert.match(textOf(captions[0]), /just now/);
-      assert.match(textOf(captions[1]), /val loss/);
-      assert.match(textOf(captions[1]), /just now/);
+      assert.match(textOf(captions[0]), /val loss curve/);
+      assert.match(textOf(captions[1]), /train loss/);
 
       const text = textOf(page);
-      assert.match(text, /Images/);
-      assert.match(text, /2 images/);
+      assert.match(text, /tried LR 1e-4/);
+      assert.match(text, /warm restart/);
       assert.match(text, /Detail/);
       assert.match(text, /Next \/ blocker/);
+      assert.doesNotMatch(text, /Images/, 'the old bottom image gallery is gone');
     } finally {
       board.dispose();
     }
   });
 
-  test('a node without images renders no images block, image or figure', async () => {
+  test('a node without images renders no bottom gallery, image or figure', async () => {
     const target = node('t1-2', 'Tune schedule', { detail: 'tried LR 1e-4' });
     const board = await renderBoard(target);
     try {
@@ -302,8 +308,9 @@ describe('node page images', () => {
     }
   });
 
-  test('junk image entries are skipped without hiding the valid ones', async () => {
+  test('junk image entries are skipped and an unembedded image is offered, not lost', async () => {
     const target = node('t1-2', 'Tune schedule', {
+      detail: 'tried LR 1e-4',
       images: [
         null,
         { id: '../etc/passwd', label: 'bad' },
@@ -313,10 +320,15 @@ describe('node page images', () => {
     const board = await renderBoard(target);
     try {
       const page = openNodePage(board, target);
-      const images = findAll(page, (element) => element.type === 'img');
+      assert.equal(findAll(page, (element) => element.type === 'img').length, 0);
+      assert.match(textOf(page), /1 image not embedded/);
+
+      const orphan = labelled(page, '1 image not embedded');
+      assert.equal(orphan.length, 1, 'the unembedded image row is a button');
+      const opened = board.click(orphan[0]);
+      const images = findAll(opened, (element) => element.type === 'img');
       assert.equal(images.length, 1);
       assert.equal(images[0].props.src, `/exp-board/asset?id=${PNG_ID}`);
-      assert.match(textOf(page), /1 image/);
     } finally {
       board.dispose();
     }
@@ -336,6 +348,10 @@ describe('images locale keys', () => {
     assert.equal(dict.zh.image_one, '{n} 張圖');
     assert.equal(dict.en.image_count, '{n} images');
     assert.equal(dict.zh.image_count, '{n} 張圖');
+    assert.equal(dict.en.insert_image, 'Insert image');
+    assert.equal(dict.zh.insert_image, '插入圖片');
+    assert.equal(dict.zh.image_missing, '圖片 {id} 不存在於這個節點');
+    assert.equal(dict.zh.orphan_one, '未嵌入的圖：{n} 張');
 
     client.renderer.unmount();
   });

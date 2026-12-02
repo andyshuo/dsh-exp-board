@@ -39,7 +39,12 @@ const NODE_ROUTE_PATH = '/exp-board/node';
 const DETAIL_ROUTE_PATH = '/exp-board/detail';
 const COMMENT_ROUTE_PATH = '/exp-board/comment';
 const NOTIFY_TARGET_ROUTE_PATH = '/exp-board/notify-target';
+const IMAGE_ROUTE_PATH = '/exp-board/image';
+const IMAGE_REMOVE_ROUTE_PATH = '/exp-board/image/remove';
 const MAX_ROUTE_BODY = 65536;
+// One base64 image can approach 5.3 MiB, so the image route cannot share the
+// 64 KiB write-route cap; it gets an 8 MiB cap of its own.
+const MAX_IMAGE_ROUTE_BODY = 8 * 1024 * 1024;
 
 const EMPTY_TITLE = 'Research Tracks';
 const STATUSES = ['done', 'active', 'blocked', 'todo'];
@@ -568,6 +573,92 @@ function findAssetFile(id) {
     }
   }
   return null;
+}
+
+/**
+ * Decode the JSON `data` field of `POST /exp-board/image`: a base64 data URL.
+ * The declared MIME is ignored on purpose; magic bytes decide the real type.
+ */
+function decodeImageData(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (raw === '') {
+    throw httpError(400, 'invalid', 'board_attach_image requires a non-empty "data" string.');
+  }
+  const match = /^data:(image\/[A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/u.exec(raw);
+  if (match === null) {
+    throw httpError(
+      400,
+      'invalid',
+      'board_attach_image "data" must be a data:image/<type>;base64,<bytes> string.',
+    );
+  }
+  return Buffer.from(match[2], 'base64');
+}
+
+/**
+ * Validate one image's bytes, store the bytes once under `assets/`, and add one
+ * reference to the node. Shared by `board_attach_image` and the browser image
+ * route so both enforce the same limits. Mutates `board`/`node` in memory; the
+ * caller performs the single synchronous `writeState`.
+ *
+ * @returns {{ image: { id: string, label: string, added_at: string }, count: number, already: boolean }}
+ */
+function attachImageBytes(board, track, node, bytes, label, options = {}) {
+  const tool = typeof options.tool === 'string' ? options.tool : 'board_attach_image';
+  if (bytes.length === 0) throw new Error(`${tool} image is empty.`);
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    throw httpError(
+      413,
+      'too_large',
+      `${tool} image is ${bytes.length} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
+    );
+  }
+  const type = imageType(bytes);
+  if (type === null) {
+    throw new Error(
+      `${tool} image is not a PNG, JPEG, GIF or WebP image (magic bytes checked; SVG and other files are not accepted).`,
+    );
+  }
+
+  const id = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  const images = imagesOf(node);
+  const already = images.find(image => image.id === id);
+  if (already !== undefined) {
+    return { image: already, count: images.length, already: true };
+  }
+  if (images.length >= MAX_IMAGES) {
+    throw new Error(
+      `Node ${node.id} already has ${images.length} images; ${tool} allows at most ${MAX_IMAGES} images per node. Detach one with board_detach_image { node, id } first.`,
+    );
+  }
+
+  const folder = assetDirectory();
+  const target = join(folder, `${id}.${type.ext}`);
+  let existingAsset;
+  try {
+    existingAsset = statSync(target);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error(`${tool} cannot inspect asset "${target}": ${describe(error)}.`);
+  }
+  if (existingAsset !== undefined && !existingAsset.isFile()) {
+    throw new Error(`${tool} asset path "${target}" exists but is not a regular file.`);
+  }
+  if (existingAsset === undefined) writeAsset(folder, target, bytes);
+
+  const addedAt = nowIso();
+  const image = { id, label, added_at: addedAt };
+  node.images = [...images, image];
+  node.updated_at = addedAt;
+  board.events.push({
+    at: addedAt,
+    node: node.id,
+    track: track.id,
+    from: '',
+    to: '',
+    summary: `image ${id} "${label}"`,
+    kind: 'image',
+  });
+  return { image, count: node.images.length, already: false };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2302,7 +2393,7 @@ function boardAttachImageTool(ctx) {
   return {
     name: 'board_attach_image',
     description:
-      'Experiment board: attach one local image file to a node. Only PNG, JPEG, GIF and WebP are accepted (max 4 MiB; SVG is refused), and the bytes are stored once as a content-addressed asset next to the board file — the node keeps only { id, label, added_at }. Identical bytes are deduplicated, and one node holds at most 8 images. "path" is used as typed when absolute; a relative path resolves from the Session working directory (the directory the calling session is running in), never from the host process directory. Pass "cwd" to name a different absolute base directory. "label" is the short caption shown under the image (max 60 characters). "alt" is optional accessibility text (max 200 characters); it is validated but not persisted, so the client falls back to "label" for alt text. Attaching the same image to the same node again is a no-op.',
+      'Experiment board: attach one local image file to a node. Only PNG, JPEG, GIF and WebP are accepted (max 4 MiB; SVG is refused), and the bytes are stored once as a content-addressed asset next to the board file — the node keeps only { id, label, added_at }. Identical bytes are deduplicated, and one node holds at most 8 images. "path" is used as typed when absolute; a relative path resolves from the Session working directory (the directory the calling session is running in), never from the host process directory. Pass "cwd" to name a different absolute base directory. "label" is the short caption stored with the reference and suggested for the inline syntax (max 60 characters). "alt" is optional text (max 200 characters) validated but not persisted; put the caption you want under the inline image in the Markdown alt text. Attaching the same image to the same node again is a no-op. After attaching, write ![label](asset:<id>) into the node\'s "detail" with board_update so the image appears inline in the text; otherwise it is listed under "images not embedded" on the node page.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -2386,50 +2477,17 @@ function boardAttachImageTool(ctx) {
         );
       }
 
-      const id = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
-      const images = imagesOf(node);
-      const already = images.find(image => image.id === id);
-      if (already !== undefined) {
+      const attached = attachImageBytes(board, track, node, bytes, imageLabel, { tool: label });
+      if (attached.already) {
         return {
-          content: `Already attached ${id} to ${track.id}/${node.id} — "${already.label}" (${images.length} image${images.length === 1 ? '' : 's'}).`,
+          content: `Already attached ${attached.image.id} to ${track.id}/${node.id} — "${attached.image.label}" (${attached.count} image${attached.count === 1 ? '' : 's'}).`,
         };
       }
-      if (images.length >= MAX_IMAGES) {
-        throw new Error(
-          `Node ${node.id} already has ${images.length} images; board_attach_image allows at most ${MAX_IMAGES} images per node. Detach one with board_detach_image { node, id } first.`,
-        );
-      }
-
-      const folder = assetDirectory();
-      const target = join(folder, `${id}.${type.ext}`);
-      let existingAsset;
-      try {
-        existingAsset = statSync(target);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw new Error(`${label} cannot inspect asset "${target}": ${describe(error)}.`);
-      }
-      if (existingAsset !== undefined && !existingAsset.isFile()) {
-        throw new Error(`${label} asset path "${target}" exists but is not a regular file.`);
-      }
-      if (existingAsset === undefined) writeAsset(folder, target, bytes);
-
-      const addedAt = nowIso();
-      node.images = [...images, { id, label: imageLabel, added_at: addedAt }];
-      node.updated_at = addedAt;
-      board.events.push({
-        at: addedAt,
-        node: node.id,
-        track: track.id,
-        from: '',
-        to: '',
-        summary: `image ${id} "${imageLabel}"`,
-        kind: 'image',
-      });
       writeState(board);
 
-      const count = node.images.length;
+      const count = attached.count;
       return {
-        content: `Attached ${id} to ${track.id}/${node.id} — "${imageLabel}" (${count} image${count === 1 ? '' : 's'}).`,
+        content: `Attached ${attached.image.id} to ${track.id}/${node.id} — "${imageLabel}" (${count} image${count === 1 ? '' : 's'}).`,
       };
     },
   };
@@ -2705,7 +2763,11 @@ function readRequestJson(req, limit) {
         // Stop consuming immediately; the handler answers 413 and then destroys
         // the request so the response can still reach the client.
         if (typeof req.pause === 'function') req.pause();
-        settle(reject, httpError(413, 'too_large', `body is larger than ${limit} bytes`));
+        const message =
+          limit === MAX_IMAGE_ROUTE_BODY
+            ? `body is larger than ${MAX_IMAGE_ROUTE_BODY} bytes (8 * 1024 * 1024)`
+            : `body is larger than ${limit} bytes`;
+        settle(reject, httpError(413, 'too_large', message));
         return;
       }
       chunks.push(bytes);
@@ -2749,7 +2811,7 @@ function routeInput(body, keys) {
  * No `await` may be added between them, or a concurrent tool write could be
  * overwritten with a stale board.
  */
-function createWriteHandler(ctx, keys, mutate) {
+function createWriteHandler(ctx, keys, mutate, limit = MAX_ROUTE_BODY) {
   return async function handleWrite(req, res) {
     const rejection = requestRejection(ctx, req);
     if (rejection !== undefined) {
@@ -2774,7 +2836,7 @@ function createWriteHandler(ctx, keys, mutate) {
 
     let body;
     try {
-      body = await readRequestJson(req, MAX_ROUTE_BODY);
+      body = await readRequestJson(req, limit);
     } catch (error) {
       sendRouteFailure(res, error);
       if (error.status === 413 && typeof req.destroy === 'function') req.destroy();
@@ -2841,6 +2903,46 @@ function notifyTargetRouteMutation(board, input) {
   return { notifyTarget: board.notify_target };
 }
 
+/** `POST /exp-board/image` -> `{ ok:true, node, image, count }`, same limits as the tool. */
+function imageRouteMutation(board, input) {
+  const label = 'board_attach_image';
+  const nodeId = requireText(input, 'node', label, 120);
+  const imageLabel = requireText(input, 'label', label, MAX_IMAGE_LABEL);
+  if (supplied(input, 'alt')) optionalText(input, 'alt', label, MAX_IMAGE_ALT);
+  const bytes = decodeImageData(input.data);
+  const { track, node } = findNode(board, nodeId);
+  if (supplied(input, 'track')) {
+    const wanted = requireText(input, 'track', label, 120);
+    const expected = findTrack(board, wanted);
+    if (expected.id !== track.id) {
+      throw httpError(400, 'invalid', `Node ${node.id} is in track ${track.id}, not "${wanted}".`);
+    }
+  }
+  const attached = attachImageBytes(board, track, node, bytes, imageLabel, { tool: label });
+  return { node: node.id, image: attached.image, count: attached.count };
+}
+
+/** `POST /exp-board/image/remove` -> `{ ok:true, node, count }`; detail is untouched. */
+function imageRemoveRouteMutation(board, input) {
+  const label = 'board_detach_image';
+  const nodeId = requireText(input, 'node', label, 120);
+  const id = requireText(input, 'id', label, 64).toLowerCase();
+  if (!ASSET_ID_PATTERN.test(id)) {
+    throw new Error(`${label} "id" must be 16 lowercase hex characters (the asset id shown by board_view).`);
+  }
+  const { node } = findNode(board, nodeId);
+  const images = imagesOf(node);
+  const index = images.findIndex(image => image.id === id);
+  if (index < 0) {
+    throw httpError(404, 'not_found', `Node ${node.id} has no image "${id}".`);
+  }
+  images.splice(index, 1);
+  if (images.length > 0) node.images = images;
+  else delete node.images;
+  node.updated_at = nowIso();
+  return { node: node.id, count: images.length };
+}
+
 /* -------------------------------------------------------------------------- */
 /* plugin entry                                                               */
 /* -------------------------------------------------------------------------- */
@@ -2885,9 +2987,22 @@ export function apply(ctx) {
       keys: ['sessionId', 'title', 'clear'],
       mutate: notifyTargetRouteMutation,
     },
+    {
+      path: IMAGE_ROUTE_PATH,
+      label: 'exp-board: image route',
+      keys: ['node', 'track', 'data', 'label', 'alt'],
+      mutate: imageRouteMutation,
+      limit: MAX_IMAGE_ROUTE_BODY,
+    },
+    {
+      path: IMAGE_REMOVE_ROUTE_PATH,
+      label: 'exp-board: image remove route',
+      keys: ['node', 'id'],
+      mutate: imageRemoveRouteMutation,
+    },
   ];
-  for (const { path, label, keys, mutate } of writeRoutes) {
-    const writeHandler = createWriteHandler(ctx, keys, mutate);
+  for (const { path, label, keys, mutate, limit } of writeRoutes) {
+    const writeHandler = createWriteHandler(ctx, keys, mutate, limit);
     ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler: writeHandler }), label);
   }
 

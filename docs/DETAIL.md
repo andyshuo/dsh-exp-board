@@ -359,14 +359,16 @@ mutation paths, and a hand-edited file is normalized on read.
 - Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` as unframed page text
   with `white-space: pre-wrap` (a ``` fence becomes a bordered `<pre><code>` block, paired backticks become
   inline `<code>`, and a header + `|---|` delimiter + pipe rows block becomes a `<table>` with `<th>`/`<td>`; with
-  a hint when empty), an images block when `node.images`
-  holds valid references (one `figure` per image after the detail box: `GET /exp-board/asset?id=<id>`, `alt` =
-  label, `loading="lazy"`, contain at max 320 px, caption = label + relative age; cards and the in-card peek
-  panel show no thumbnails), the next step or blocker, the
-  nodes it depends on, the nodes that depend on it (resolved board-wide, both clickable and labelled with
-  the counterpart title, plus the foreign track name for cross-track entries), and its own status timeline
-  with the time spent in the previous status. Branches are readable in both directions: fan-out on the
-  parent's "Blocks" list, fan-in on the child's "Depends on" list.
+  a hint when empty; the page root is the only vertical scroller). Detail text may carry
+  inline `![alt](asset:<16hex>)` images; each renders in the text flow as
+  `display:block; max-width:100%; height:auto; margin:10px 0` from `GET /exp-board/asset?id=<id>`, with the
+  Markdown alt as an optional caption. An id outside the node's `images` renders an error line instead of an
+  image. Images attached but not referenced by `detail` collapse into one "not embedded" row; there is no bottom
+  gallery. Cards and the in-card peek panel show no thumbnails. Then the next step or blocker, the nodes it
+  depends on, the nodes that depend on it (resolved board-wide, both clickable and labelled with the counterpart
+  title, plus the foreign track name for cross-track entries), and its own status timeline with the time spent
+  in the previous status. Branches are readable in both directions: fan-out on the parent's "Blocks" list,
+  fan-in on the child's "Depends on" list.
 - Empty, loading and error states all explain how to populate the board with the tool-call form the Host
   actually prints.
 
@@ -443,9 +445,10 @@ part of the Host or Client module — it adds no runtime code.
   *pages* do follow `depends_on` across tracks and label each edge with its title),
   no per-node owner/assignee, and the history views read the last 200 stored events, so an old node's
   status timeline eventually scrolls out.
-- `detail` is a single text field (node images are separate attachments, not inline in `detail`): no per-note
-  timestamps and no append-only notes list. Individual comments are append-only: there is no tool or route to
-  edit or delete one, and a node keeps only its newest 120 (deleting the node removes the rest).
+- `detail` is a single free-text field; image syntax inside it references `node.images[]`, and the host does
+  not validate those references. There are no per-note timestamps and no append-only notes list. Individual
+  comments are append-only: there is no tool or route to edit or delete one, and a node keeps only its newest
+  120 (deleting the node removes the rest).
 - `@agent` push is best-effort. When a target is set, a human comment mentioning `agent` wakes that session once
   (10 s cooldown, 5 s resolve timeout); a comment skipped by the cooldown, a target that fails to resolve, or no
   target at all still leaves the comment unread for the next `board_inbox`. An agent that never reads the inbox

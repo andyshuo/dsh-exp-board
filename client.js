@@ -210,6 +210,20 @@ window.__ModuleLoader__.load({
         images: 'Images',
         image_one: '{n} image',
         image_count: '{n} images',
+        insert_image: 'Insert image',
+        image_uploading: 'Uploading…',
+        image_upload_failed: 'Could not upload the image: {message}',
+        image_too_large: '"{name}" is larger than 4 MiB.',
+        image_bad_type: 'Only PNG, JPEG, GIF and WebP images are allowed.',
+        image_limit: 'This node already has 8 images — remove one before adding another.',
+        image_default_label: 'image',
+        image_added_one: 'Added {n} image ({total} / {max}).',
+        image_added: 'Added {n} images ({total} / {max}).',
+        image_missing: 'Image {id} does not exist on this node',
+        orphan_one: '1 image not embedded',
+        orphan_count: '{n} images not embedded',
+        remove_image: 'Remove image — {label}',
+        open_image: 'Open the original image',
         comments: 'Comments',
         no_comments: 'No comments yet — write one below to leave a note for the agent.',
         comment_placeholder: 'Write a comment; type @agent to ask the agent to look.',
@@ -345,6 +359,20 @@ window.__ModuleLoader__.load({
         images: '圖片',
         image_one: '{n} 張圖',
         image_count: '{n} 張圖',
+        insert_image: '插入圖片',
+        image_uploading: '上傳中…',
+        image_upload_failed: '圖片上傳失敗：{message}',
+        image_too_large: '「{name}」超過 4 MiB 上限。',
+        image_bad_type: '只支援 PNG、JPEG、GIF、WebP 圖片。',
+        image_limit: '這個節點已經有 8 張圖片 — 請先移除一張。',
+        image_default_label: '圖片',
+        image_added_one: '已加入 {n} 張（共 {total}／{max}）',
+        image_added: '已加入 {n} 張（共 {total}／{max}）',
+        image_missing: '圖片 {id} 不存在於這個節點',
+        orphan_one: '未嵌入的圖：{n} 張',
+        orphan_count: '未嵌入的圖：{n} 張',
+        remove_image: '移除圖片 — {label}',
+        open_image: '開啟原始圖片',
         comments: '留言',
         no_comments: '還沒有留言 — 在下面寫一則，留話給 Agent。',
         comment_placeholder: '寫留言；輸入 @agent 讓 Agent 來看。',
@@ -396,6 +424,11 @@ window.__ModuleLoader__.load({
 
     /** Generated, unique class prefix so the injected sheet cannot collide. */
     const PREFIX = `exb-${Math.random().toString(36).slice(2, 8)}`;
+
+    const MAX_IMAGES = 8;
+    const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+    const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+    const ASSET_ID = /^[0-9a-f]{16}$/u;
 
     /** One small stylesheet for the states inline styles cannot express. */
     const CSS = [
@@ -590,6 +623,67 @@ window.__ModuleLoader__.load({
       }
       if (last < value.length) parts.push({ text: value.slice(last) });
       return parts;
+    }
+
+    /**
+     * Split a node's detail into plain-text and inline-image runs. The only
+     * image syntax accepted is `![alt](asset:<16 lowercase hex>)`; everything
+     * else — external URLs, javascript:, raw HTML — stays ordinary text, so the
+     * page never becomes an outbound loader or an HTML sink.
+     */
+    function detailSegments(body) {
+      const value = text(body);
+      const parts = [];
+      const image = /!\[([^\]]*)\]\(asset:([0-9a-f]{16})\)/g;
+      let last = 0;
+      let match;
+      while ((match = image.exec(value)) !== null) {
+        if (match.index > last) parts.push({ type: 'text', text: value.slice(last, match.index) });
+        parts.push({ type: 'image', alt: match[1], id: match[2] });
+        last = match.index + match[0].length;
+      }
+      if (last < value.length) parts.push({ type: 'text', text: value.slice(last) });
+      return parts;
+    }
+
+    /** Base64 of an ArrayBuffer without spreading megabytes into one call. */
+    function base64Of(buffer) {
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let index = 0; index < bytes.length; index += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+      }
+      return btoa(binary);
+    }
+
+    /** One browser File as a data URL the image route accepts. */
+    async function dataUrlOf(file) {
+      if (!file || typeof file.arrayBuffer !== 'function') throw new Error('the image could not be read');
+      const buffer = await file.arrayBuffer();
+      return `data:${text(file.type).toLowerCase()};base64,${base64Of(buffer)}`;
+    }
+
+    /**
+     * Caption default: the file name without its extension, capped at 60 chars.
+     * A bracket would change the Markdown alt, so `[` and `]` are folded to their
+     * visually equivalent fullwidth forms before the label becomes inline syntax.
+     */
+    function imageLabelOf(file, fallback) {
+      const base = text(file && file.name)
+        .replace(/\.[^./\\]*$/u, '')
+        .replace(/\s+/gu, ' ')
+        .replace(/\[/gu, '［')
+        .replace(/\]/gu, '］')
+        .trim();
+      return (base === '' ? fallback : base).slice(0, 60);
+    }
+
+    /** Open one stored asset in a new tab; a test stub has no `window.open`. */
+    function openAsset(id) {
+      if (typeof window !== 'undefined' && window && typeof window.open === 'function') {
+        window.open(`/exp-board/asset?id=${id}`, '_blank', 'noopener');
+      }
     }
 
     function boardOf(payload) {
@@ -3189,7 +3283,7 @@ window.__ModuleLoader__.load({
      * newlines and indentation included — stays text inside a pre-wrap chunk.
      * No HTML string is built.
      */
-    function renderRichDetail(value) {
+    function renderRichDetail(value, imageById, t) {
       // The host normalizes line endings, but a hand-edited state file must not
       // leave a stray \r at the end of a fence line or a block.
       const source = text(value).replace(/\r\n?/g, '\n');
@@ -3199,6 +3293,7 @@ window.__ModuleLoader__.load({
       let blockIndex = 0;
       let pending = [];
       const inlinePattern = /`([^`\n]+)`/g;
+      const imagePattern = /!\[([^\]]*)\]\(asset:([0-9a-f]{16})\)/g;
 
       // Paired backticks on one line become <code>; everything else is text.
       // Shared by the plain chunks and by table cells, so a cell reads like the
@@ -3331,11 +3426,71 @@ window.__ModuleLoader__.load({
         );
       };
 
+      // One text block: inline `![alt](asset:<id>)` images render in the flow
+      // (block, full width, no frame); any other Markdown image syntax stays
+      // text, and paired backticks keep their inline-code treatment.
       const plainBlock = (chunk) => {
+        const parts = [];
+        let cursor = 0;
+        let imageKey = 0;
+        imagePattern.lastIndex = 0;
+        let match = imagePattern.exec(chunk);
+        while (match) {
+          if (match.index > cursor) {
+            inlineParts(chunk.slice(cursor, match.index), `detail-${blockIndex}`).forEach((piece) => parts.push(piece));
+          }
+          const alt = match[1];
+          const id = match[2];
+          const image = imageById ? imageById[id] : undefined;
+          if (!image) {
+            parts.push(
+              h(
+                'div',
+                {
+                  key: `detail-missing-${blockIndex}-${id}-${imageKey}`,
+                  role: 'alert',
+                  style: { fontSize: fs('meta'), color: T.red, margin: '6px 0' },
+                },
+                tpl(t('image_missing'), { id }),
+              ),
+            );
+          } else {
+            const label = text(image.label) || id;
+            parts.push(
+              h(
+                'figure',
+                { key: `detail-image-${blockIndex}-${id}-${imageKey}`, style: { margin: 0 } },
+                h('img', {
+                  src: `/exp-board/asset?id=${id}`,
+                  alt: alt || label,
+                  title: t('open_image'),
+                  loading: 'lazy',
+                  onClick: () => openAsset(id),
+                  style: {
+                    display: 'block',
+                    maxWidth: '100%',
+                    height: 'auto',
+                    margin: '10px 0',
+                    cursor: 'zoom-in',
+                  },
+                }),
+                alt
+                  ? h('figcaption', { style: { fontSize: fs('meta'), color: T.text2, marginTop: 3 } }, alt)
+                  : null,
+              ),
+            );
+          }
+          imageKey += 1;
+          cursor = match.index + match[0].length;
+          match = imagePattern.exec(chunk);
+        }
+        if (cursor < chunk.length) {
+          inlineParts(chunk.slice(cursor), `detail-${blockIndex}`).forEach((piece) => parts.push(piece));
+        }
         return h(
           'div',
           { key: `detail-text-${blockIndex}`, style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
-          inlineParts(chunk, `detail-${blockIndex}`),
+          parts,
         );
       };
 
@@ -3415,9 +3570,9 @@ window.__ModuleLoader__.load({
       const summary = text(node.summary);
       const next = text(node.next);
       const detail = text(node.detail);
-      const images = list(node.images)
+      const serverImages = list(node.images)
         .filter(record)
-        .filter((image) => /^[0-9a-f]{16}$/.test(text(image.id)));
+        .filter((image) => ASSET_ID.test(text(image.id)));
       const created = ageText(numOr(ageOf(node.created_at, now), null), t);
       const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
       const trackName = text(track.name) || text(track.id) || t('untitled_track');
@@ -3455,6 +3610,30 @@ window.__ModuleLoader__.load({
         element.style.height = 'auto';
         element.style.height = `${element.scrollHeight}px`;
       }, [editingDetail]);
+
+      // Images just uploaded from this page: shown immediately, without waiting
+      // for the next poll. The server list wins once it carries the same id.
+      const [localImages, setLocalImages] = React.useState([]);
+      const [uploadingImages, setUploadingImages] = React.useState(false);
+      const [imageError, setImageError] = React.useState('');
+      const [imageNotice, setImageNotice] = React.useState('');
+      const [orphansOpen, setOrphansOpen] = React.useState(false);
+      const [removingImage, setRemovingImage] = React.useState('');
+
+      const images = [
+        ...localImages.filter((image) => !serverImages.some((server) => text(server.id) === text(image.id))),
+        ...serverImages,
+      ];
+      const imageById = Object.create(null);
+      images.forEach((image) => {
+        imageById[text(image.id)] = image;
+      });
+      const segments = detailSegments(detail);
+      const embeddedIds = Object.create(null);
+      segments.forEach((segment) => {
+        if (segment.type === 'image') embeddedIds[segment.id] = true;
+      });
+      const orphanImages = images.filter((image) => !embeddedIds[text(image.id)]);
 
       const entries = [];
       list(props.tracks).forEach((each) => {
@@ -3567,6 +3746,129 @@ window.__ModuleLoader__.load({
           setDetailError(text(error && error.message) || String(error));
         } finally {
           setSavingDetail(false);
+        }
+      };
+
+      /** Insert image syntax at the textarea cursor (falls back to the end). */
+      const insertDetailSyntax = (snippets, anchor) => {
+        if (snippets.length === 0) return;
+        const block = snippets.join('\n');
+        const field = anchor || detailRef.current;
+        let cursor = 0;
+        setDetailDraft((current) => {
+          const value = text(current);
+          const start = field && Number.isFinite(field.selectionStart) ? field.selectionStart : value.length;
+          const end = field && Number.isFinite(field.selectionEnd) ? field.selectionEnd : value.length;
+          const from = Math.max(0, Math.min(start, end));
+          const to = Math.max(start, end);
+          cursor = from + block.length;
+          return `${value.slice(0, from)}${block}${value.slice(to)}`;
+        });
+        if (field) {
+          setTimeout(() => {
+            try {
+              field.focus();
+              field.setSelectionRange(cursor, cursor);
+              if (field.style) {
+                field.style.height = 'auto';
+                field.style.height = `${field.scrollHeight}px`;
+              }
+            } catch (error) {
+              /* a stub textarea still received the syntax */
+            }
+          }, 0);
+        }
+      };
+
+      /**
+       * Validate files in the browser first, then upload one by one and insert
+       * every returned asset id in one block at the cursor. A rejected file
+       * never reaches the route; a failed upload leaves the text untouched.
+       */
+      const uploadImages = async (files, anchor) => {
+        if (uploadingImages || !nodeId) return;
+        const list = Array.from(files || []).filter(Boolean);
+        if (list.length === 0) return;
+        if (images.length >= MAX_IMAGES) {
+          setImageNotice('');
+          setImageError(t('image_limit'));
+          return;
+        }
+        const candidates = [];
+        for (const file of list) {
+          if (!IMAGE_TYPES.includes(text(file.type).toLowerCase())) {
+            setImageError(t('image_bad_type'));
+            continue;
+          }
+          if (Number(file.size) > MAX_IMAGE_BYTES) {
+            setImageError(tpl(t('image_too_large'), { name: text(file.name) || t('image_default_label') }));
+            continue;
+          }
+          candidates.push(file);
+        }
+        if (candidates.length === 0) return;
+        if (images.length + candidates.length > MAX_IMAGES) {
+          setImageNotice('');
+          setImageError(t('image_limit'));
+          return;
+        }
+
+        setUploadingImages(true);
+        setImageError('');
+        setImageNotice('');
+        const snippets = [];
+        let totalCount = images.length;
+        try {
+          for (const file of candidates) {
+            try {
+              const data = await dataUrlOf(file);
+              const label = imageLabelOf(file, t('image_default_label'));
+              const payload = await postJson('/exp-board/image', { node: nodeId, data, label });
+              const image = record(payload && payload.image);
+              const id = text(image && image.id);
+              if (!ASSET_ID.test(id)) throw new Error('the image route returned no asset id');
+              const count = Number(payload && payload.count);
+              if (Number.isInteger(count) && count >= 0) totalCount = count;
+              snippets.push(`![${label}](asset:${id})`);
+              setLocalImages((current) => [
+                {
+                  id,
+                  label: text(image.label) || label,
+                  added_at: text(image.added_at),
+                },
+                ...current.filter((each) => text(each.id) !== id),
+              ]);
+            } catch (error) {
+              setImageError(tpl(t('image_upload_failed'), { message: text(error && error.message) || String(error) }));
+              break;
+            }
+          }
+        } finally {
+          setUploadingImages(false);
+        }
+        if (snippets.length === 0) return;
+        insertDetailSyntax(snippets, anchor);
+        setImageNotice(
+          tpl(t(snippets.length === 1 ? 'image_added_one' : 'image_added'), {
+            n: snippets.length,
+            total: totalCount,
+            max: MAX_IMAGES,
+          }),
+        );
+      };
+
+      const removeOrphanImage = async (id) => {
+        if (removingImage || !nodeId) return;
+        setRemovingImage(id);
+        setImageError('');
+        try {
+          await postJson('/exp-board/image/remove', { node: nodeId, id });
+          setLocalImages((current) => current.filter((image) => text(image.id) !== id));
+          if (typeof props.onRefresh === 'function') props.onRefresh();
+        } catch (error) {
+          setImageError(tpl(t('image_upload_failed'), { message: text(error && error.message) || String(error) }));
+        } finally {
+          setRemovingImage('');
         }
       };
 
@@ -3755,6 +4057,54 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 {},
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 5 } },
+                  h(
+                    'label',
+                    {
+                      title: t('insert_image'),
+                      style: {
+                        ...buttonStyle(false),
+                        position: 'relative',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        opacity: uploadingImages ? 0.55 : 1,
+                        cursor: uploadingImages ? 'default' : 'pointer',
+                      },
+                    },
+                    uploadingImages ? t('image_uploading') : t('insert_image'),
+                    h('input', {
+                      type: 'file',
+                      accept: IMAGE_TYPES.join(','),
+                      multiple: true,
+                      disabled: uploadingImages,
+                      'aria-label': t('insert_image'),
+                      onChange: (event) => {
+                        const files = event && event.target && event.target.files;
+                        void uploadImages(files);
+                        if (event && event.target) {
+                          try {
+                            event.target.value = '';
+                          } catch (error) {
+                            /* some browsers keep the picker value read-only */
+                          }
+                        }
+                      },
+                      style: { position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0 },
+                    }),
+                  ),
+                  imageNotice
+                    ? h('span', { role: 'status', style: { fontSize: fs('meta'), color: T.text2 } }, imageNotice)
+                    : null,
+                  imageError
+                    ? h(
+                        'span',
+                        { role: 'alert', style: { fontSize: fs('meta'), color: T.red, minWidth: 0 } },
+                        imageError,
+                      )
+                    : null,
+                ),
                 h('textarea', {
                   ref: detailRef,
                   value: detailDraft,
@@ -3766,6 +4116,21 @@ window.__ModuleLoader__.load({
                     if (!element || !element.style) return;
                     element.style.height = 'auto';
                     element.style.height = `${element.scrollHeight}px`;
+                  },
+                  onPaste: (event) => {
+                    const items = event && event.clipboardData && event.clipboardData.items;
+                    if (!items || typeof items.length !== 'number') return;
+                    const files = [];
+                    for (let index = 0; index < items.length; index += 1) {
+                      const item = items[index];
+                      if (!item || item.kind !== 'file' || !/^image\//u.test(text(item.type))) continue;
+                      if (typeof item.getAsFile !== 'function') continue;
+                      const file = item.getAsFile();
+                      if (file) files.push(file);
+                    }
+                    if (files.length === 0) return;
+                    if (typeof event.preventDefault === 'function') event.preventDefault();
+                    void uploadImages(files, event && event.target);
                   },
                   onKeyDown: (event) => {
                     if (!event) return;
@@ -3834,7 +4199,7 @@ window.__ModuleLoader__.load({
                     color: detail ? T.text : T.text3,
                   },
                 },
-                detail ? renderRichDetail(detail) : t('detail_empty'),
+                detail ? renderRichDetail(detail, imageById, t) : t('detail_empty'),
               ),
         ),
         h(
@@ -3987,72 +4352,6 @@ window.__ModuleLoader__.load({
               : null,
           ),
         ),
-        images.length
-          ? h(
-              'div',
-              { style: { marginBottom: 12 } },
-              h(
-                'div',
-                { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 } },
-                h('span', { style: metaLabelStyle() }, t('images')),
-                h(
-                  'span',
-                  { style: { fontSize: fs('meta'), color: T.text3, ...NUM } },
-                  tpl(t(images.length === 1 ? 'image_one' : 'image_count'), { n: images.length }),
-                ),
-              ),
-              images.map((image, index) => {
-                const label = text(image.label) || text(image.id);
-                const alt = text(image.alt) || label;
-                const added = ageText(numOr(ageOf(image.added_at, now), null), t);
-                return h(
-                  'figure',
-                  {
-                    key: `image-${index}-${text(image.id)}`,
-                    style: { margin: 0, marginBottom: index === images.length - 1 ? 0 : 10 },
-                  },
-                  h('img', {
-                    src: `/exp-board/asset?id=${text(image.id)}`,
-                    alt,
-                    loading: 'lazy',
-                    style: {
-                      display: 'block',
-                      maxWidth: '100%',
-                      maxHeight: 320,
-                      objectFit: 'contain',
-                      background: T.sunken,
-                      border: `1px solid ${T.border}`,
-                      borderRadius: 6,
-                    },
-                  }),
-                  h(
-                    'figcaption',
-                    {
-                      style: {
-                        display: 'flex',
-                        alignItems: 'baseline',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        marginTop: 3,
-                      },
-                    },
-                    h(
-                      'span',
-                      { style: { fontSize: fs('meta'), color: T.text2, minWidth: 0, overflowWrap: 'anywhere' } },
-                      label,
-                    ),
-                    added
-                      ? h(
-                          'span',
-                          { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM } },
-                          added,
-                        )
-                      : null,
-                  ),
-                );
-              }),
-            )
-          : null,
         h(
           'div',
           { style: { marginBottom: 12 } },
@@ -4096,6 +4395,80 @@ window.__ModuleLoader__.load({
             : h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('blocks_none')),
         ),
         h(HistoryList, { t, now, events, emptyKey: 'history_empty_node' }),
+        orphanImages.length
+          ? h(
+              'div',
+              { style: { marginTop: 10 } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => setOrphansOpen((value) => !value),
+                  'aria-expanded': orphansOpen ? 'true' : 'false',
+                  'aria-label': tpl(t(orphanImages.length === 1 ? 'orphan_one' : 'orphan_count'), {
+                    n: orphanImages.length,
+                  }),
+                  title: tpl(t(orphanImages.length === 1 ? 'orphan_one' : 'orphan_count'), {
+                    n: orphanImages.length,
+                  }),
+                  style: { ...buttonStyle(false), display: 'inline-flex', alignItems: 'center', gap: 5 },
+                },
+                tpl(t(orphanImages.length === 1 ? 'orphan_one' : 'orphan_count'), { n: orphanImages.length }),
+                h('span', { 'aria-hidden': 'true', style: { color: T.text3 } }, orphansOpen ? '▾' : '▸'),
+              ),
+              orphansOpen
+                ? h(
+                    'div',
+                    { style: { display: 'flex', gap: 7, flexWrap: 'wrap', marginTop: 7 } },
+                    orphanImages.map((image) => {
+                      const id = text(image.id);
+                      const label = text(image.label) || id;
+                      return h(
+                        'div',
+                        { key: `orphan-${id}`, style: { position: 'relative', width: 84 } },
+                        h('img', {
+                          src: `/exp-board/asset?id=${id}`,
+                          alt: label,
+                          title: label,
+                          loading: 'lazy',
+                          onClick: () => openAsset(id),
+                          style: {
+                            display: 'block',
+                            width: 84,
+                            height: 84,
+                            objectFit: 'cover',
+                            borderRadius: 6,
+                            background: T.sunken,
+                            cursor: 'zoom-in',
+                          },
+                        }),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            title: tpl(t('remove_image'), { label }),
+                            'aria-label': tpl(t('remove_image'), { label }),
+                            onClick: () => void removeOrphanImage(id),
+                            disabled: removingImage === id,
+                            style: {
+                              ...buttonStyle(false),
+                              position: 'absolute',
+                              top: 2,
+                              right: 2,
+                              padding: '0 5px',
+                              lineHeight: '16px',
+                              background: T.bg,
+                              opacity: removingImage === id ? 0.55 : 1,
+                            },
+                          },
+                          '✕',
+                        ),
+                      );
+                    }),
+                  )
+                : null,
+            )
+          : null,
       );
     }
 
