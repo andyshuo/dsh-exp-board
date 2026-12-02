@@ -32,6 +32,10 @@ export const inject = ['connection', 'webServer', 'tools'];
 
 const ROUTE_PATH = '/exp-board/state';
 const ASSET_ROUTE_PATH = '/exp-board/asset';
+const NODE_ROUTE_PATH = '/exp-board/node';
+const DETAIL_ROUTE_PATH = '/exp-board/detail';
+const COMMENT_ROUTE_PATH = '/exp-board/comment';
+const MAX_ROUTE_BODY = 65536;
 
 const EMPTY_TITLE = 'Research Tracks';
 const STATUSES = ['done', 'active', 'blocked', 'todo'];
@@ -393,6 +397,17 @@ function tallyText(tracks) {
   return `${total} node${total === 1 ? '' : 's'} (${countsText(counts)})`;
 }
 
+/**
+ * A lookup failure for a track or node named in a request. The message is the
+ * tool-facing text; the HTTP layer maps this type to 404 `not_found`.
+ */
+class BoardTargetError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BoardTargetError';
+  }
+}
+
 /** Resolve a track by id, then by exact (case-insensitive) name. */
 function findTrack(board, reference) {
   const wanted = typeof reference === 'string' ? reference.trim() : '';
@@ -403,7 +418,7 @@ function findTrack(board, reference) {
   const byName = board.tracks.find(track => track.name.toLowerCase() === lower);
   if (byName !== undefined) return byName;
   const known = board.tracks.map(track => `${track.id} (${track.name})`);
-  throw new Error(
+  throw new BoardTargetError(
     `Unknown track "${wanted}". ${
       known.length === 0
         ? 'The board has no tracks yet — create one with board_add_track { name, goal }.'
@@ -422,7 +437,7 @@ function findNode(board, reference) {
     }
   }
   const known = board.tracks.flatMap(track => track.nodes.map(node => node.id));
-  throw new Error(
+  throw new BoardTargetError(
     `Unknown node "${wanted}". ${
       known.length === 0
         ? 'The board has no nodes yet — create a track with board_add_track and add nodes with board_add_node.'
@@ -787,6 +802,22 @@ function formatView(board, filter, full = false) {
   return lines.join('\n');
 }
 
+/**
+ * Validate `{ node, detail }` and replace the node's deep notes in memory. An
+ * empty string clears the field. Shared by `board_update` and
+ * `POST /exp-board/detail`; the caller owns the read and the write.
+ * @returns {{ track: object, node: object }}
+ */
+function setNodeDetail(board, input, label = 'board_update') {
+  const nodeId = requireText(input, 'node', label, 120);
+  const { track, node } = findNode(board, nodeId);
+  const detail = parseDetail(input.detail, label);
+  if (detail === '') delete node.detail;
+  else node.detail = detail;
+  node.updated_at = nowIso();
+  return { track, node };
+}
+
 /** `board_update` — update status, summary and/or next step of one node. */
 function boardUpdateTool() {
   return {
@@ -850,11 +881,7 @@ function boardUpdateTool() {
         else node.group = group;
       }
       if (hasNext) node.next = parseNext(input.next, label);
-      if (hasDetail) {
-        const detail = parseDetail(input.detail, label);
-        if (detail === '') delete node.detail;
-        else node.detail = detail;
-      }
+      if (hasDetail) setNodeDetail(board, input, label);
       if (hasAppend) {
         const addition = parseDetail(input.append_detail, label, 'append_detail');
         if (addition === '') throw new Error(`${label} "append_detail" needs at least one line of text.`);
@@ -887,6 +914,57 @@ function boardUpdateTool() {
       return { content: lines.join('\n') };
     },
   };
+}
+
+/**
+ * Validate one `board_add_node` argument object and insert the node into the
+ * in-memory board. Shared by the tool and `POST /exp-board/node`, so both
+ * enforce exactly the same required fields, limits, status values and `after`
+ * ordering. The caller owns the read and the write.
+ * @returns {{ track: object, node: object }}
+ */
+function createNode(board, input, label = 'board_add_node') {
+  const trackRef = requireText(input, 'track', label, 120);
+  const title = requireText(input, 'title', label, MAX_TITLE);
+  const dependencyEdgesBefore = dependencyEdges(board);
+  const track = findTrack(board, trackRef);
+
+  let id = nextNodeId(track);
+  if (supplied(input, 'id')) {
+    id = parseNodeId(input.id, label);
+    if (board.tracks.some(candidate => candidate.nodes.some(node => node.id === id))) {
+      throw new Error(`Node id "${id}" already exists on the board.`);
+    }
+  }
+  const status = parseStatus(input.status, label) ?? 'todo';
+  const summary = supplied(input, 'summary') ? parseSummary(input.summary, label) : '';
+  const next = supplied(input, 'next') ? parseNext(input.next, label) : '';
+  const detail = supplied(input, 'detail') ? parseDetail(input.detail, label) : '';
+  const group = supplied(input, 'group') ? parseGroup(input.group, label) : '';
+  const dependsOn = supplied(input, 'depends_on') ? parseDependsOn(input.depends_on, board) : undefined;
+
+  let index = track.nodes.length;
+  if (supplied(input, 'after')) {
+    const afterId = requireText(input, 'after', label, 120);
+    const found = track.nodes.findIndex(node => node.id === afterId);
+    if (found < 0) {
+      throw new BoardTargetError(
+        `Unknown "after" node "${afterId}" in track "${track.id}". Known node ids: ${listIds(track.nodes.map(node => node.id))}.`,
+      );
+    }
+    index = found + 1;
+  }
+
+  const node = { id, title, status, summary, next };
+  if (dependsOn !== undefined) node.depends_on = dependsOn;
+  if (detail !== '') node.detail = detail;
+  if (group !== '') node.group = group;
+  const stamp = nowIso();
+  node.created_at = stamp;
+  node.updated_at = stamp;
+  track.nodes.splice(index, 0, node);
+  assertNewDependencyCycle(dependencyEdgesBefore, board);
+  return { track, node };
 }
 
 /** `board_add_node` — append (or insert) one node into an existing track. */
@@ -926,48 +1004,9 @@ function boardAddNodeTool() {
     async execute(args) {
       const input = argumentObject(args);
       const label = 'board_add_node';
-      const trackRef = requireText(input, 'track', label, 120);
-      const title = requireText(input, 'title', label, MAX_TITLE);
       const state = readBoardOrFail();
       const board = state.board;
-      const dependencyEdgesBefore = dependencyEdges(board);
-      const track = findTrack(board, trackRef);
-
-      let id = nextNodeId(track);
-      if (supplied(input, 'id')) {
-        id = parseNodeId(input.id, label);
-        if (board.tracks.some(candidate => candidate.nodes.some(node => node.id === id))) {
-          throw new Error(`Node id "${id}" already exists on the board.`);
-        }
-      }
-      const status = parseStatus(input.status, label) ?? 'todo';
-      const summary = supplied(input, 'summary') ? parseSummary(input.summary, label) : '';
-      const next = supplied(input, 'next') ? parseNext(input.next, label) : '';
-      const detail = supplied(input, 'detail') ? parseDetail(input.detail, label) : '';
-      const group = supplied(input, 'group') ? parseGroup(input.group, label) : '';
-      const dependsOn = supplied(input, 'depends_on') ? parseDependsOn(input.depends_on, board) : undefined;
-
-      let index = track.nodes.length;
-      if (supplied(input, 'after')) {
-        const afterId = requireText(input, 'after', label, 120);
-        const found = track.nodes.findIndex(node => node.id === afterId);
-        if (found < 0) {
-          throw new Error(
-            `Unknown "after" node "${afterId}" in track "${track.id}". Known node ids: ${listIds(track.nodes.map(node => node.id))}.`,
-          );
-        }
-        index = found + 1;
-      }
-
-      const node = { id, title, status, summary, next };
-      if (dependsOn !== undefined) node.depends_on = dependsOn;
-      if (detail !== '') node.detail = detail;
-      if (group !== '') node.group = group;
-      const stamp = nowIso();
-      node.created_at = stamp;
-      node.updated_at = stamp;
-      track.nodes.splice(index, 0, node);
-      assertNewDependencyCycle(dependencyEdgesBefore, board);
+      const { track, node } = createNode(board, input, label);
       writeState(board);
 
       const lines = [nodeLine(node), `Board: ${tallyText(board.tracks)}`];
@@ -1592,6 +1631,174 @@ function createAssetHandler(ctx) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* write routes                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** One request header as a string; repeated headers keep the first value. */
+function headerValue(req, name) {
+  const headers = req !== null && typeof req === 'object' ? req.headers : undefined;
+  if (headers === null || typeof headers !== 'object') return '';
+  const raw = headers[name] ?? headers[name.toLowerCase()];
+  if (Array.isArray(raw)) return typeof raw[0] === 'string' ? raw[0] : '';
+  return typeof raw === 'string' ? raw : '';
+}
+
+/** `application/json`, optionally with a UTF-8 charset parameter. */
+function acceptsJson(contentType) {
+  if (typeof contentType !== 'string' || contentType.trim() === '') return false;
+  const parts = contentType.split(';').map(part => part.trim());
+  if (parts[0].toLowerCase() !== 'application/json') return false;
+  for (const parameter of parts.slice(1)) {
+    if (parameter === '') continue;
+    const equals = parameter.indexOf('=');
+    if (equals < 0) return false;
+    const key = parameter.slice(0, equals).trim().toLowerCase();
+    const value = parameter
+      .slice(equals + 1)
+      .trim()
+      .replace(/^"|"$/gu, '')
+      .toLowerCase();
+    if (key !== 'charset' || value !== 'utf-8') return false;
+  }
+  return true;
+}
+
+/** An error that already carries the HTTP status and JSON `code` to answer. */
+function httpError(status, code, message) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  return error;
+}
+
+/**
+ * Read and parse one JSON request body with a hard byte cap. Chunks are
+ * accumulated by hand so an oversized body is rejected at the limit instead of
+ * being buffered whole. Resolves with the parsed value.
+ */
+function readRequestJson(req, limit) {
+  return new Promise((resolve, reject) => {
+    if (typeof req.on !== 'function') {
+      reject(httpError(400, 'invalid', 'request body could not be read'));
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    req.on('data', chunk => {
+      if (settled) return;
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.length;
+      if (size > limit) {
+        // Stop consuming immediately; the handler answers 413 and then destroys
+        // the request so the response can still reach the client.
+        if (typeof req.pause === 'function') req.pause();
+        settle(reject, httpError(413, 'too_large', `body is larger than ${limit} bytes`));
+        return;
+      }
+      chunks.push(bytes);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        settle(reject, httpError(400, 'invalid', 'body must be valid JSON'));
+        return;
+      }
+      settle(resolve, parsed);
+    });
+    req.on('error', () => settle(reject, httpError(400, 'invalid', 'request body could not be read')));
+    req.on('aborted', () => settle(reject, httpError(400, 'invalid', 'request body was aborted')));
+  });
+}
+
+/** Answer a failed write with the shared `{ ok:false, error:{ code, message } }` shape. */
+function sendRouteFailure(res, error) {
+  const notFound = error instanceof BoardTargetError;
+  const status = notFound ? 404 : Number.isInteger(error.status) ? error.status : 400;
+  const code = notFound ? 'not_found' : typeof error.code === 'string' ? error.code : 'invalid';
+  const message = describe(error).replace(/^Error:\s*/u, '');
+  sendJson(res, status, { ok: false, error: { code, message } });
+}
+
+/** Keep only the fields a write route accepts; unknown fields are ignored. */
+function routeInput(body, keys) {
+  const input = argumentObject(body);
+  const picked = {};
+  for (const key of keys) if (supplied(input, key)) picked[key] = input[key];
+  return picked;
+}
+
+/**
+ * Build one POST write handler. Everything after the body has arrived runs in
+ * one synchronous block: `readBoardOrFail()` -> validate/mutate -> `writeState()`.
+ * No `await` may be added between them, or a concurrent tool write could be
+ * overwritten with a stale board.
+ */
+function createWriteHandler(ctx, keys, mutate) {
+  return async function handleWrite(req, res) {
+    const rejection = requestRejection(ctx, req);
+    if (rejection !== undefined) {
+      res.statusCode = rejection;
+      res.end();
+      return;
+    }
+    if (req.method !== 'POST') {
+      res.statusCode = 405;
+      res.setHeader('allow', 'POST');
+      res.end();
+      return;
+    }
+    if (headerValue(req, 'sec-fetch-site').trim().toLowerCase() === 'cross-site') {
+      sendRouteFailure(res, httpError(403, 'forbidden', 'cross-site requests are not allowed'));
+      return;
+    }
+    if (!acceptsJson(headerValue(req, 'content-type'))) {
+      sendRouteFailure(res, httpError(415, 'unsupported_media', 'content-type must be application/json'));
+      return;
+    }
+
+    let body;
+    try {
+      body = await readRequestJson(req, MAX_ROUTE_BODY);
+    } catch (error) {
+      sendRouteFailure(res, error);
+      if (error.status === 413 && typeof req.destroy === 'function') req.destroy();
+      return;
+    }
+
+    try {
+      const state = readBoardOrFail();
+      const board = state.board;
+      const payload = mutate(board, routeInput(body, keys));
+      writeState(board);
+      sendJson(res, 200, { ok: true, ...payload });
+    } catch (error) {
+      sendRouteFailure(res, error);
+    }
+  };
+}
+
+/** `POST /exp-board/node` -> `{ ok:true, track, node }`, same rules as board_add_node. */
+function nodeRouteMutation(board, input) {
+  const { track, node } = createNode(board, input, 'board_add_node');
+  return { track: track.id, node };
+}
+
+/** `POST /exp-board/detail` -> `{ ok:true, node }`, board_update's detail replacement. */
+function detailRouteMutation(board, input) {
+  const { node } = setNodeDetail(board, input, 'board_update');
+  return { node };
+}
+
+/* -------------------------------------------------------------------------- */
 /* plugin entry                                                               */
 /* -------------------------------------------------------------------------- */
 
@@ -1610,6 +1817,24 @@ export function apply(ctx) {
     () => ctx.webServer.register({ kind: 'exact', path: ASSET_ROUTE_PATH, handler: assetHandler }),
     'exp-board: asset route',
   );
+  const writeRoutes = [
+    {
+      path: NODE_ROUTE_PATH,
+      label: 'exp-board: node route',
+      keys: ['track', 'title', 'status', 'summary', 'next', 'detail', 'group', 'after'],
+      mutate: nodeRouteMutation,
+    },
+    {
+      path: DETAIL_ROUTE_PATH,
+      label: 'exp-board: detail route',
+      keys: ['node', 'detail'],
+      mutate: detailRouteMutation,
+    },
+  ];
+  for (const { path, label, keys, mutate } of writeRoutes) {
+    const writeHandler = createWriteHandler(ctx, keys, mutate);
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path, handler: writeHandler }), label);
+  }
 
   const tools = [
     [boardViewTool(), 'exp-board: board_view tool'],

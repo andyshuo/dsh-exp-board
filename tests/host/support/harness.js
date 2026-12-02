@@ -3,6 +3,7 @@
 //
 // The plugin is plain ESM with no Cordis imports, so loading it here does not
 // pull in the real DSH app. `apply(ctx)` is the only entry point the tests use.
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -206,4 +207,51 @@ export function requestState(box, request) {
   const response = makeResponse();
   route.handler(request, response);
   return response;
+}
+
+/**
+ * A fake POST request for a write route. By default the body is emitted on the
+ * next tick; `manual: true` lets a test control `sendBody` / `finishBody` so two
+ * requests and a tool call can be interleaved deterministically.
+ *
+ * @param {string} path - request URL, e.g. `/exp-board/node`.
+ * @param {object|string} body - JSON-serializable value, or a raw body string.
+ * @param {{ method?: string, headers?: object, manual?: boolean, chunks?: Array<Buffer|string> }} [options]
+ */
+export function makeWriteRequest(path, body, options = {}) {
+  const { method = 'POST', headers = {}, manual = false, chunks } = options;
+  const request = new EventEmitter();
+  request.method = method;
+  request.url = path;
+  request.headers = { 'content-type': 'application/json', ...headers };
+  request.destroyed = false;
+  request.destroy = () => {
+    request.destroyed = true;
+  };
+
+  const payload =
+    chunks ?? [Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body ?? {}), 'utf8')];
+  const sendBody = chunk => {
+    if (!request.destroyed) request.emit('data', Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  };
+  const finishBody = () => {
+    if (!request.destroyed) request.emit('end');
+  };
+  request.sendBody = sendBody;
+  request.finishBody = finishBody;
+  if (!manual) {
+    setImmediate(() => {
+      for (const chunk of payload) sendBody(chunk);
+      finishBody();
+    });
+  }
+  return request;
+}
+
+/** Invoke a registered route with a fake request and return the response plus its promise. */
+export function requestRoute(box, path, request) {
+  const route = box.routes.find(candidate => candidate.path === path);
+  if (route === undefined) throw new Error(`route "${path}" was not registered`);
+  const response = makeResponse();
+  return { response, done: Promise.resolve(route.handler(request, response)) };
 }
