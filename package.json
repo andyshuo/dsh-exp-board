@@ -20,6 +20,9 @@
     "README.md",
     "skill/experiment-board/SKILL.md"
   ],
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\""
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

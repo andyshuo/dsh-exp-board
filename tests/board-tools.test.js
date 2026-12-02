@@ -1,0 +1,556 @@
+// Behavioural tests for the six host tools. Each test runs against a real board
+// file inside its own `.scratch/node-test-*` sandbox and drives the tools through
+// the same `apply(ctx)` registration the host uses.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  createSandbox,
+  readBoard,
+  readBytes,
+  sampleBoard,
+  seedBoard,
+} from './support/harness.js';
+
+/** Sandbox plus the shared sample board. */
+function setup(t, board = sampleBoard()) {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, board);
+  return box;
+}
+
+/** Find a node in a parsed board. */
+function nodeOf(board, id) {
+  for (const track of board.tracks) {
+    const node = track.nodes.find(candidate => candidate.id === id);
+    if (node !== undefined) return node;
+  }
+  throw new Error(`node ${id} not found`);
+}
+
+/** Ids of every node in a track, in board order. */
+function nodeIds(board, trackId) {
+  return board.tracks.find(track => track.id === trackId).nodes.map(node => node.id);
+}
+
+/* -------------------------------------------------------------------------- */
+/* board_view                                                                 */
+/* -------------------------------------------------------------------------- */
+
+test('board_view renders an empty board with the create-track hint', async t => {
+  const box = createSandbox(t);
+  const result = await box.call('board_view', {});
+  assert.match(result.content, /^Research Tracks — empty board/);
+  assert.match(result.content, /No tracks yet\. Create one with board_add_track/);
+});
+
+test('board_view renders the compact board without deep fields', async t => {
+  const box = setup(t);
+  const { content } = await box.call('board_view', {});
+  assert.match(content, /^Research Tracks — updated .+ · 3 nodes \(1 done, 1 active, 0 blocked, 1 todo\)$/m);
+  assert.match(content, /^# Track 1: Dataset A — baseline$/m);
+  assert.match(content, /^- done\s+t1-1 Data Prep — done prep → train$/m);
+  assert.match(content, /^- active\s+t1-2 Train Baseline — val 0\.42 → eval$/m);
+  assert.match(content, /^# Track 2: Dataset B — scaling$/m);
+  assert.match(content, /^- todo\s+t2-1 Data Prep$/m);
+  // Compact output must not leak the deep layer.
+  assert.doesNotMatch(content, /group:/);
+  assert.doesNotMatch(content, /depends_on:/);
+  assert.doesNotMatch(content, /\| alpha/);
+  // One blank line between tracks.
+  assert.match(content, /→ eval\n\n# Track 2/);
+});
+
+test('board_view filters by track id and by exact name', async t => {
+  const box = setup(t);
+  const byId = await box.call('board_view', { track: 'track2' });
+  assert.match(byId.content, /^# Track 2: Dataset B — scaling$/m);
+  assert.match(byId.content, /1 node \(0 done, 0 active, 0 blocked, 1 todo\)/);
+  assert.doesNotMatch(byId.content, /Track 1: Dataset A/);
+
+  const byName = await box.call('board_view', { track: 'track 2: dataset b' });
+  assert.match(byName.content, /^# Track 2: Dataset B — scaling$/m);
+  assert.doesNotMatch(byName.content, /Track 1: Dataset A/);
+
+  await assert.rejects(box.call('board_view', { track: 'nope' }), /Unknown track "nope"\. Known tracks: track1/);
+});
+
+test('board_view full adds group, depends_on and detail lines', async t => {
+  const box = setup(t);
+  const { content } = await box.call('board_view', { full: true });
+  assert.match(content, /^  group: Phase 1$/m);
+  assert.match(content, /^  depends_on: t1-1$/m);
+  assert.match(content, /^  \| alpha$/m);
+  assert.match(content, /^  \| beta$/m);
+});
+
+test('board_view shows the per-track empty-node hint', async t => {
+  const board = sampleBoard();
+  board.tracks[0].nodes = [];
+  const box = setup(t, board);
+  const { content } = await box.call('board_view', { track: 'track1' });
+  assert.match(content, /- \(no nodes yet — add one with board_add_node \{ track, title \}\)/);
+});
+
+/* -------------------------------------------------------------------------- */
+/* board_update                                                               */
+/* -------------------------------------------------------------------------- */
+
+test('board_update changes status, summary and next, and records an event', async t => {
+  const box = setup(t);
+  const result = await box.call('board_update', {
+    node: 't1-1',
+    status: 'active',
+    summary: '  new   summary  ',
+    next: '  go  ',
+  });
+
+  assert.match(result.content, /^- active\s+t1-1 Data Prep — new summary → go$/m);
+  assert.match(result.content, /^Track: Track 1: Dataset A — 2 nodes \(0 done, 2 active, 0 blocked, 0 todo\)$/m);
+  assert.match(result.content, /^Warning: t1-2 is also active in this track\.$/m);
+
+  const board = readBoard(box.stateFile);
+  const node = nodeOf(board, 't1-1');
+  assert.equal(node.status, 'active');
+  assert.equal(node.summary, 'new summary');
+  assert.equal(node.next, 'go');
+  assert.ok(Number.isFinite(Date.parse(node.updated_at)));
+  assert.equal(board.events.length, 2);
+  const event = board.events.at(-1);
+  assert.equal(event.node, 't1-1');
+  assert.equal(event.track, 'track1');
+  assert.equal(event.from, 'done');
+  assert.equal(event.to, 'active');
+  assert.equal(event.summary, 'new summary');
+  assert.ok(Number.isFinite(Date.parse(event.at)));
+  assert.ok(Number.isFinite(Date.parse(board.updated_at)));
+});
+
+test('board_update summary-only keeps status and appends no event', async t => {
+  const box = setup(t);
+  const before = readBoard(box.stateFile);
+  await box.call('board_update', { node: 't1-1', summary: '  only   the   summary  ' });
+  const after = readBoard(box.stateFile);
+  assert.equal(nodeOf(after, 't1-1').status, 'done');
+  assert.equal(nodeOf(after, 't1-1').summary, 'only the summary');
+  assert.equal(after.events.length, before.events.length);
+});
+
+test('board_update clears next with an empty string', async t => {
+  const box = setup(t);
+  await box.call('board_update', { node: 't1-1', next: '' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-1').next, '');
+});
+
+test('board_update detail replaces, append_detail appends, empty clears', async t => {
+  const box = setup(t);
+  await box.call('board_update', { node: 't1-2', detail: 'first\nsecond' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-2').detail, 'first\nsecond');
+
+  await box.call('board_update', { node: 't1-2', append_detail: 'third\nfourth' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-2').detail, 'first\nsecond\nthird\nfourth');
+
+  await box.call('board_update', { node: 't1-2', append_detail: 'only' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-2').detail, 'first\nsecond\nthird\nfourth\nonly');
+
+  await box.call('board_update', { node: 't1-2', detail: '' });
+  assert.equal('detail' in nodeOf(readBoard(box.stateFile), 't1-2'), false);
+
+  await box.call('board_update', { node: 't1-2', append_detail: 'fresh' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-2').detail, 'fresh');
+});
+
+test('board_update manages the group label', async t => {
+  const box = setup(t);
+  await box.call('board_update', { node: 't1-1', group: '  Phase   2  ' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-1').group, 'Phase 2');
+  await box.call('board_update', { node: 't1-1', group: '' });
+  assert.equal('group' in nodeOf(readBoard(box.stateFile), 't1-1'), false);
+});
+
+test('board_update rejects invalid arguments without touching the file', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(box.call('board_update', { node: 't1-1' }), /board_update needs at least one of "status", "summary", "next", "detail", "append_detail" or "group"\./);
+  await assert.rejects(box.call('board_update', { node: 't1-1', status: '' }), /board_update needs at least one of/);
+  await assert.rejects(box.call('board_update', { node: 't1-1', status: 'nope' }), /Unknown status "nope"\. Valid statuses: done, active, blocked, todo\./);
+  await assert.rejects(box.call('board_update', { node: 't1-1', status: 7 }), /board_update "status" must be a string\./);
+  await assert.rejects(box.call('board_update', { node: 't1-1', summary: 42 }), /board_update "summary" must be a string\./);
+  await assert.rejects(box.call('board_update', { node: 't1-1', summary: 'x'.repeat(281) }), /summaries are one sentence of at most 280 characters/);
+  await assert.rejects(box.call('board_update', { node: 't1-1', next: 'x'.repeat(281) }), /keep the next step to at most 280 characters/);
+  await assert.rejects(box.call('board_update', { node: 't1-1', detail: 'x'.repeat(4001) }), /deep notes field is capped at 4000 characters/);
+  await assert.rejects(box.call('board_update', { node: 't1-1', detail: 42 }), /board_update "detail" must be a string\./);
+  await assert.rejects(box.call('board_update', { node: 't1-1', append_detail: '   ' }), /"append_detail" needs at least one line of text/);
+  await assert.rejects(box.call('board_update', { node: 't9-9', status: 'done' }), /Unknown node "t9-9"\./);
+  await assert.rejects(box.call('board_update', {}), /board_update requires a "node" string\./);
+
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+test('board_update keeps exactly 280 characters and rejects an over-long append', async t => {
+  const box = setup(t);
+  const exactly = 'x'.repeat(280);
+  await box.call('board_update', { node: 't1-1', summary: exactly });
+  assert.equal(nodeOf(readBoard(box.stateFile), 't1-1').summary, exactly);
+
+  const board = readBoard(box.stateFile);
+  nodeOf(board, 't1-2').detail = 'x'.repeat(3995);
+  seedBoard(box.stateFile, board);
+  await assert.rejects(
+    box.call('board_update', { node: 't1-2', append_detail: 'y'.repeat(10) }),
+    /"append_detail" would make "detail" 4006 characters/,
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* board_add_node                                                             */
+/* -------------------------------------------------------------------------- */
+
+test('board_add_node auto-assigns ids, stamps times and defaults to todo', async t => {
+  const box = setup(t);
+  const result = await box.call('board_add_node', {
+    track: 'track1',
+    title: 'Evaluate',
+    summary: 'eval queued',
+    next: 'run eval',
+  });
+  assert.match(result.content, /^- todo\s+t1-3 Evaluate — eval queued → run eval$/m);
+  assert.match(result.content, /^Board: 4 nodes \(1 done, 1 active, 0 blocked, 2 todo\)$/m);
+
+  const board = readBoard(box.stateFile);
+  const node = nodeOf(board, 't1-3');
+  assert.equal(node.status, 'todo');
+  assert.equal(node.created_at, node.updated_at);
+  assert.ok(Number.isFinite(Date.parse(node.created_at)));
+  assert.deepEqual(nodeIds(board, 'track1'), ['t1-1', 't1-2', 't1-3']);
+});
+
+test('board_add_node honours after, explicit ids and custom track ids', async t => {
+  const box = setup(t);
+  await box.call('board_add_node', { track: 'track1', title: 'Inserted', after: 't1-1' });
+  assert.deepEqual(nodeIds(readBoard(box.stateFile), 'track1'), ['t1-1', 't1-3', 't1-2']);
+
+  await box.call('board_add_node', { track: 'track1', title: 'Custom', id: 'custom-1' });
+  assert.equal(nodeOf(readBoard(box.stateFile), 'custom-1').title, 'Custom');
+
+  await box.call('board_add_track', { id: 'track5', name: 'Track 5' });
+  await box.call('board_add_node', { track: 'track5', title: 'First' });
+  assert.deepEqual(nodeIds(readBoard(box.stateFile), 'track5'), ['t5-1']);
+});
+
+test('board_add_node stores group, detail and cross-track depends_on', async t => {
+  const box = setup(t);
+  await box.call('board_add_node', {
+    track: 'track2',
+    title: 'Scale Up',
+    status: 'blocked',
+    group: 'Phase 2',
+    detail: 'line one\nline two',
+    depends_on: ['t1-1', 't2-1', 't1-1'],
+  });
+  const node = nodeOf(readBoard(box.stateFile), 't2-2');
+  assert.equal(node.status, 'blocked');
+  assert.equal(node.group, 'Phase 2');
+  assert.equal(node.detail, 'line one\nline two');
+  assert.deepEqual(node.depends_on, ['t1-1', 't2-1']);
+});
+
+test('board_add_node treats an empty depends_on as absent', async t => {
+  const box = setup(t);
+  await box.call('board_add_node', { track: 'track1', title: 'No deps', depends_on: [] });
+  assert.equal('depends_on' in nodeOf(readBoard(box.stateFile), 't1-3'), false);
+});
+
+test('board_add_node rejects invalid input without touching the file', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: '' }), /board_add_node requires a non-empty "title"\./);
+  await assert.rejects(box.call('board_add_node', { track: 'nope', title: 'X' }), /Unknown track "nope"/);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', id: 'bad id' }), /Invalid board_add_node "id"/);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', id: 't1-1' }), /Node id "t1-1" already exists on the board\./);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', after: 'nope' }), /Unknown "after" node "nope" in track "track1"\./);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', depends_on: 't1-1' }), /"depends_on" must be an array of node ids\./);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', depends_on: ['ghost-1'] }), /Unknown "depends_on" node "ghost-1"/);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', depends_on: [''] }), /must contain non-empty node id strings\./);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', group: 'g'.repeat(41) }), /group name is one short label of at most 40 characters/);
+  await assert.rejects(box.call('board_add_node', { track: 'track1', title: 'X', summary: 'x'.repeat(281) }), /summaries are one sentence of at most 280 characters/);
+
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+test('board_add_node rejects an explicit node that closes a dependency cycle', async t => {
+  const board = sampleBoard();
+  // A hand-edited file may already point at an id that does not exist yet.
+  board.tracks[0].nodes[0].depends_on = ['ghost-1'];
+  const box = setup(t, board);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(
+    box.call('board_add_node', { track: 'track1', title: 'Ghost', id: 'ghost-1', depends_on: ['t1-1'] }),
+    /"depends_on" would create a cycle/,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+/* -------------------------------------------------------------------------- */
+/* board_add_track                                                            */
+/* -------------------------------------------------------------------------- */
+
+test('board_add_track creates the first track, creates the state file and reports counts', async t => {
+  const box = createSandbox(t);
+  const result = await box.call('board_add_track', { name: 'Track 1: X', goal: '  the goal  ', group: '  C1  ' });
+  assert.match(result.content, /^Created track1 — Track 1: X \(group C1\)$/m);
+  assert.match(result.content, /^Board: 0 nodes \(0 done, 0 active, 0 blocked, 0 todo\)$/m);
+
+  const board = readBoard(box.stateFile);
+  assert.equal(board.tracks.length, 1);
+  assert.deepEqual(
+    { id: board.tracks[0].id, name: board.tracks[0].name, goal: board.tracks[0].goal, group: board.tracks[0].group },
+    { id: 'track1', name: 'Track 1: X', goal: 'the goal', group: 'C1' },
+  );
+});
+
+test('board_add_track auto-ids after trackN and accepts explicit ids', async t => {
+  const box = setup(t);
+  await box.call('board_add_track', { name: 'Third' });
+  assert.equal(readBoard(box.stateFile).tracks.at(-1).id, 'track3');
+
+  await box.call('board_add_track', { name: 'Fifth', id: 'track5' });
+  assert.equal(readBoard(box.stateFile).tracks.at(-1).id, 'track5');
+
+  await box.call('board_add_track', { name: 'Sixth' });
+  assert.equal(readBoard(box.stateFile).tracks.at(-1).id, 'track6');
+});
+
+test('board_add_track rejects invalid input without touching the file', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(box.call('board_add_track', {}), /board_add_track requires a "name" string\./);
+  await assert.rejects(box.call('board_add_track', { name: '   ' }), /board_add_track requires a non-empty "name"\./);
+  await assert.rejects(box.call('board_add_track', { name: 'x'.repeat(161) }), /keep it to at most 160/);
+  await assert.rejects(box.call('board_add_track', { name: 'X', goal: 'g'.repeat(401) }), /keep it to at most 400/);
+  await assert.rejects(box.call('board_add_track', { name: 'X', group: 'g'.repeat(41) }), /at most 40 characters/);
+  await assert.rejects(box.call('board_add_track', { name: 'X', id: 'bad id' }), /Invalid board_add_track "id"/);
+  await assert.rejects(box.call('board_add_track', { name: 'X', id: 'track1' }), /Track id "track1" already exists on the board\./);
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+/* -------------------------------------------------------------------------- */
+/* board_edit                                                                 */
+/* -------------------------------------------------------------------------- */
+
+test('board_edit target=board renames the board', async t => {
+  const box = setup(t);
+  const result = await box.call('board_edit', { target: 'board', title: '  Lab Board  ' });
+  assert.equal(result.content, 'Board title: Lab Board');
+  assert.equal(readBoard(box.stateFile).title, 'Lab Board');
+  await assert.rejects(box.call('board_edit', { target: 'board' }), /board_edit requires a "title" string\./);
+  await assert.rejects(box.call('board_edit', { target: 'nope' }), /board_edit "target" must be one of board, track, node\./);
+});
+
+test('board_edit target=track renames, sets goal/group and clears them', async t => {
+  const box = setup(t);
+  const result = await box.call('board_edit', {
+    target: 'track',
+    track: 'track1',
+    name: 'Track One',
+    goal: 'new goal',
+    group: 'C1',
+  });
+  assert.match(result.content, /^# \[C1\] Track One — new goal$/m);
+  assert.match(result.content, /^Track: track1 — 2 nodes/m);
+
+  await box.call('board_edit', { target: 'track', track: 'track1', goal: '' });
+  let track = readBoard(box.stateFile).tracks[0];
+  assert.equal(track.goal, '');
+  assert.match((await box.call('board_view', { track: 'track1' })).content, /^# \[C1\] Track One$/m);
+
+  await box.call('board_edit', { target: 'track', track: 'track1', group: '' });
+  track = readBoard(box.stateFile).tracks[0];
+  assert.equal('group' in track, false);
+
+  await assert.rejects(box.call('board_edit', { target: 'track' }), /board_edit target=track needs "track"\./);
+  await assert.rejects(box.call('board_edit', { target: 'track', track: 'track1' }), /board_edit target=track needs "name", "goal" and\/or "group"\./);
+  await assert.rejects(box.call('board_edit', { target: 'track', track: 'nope', name: 'X' }), /Unknown track "nope"/);
+});
+
+test('board_edit target=node renames, rewrites detail/group and bumps updated_at', async t => {
+  const box = setup(t);
+  const before = nodeOf(readBoard(box.stateFile), 't1-2').updated_at;
+  const result = await box.call('board_edit', {
+    target: 'node',
+    node: 't1-2',
+    title: 'Train v2',
+    detail: 'new\nnotes',
+    group: 'Phase 2',
+  });
+  assert.match(result.content, /^- active\s+t1-2 Train v2 — val 0\.42 → eval$/m);
+  const node = nodeOf(readBoard(box.stateFile), 't1-2');
+  assert.equal(node.title, 'Train v2');
+  assert.equal(node.detail, 'new\nnotes');
+  assert.equal(node.group, 'Phase 2');
+  assert.ok(Date.parse(node.updated_at) >= Date.parse(before));
+
+  await box.call('board_edit', { target: 'node', node: 't1-2', detail: '', group: '' });
+  assert.equal('detail' in nodeOf(readBoard(box.stateFile), 't1-2'), false);
+  assert.equal('group' in nodeOf(readBoard(box.stateFile), 't1-2'), false);
+});
+
+test('board_edit target=node moves a node into another track', async t => {
+  const box = setup(t);
+  const result = await box.call('board_edit', { target: 'node', node: 't1-2', track: 'Track 2: Dataset B' });
+  assert.match(result.content, /^Moved t1-2 from Track 1: Dataset A\.$/m);
+  assert.match(result.content, /^Track: Track 2: Dataset B — 2 nodes \(0 done, 1 active, 0 blocked, 1 todo\)$/m);
+
+  const board = readBoard(box.stateFile);
+  assert.deepEqual(nodeIds(board, 'track1'), ['t1-1']);
+  assert.deepEqual(nodeIds(board, 'track2'), ['t2-1', 't1-2']);
+});
+
+test('board_edit target=node reorders with before and after', async t => {
+  const box = setup(t);
+  await box.call('board_add_node', { track: 'track1', title: 'Third' });
+  assert.deepEqual(nodeIds(readBoard(box.stateFile), 'track1'), ['t1-1', 't1-2', 't1-3']);
+
+  await box.call('board_edit', { target: 'node', node: 't1-3', before: 't1-1' });
+  assert.deepEqual(nodeIds(readBoard(box.stateFile), 'track1'), ['t1-3', 't1-1', 't1-2']);
+
+  await box.call('board_edit', { target: 'node', node: 't1-3', after: 't1-2' });
+  assert.deepEqual(nodeIds(readBoard(box.stateFile), 'track1'), ['t1-1', 't1-2', 't1-3']);
+});
+
+test('board_edit rejects invalid node edits without touching the file', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(box.call('board_edit', { target: 'node' }), /board_edit target=node needs "node"\./);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1' }), /board_edit target=node needs at least one/);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', before: 't1-2', after: 't1-2' }), /accepts "before" or "after", not both\./);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', before: 't1-1' }), /cannot place a node relative to itself\./);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', before: 'nope' }), /Unknown "before" node "nope" in track "track1"\./);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 'nope', title: 'X' }), /Unknown node "nope"\./);
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+test('board_edit target=node replaces depends_on, allows cross-track edges and clears it', async t => {
+  const box = setup(t);
+  await box.call('board_edit', { target: 'node', node: 't1-1', depends_on: ['t2-1'] });
+  assert.deepEqual(nodeOf(readBoard(box.stateFile), 't1-1').depends_on, ['t2-1']);
+
+  await box.call('board_edit', { target: 'node', node: 't1-1', depends_on: [] });
+  assert.equal('depends_on' in nodeOf(readBoard(box.stateFile), 't1-1'), false);
+
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', depends_on: ['t1-1'] }), /"depends_on" cannot name the node itself\./);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', depends_on: ['ghost-1'] }), /Unknown "depends_on" node "ghost-1"/);
+});
+
+test('board_edit rejects a same-track dependency cycle and leaves the file intact', async t => {
+  const board = sampleBoard();
+  board.tracks[0].nodes[0].depends_on = ['t1-2'];
+  board.tracks[0].nodes.push({ id: 't1-3', title: 'Third', status: 'todo', summary: '', next: '' });
+  board.tracks[0].nodes[1].depends_on = ['t1-3'];
+  const box = setup(t, board);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-3', depends_on: ['t1-1'] }), /"depends_on" would create a cycle: t1-1 → t1-2 → t1-3 → t1-1\./);
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+test('board_edit rejects a cross-track dependency cycle', async t => {
+  const board = sampleBoard();
+  board.tracks[1].nodes[0].depends_on = ['t1-1'];
+  const box = setup(t, board);
+  await assert.rejects(box.call('board_edit', { target: 'node', node: 't1-1', depends_on: ['t2-1'] }), /"depends_on" would create a cycle/);
+  assert.deepEqual(nodeOf(readBoard(box.stateFile), 't1-1').depends_on ?? [], []);
+});
+
+test('board_edit drops stale depends_on entries with a note', async t => {
+  const board = sampleBoard();
+  board.tracks[0].nodes[1].depends_on = ['t1-1', 'ghost-1'];
+  const box = setup(t, board);
+  const result = await box.call('board_edit', { target: 'node', node: 't1-2', title: 'Renamed' });
+  assert.match(result.content, /^Dropped depends_on entries that are no longer on the board: ghost-1\.$/m);
+  assert.deepEqual(nodeOf(readBoard(box.stateFile), 't1-2').depends_on, ['t1-1']);
+});
+
+test('board_edit does not append a status event', async t => {
+  const box = setup(t);
+  const before = readBoard(box.stateFile).events.length;
+  await box.call('board_edit', { target: 'node', node: 't1-1', title: 'Renamed' });
+  assert.equal(readBoard(box.stateFile).events.length, before);
+});
+
+/* -------------------------------------------------------------------------- */
+/* board_delete                                                               */
+/* -------------------------------------------------------------------------- */
+
+test('board_delete node prunes dependencies and history board-wide', async t => {
+  const board = sampleBoard();
+  board.tracks[1].nodes[0].depends_on = ['t1-1'];
+  const box = setup(t, board);
+  const result = await box.call('board_delete', { node: 't1-1' });
+
+  assert.match(result.content, /^Deleted t1-1 Data Prep from Track 1: Dataset A$/m);
+  assert.match(result.content, /^Dropped 2 depends_on references to t1-1\.$/m);
+  assert.match(result.content, /^Removed 1 history entry for t1-1\.$/m);
+  assert.match(result.content, /^Track: Track 1: Dataset A — 1 node \(0 done, 1 active, 0 blocked, 0 todo\)$/m);
+
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(nodeIds(after, 'track1'), ['t1-2']);
+  assert.equal('depends_on' in after.tracks[1].nodes[0], false);
+  assert.equal(after.events.length, 0);
+});
+
+test('board_delete node reports plural pruned references and entries', async t => {
+  const board = sampleBoard();
+  board.tracks[1].nodes.push({ id: 't2-2', title: 'Other', status: 'todo', summary: '', next: '', depends_on: ['t1-1', 't1-2'] });
+  board.tracks[1].nodes[0].depends_on = ['t1-1'];
+  board.events.push({ at: '2026-12-01T00:00:00.000Z', node: 't1-1', track: 'track1', from: 'todo', to: 'done', summary: 'again' });
+  const box = setup(t, board);
+  const result = await box.call('board_delete', { node: 't1-1' });
+  assert.match(result.content, /^Dropped 3 depends_on references to t1-1\.$/m);
+  assert.match(result.content, /^Removed 2 history entries for t1-1\.$/m);
+  assert.deepEqual(nodeOf(readBoard(box.stateFile), 't2-2').depends_on, ['t1-2']);
+});
+
+test('board_delete requires exactly one target and known ids', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(box.call('board_delete', {}), /board_delete needs exactly one of "node" or "track"\./);
+  await assert.rejects(box.call('board_delete', { node: 't1-1', track: 'track1' }), /board_delete needs exactly one of "node" or "track"\./);
+  await assert.rejects(box.call('board_delete', { node: 'nope' }), /Unknown node "nope"\./);
+  await assert.rejects(box.call('board_delete', { track: 'nope' }), /Unknown track "nope"/);
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+test('board_delete non-empty track needs cascade', async t => {
+  const box = setup(t);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(box.call('board_delete', { track: 'track1' }), /Track track1 still has 2 nodes\./);
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
+test('board_delete cascade removes the track, its nodes, cross-track edges and history', async t => {
+  const board = sampleBoard();
+  board.tracks[1].nodes[0].depends_on = ['t1-1', 't1-2'];
+  const box = setup(t, board);
+  const result = await box.call('board_delete', { track: 'track1', cascade: true });
+
+  assert.match(result.content, /^Deleted track1 — Track 1: Dataset A \(2 nodes\)$/m);
+  assert.match(result.content, /^Dropped 2 depends_on references to its nodes\.$/m);
+  assert.match(result.content, /^Removed 1 history entry for its nodes\.$/m);
+  assert.match(result.content, /^Board: 1 node \(0 done, 0 active, 0 blocked, 1 todo\)$/m);
+
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(after.tracks.map(track => track.id), ['track2']);
+  assert.equal('depends_on' in after.tracks[0].nodes[0], false);
+  assert.equal(after.events.length, 0);
+});
+
+test('board_delete removes an empty track without cascade', async t => {
+  const board = sampleBoard();
+  board.tracks.push({ id: 'track3', name: 'Empty', goal: '', nodes: [] });
+  const box = setup(t, board);
+  const result = await box.call('board_delete', { track: 'track3' });
+  assert.match(result.content, /^Deleted track3 — Empty \(0 nodes\)$/m);
+  assert.deepEqual(readBoard(box.stateFile).tracks.map(track => track.id), ['track1', 'track2']);
+});

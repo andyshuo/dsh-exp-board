@@ -91,3 +91,6 @@ Track 2: Dataset B (Scaling)
 
 **看不完怎麼辦**：頁首有 `字級：緊湊 / 標準 / 大`（會記住你的選擇；track 數 ≥ 6 的看板第一次打開預設緊湊），每張 track 卡片右上角還有一個 `▾` 可以收合該卡片，收合後只留一行狀態統計，8 條 track 也能一螢幕掃完。
 
+## 測試
+
+`npm test`（即 `node --test "tests/*.test.js"`；Node 26，不需新依賴）。
