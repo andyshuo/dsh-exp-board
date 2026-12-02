@@ -23,6 +23,9 @@ window.__ModuleLoader__.load({
     /** Same-origin route registered by the Host half. */
     const ROUTE = '/exp-board/state';
 
+    /** Write route for a new card; provided by the Host half. */
+    const NODE_ROUTE = '/exp-board/node';
+
     /** Poll cadence while the window is visible. */
     const POLL_MS = 3_000;
 
@@ -200,6 +203,12 @@ window.__ModuleLoader__.load({
         detail_failed: 'Could not save the detail: {message}',
         detail_hint: 'Up to 4000 characters; multiple lines are fine.',
         comment_author_you: 'you',
+        add_card: 'Add a card',
+        add_card_title: 'Card title',
+        add_card_summary: 'One-line summary (optional)',
+        create: 'Create',
+        creating: 'Creating…',
+        create_failed: 'Could not create the card:',
       },
       zh: {
         'meta.title': '實驗看板',
@@ -306,6 +315,12 @@ window.__ModuleLoader__.load({
         detail_failed: '詳細內容儲存失敗：{message}',
         detail_hint: '最多 4000 字，可多行。',
         comment_author_you: '你',
+        add_card: '新增卡片',
+        add_card_title: '卡片標題',
+        add_card_summary: '一句話摘要（可空）',
+        create: '建立',
+        creating: '建立中…',
+        create_failed: '新增卡片失敗：',
       },
     };
 
@@ -1248,6 +1263,155 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Inline "new card" form shown above a track's graph. It owns the draft so
+     * closing (cancel, Esc, success) throws the text away, and posts the same
+     * JSON body the host route validates through the shared `postJson` helper.
+     * The board refresh is left to the caller, which keeps the panel's single
+     * polling loop authoritative.
+     */
+    function AddCardForm(props) {
+      const t = props.t;
+      const trackId = text(props.trackId);
+      const [title, setTitle] = React.useState('');
+      const [status, setStatus] = React.useState('todo');
+      const [summary, setSummary] = React.useState('');
+      const [creating, setCreating] = React.useState(false);
+      const [error, setError] = React.useState('');
+
+      const inputStyle = {
+        font: 'inherit',
+        fontSize: fs('body'),
+        lineHeight: '20px',
+        padding: '4px 7px',
+        borderRadius: 6,
+        border: `1px solid ${T.border}`,
+        background: T.bg,
+        color: T.text,
+        width: '100%',
+        boxSizing: 'border-box',
+      };
+
+      const submit = async () => {
+        const titleValue = title.trim();
+        if (creating || !titleValue) return;
+        setCreating(true);
+        setError('');
+        // The merged host route rejects an empty "summary" rather than treating
+        // it as absent, so omit the key when the user left it blank.
+        const summaryValue = summary.trim();
+        const body = { track: trackId, title: titleValue, status };
+        if (summaryValue) body.summary = summaryValue;
+        try {
+          await postJson(NODE_ROUTE, body);
+          props.onCreated();
+        } catch (fetchError) {
+          const message = text(fetchError && fetchError.message) || String(fetchError);
+          setError(`${t('create_failed')} ${message}`);
+        } finally {
+          setCreating(false);
+        }
+      };
+
+      const cancel = () => {
+        if (creating) return;
+        props.onCancel();
+      };
+
+      return h(
+        'section',
+        {
+          'data-add-card': 'true',
+          onKeyDown: (event) => {
+            if (event && event.key === 'Escape') {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              cancel();
+            }
+          },
+          style: {
+            background: T.sunken,
+            borderRadius: 8,
+            border: `1px solid ${T.border}`,
+            padding: '10px 12px',
+            marginBottom: 9,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 7,
+          },
+        },
+        h('input', {
+          type: 'text',
+          value: title,
+          maxLength: 160,
+          placeholder: t('add_card_title'),
+          'aria-label': t('add_card_title'),
+          onChange: (event) => setTitle(event.target.value),
+          onKeyDown: (event) => {
+            if (event && event.key === 'Enter') {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              void submit();
+            }
+          },
+          style: inputStyle,
+        }),
+        h(
+          'select',
+          {
+            value: status,
+            onChange: (event) => setStatus(event.target.value),
+            style: { ...inputStyle, width: 'auto', minWidth: 140, alignSelf: 'flex-start' },
+          },
+          STATUSES.map((id) => h('option', { key: id, value: id }, t(`status_${id}`))),
+        ),
+        h('input', {
+          type: 'text',
+          value: summary,
+          maxLength: 280,
+          placeholder: t('add_card_summary'),
+          'aria-label': t('add_card_summary'),
+          onChange: (event) => setSummary(event.target.value),
+          style: inputStyle,
+        }),
+        error
+          ? h(
+              'div',
+              { role: 'alert', style: { color: T.red, fontSize: fs('meta'), lineHeight: 1.5 } },
+              error,
+            )
+          : null,
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 1 } },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => void submit(),
+              disabled: creating || title.trim() === '',
+              style: {
+                ...buttonStyle(false),
+                borderColor: T.text2,
+                color: T.text,
+                fontWeight: 600,
+                opacity: creating ? 0.55 : 1,
+                cursor: creating ? 'default' : 'pointer',
+              },
+            },
+            creating ? t('creating') : t('create'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: cancel,
+              style: buttonStyle(false),
+            },
+            t('cancel'),
+          ),
+        ),
+      );
+    }
+
+    /**
      * One track card: its nodes laid out as a left-to-right layered DAG, with
      * measured edges behind the tiles so branches and fan-ins stay readable.
      */
@@ -1290,6 +1454,7 @@ window.__ModuleLoader__.load({
       });
       const [collapsedGroups, setCollapsedGroups] = React.useState({});
       const [showAll, setShowAll] = React.useState(false);
+      const [addingCard, setAddingCard] = React.useState(false);
       const signature = [
         updatedAt,
         keys.join(','),
@@ -1596,42 +1761,63 @@ window.__ModuleLoader__.load({
           },
         },
         h(
-          'button',
-          {
-            type: 'button',
-            onClick: props.onOpenTrack,
-            title: tpl(t('open_track'), { name }),
-            'aria-label': tpl(t('open_track'), { name }),
-            className: `${PREFIX}-link`,
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              width: '100%',
-              textAlign: 'left',
-              font: 'inherit',
-              background: 'transparent',
-              border: 'none',
-              padding: 0,
-              cursor: 'pointer',
-              marginBottom: goal ? 2 : 7,
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 5, marginBottom: goal ? 2 : 7 } },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: props.onOpenTrack,
+              title: tpl(t('open_track'), { name }),
+              'aria-label': tpl(t('open_track'), { name }),
+              className: `${PREFIX}-link`,
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                flex: 1,
+                minWidth: 0,
+                textAlign: 'left',
+                font: 'inherit',
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                cursor: 'pointer',
+              },
             },
-          },
-          h(
-            'span',
-            { className: `${PREFIX}-wrap`, style: { fontSize: fs('heading'), fontWeight: 600, color: T.text } },
-            name,
+            h(
+              'span',
+              { className: `${PREFIX}-wrap`, style: { fontSize: fs('heading'), fontWeight: 600, color: T.text } },
+              name,
+            ),
+            h('span', { 'aria-hidden': 'true', style: { color: T.text3, fontSize: fs('body') } }, '›'),
+            h(
+              'span',
+              { style: { fontSize: fs('body'), color: T.text3, whiteSpace: 'nowrap' } },
+              tpl(t(nodes.length === 1 ? 'node_one' : 'node_count'), { n: nodes.length }),
+            ),
+            h('span', { style: { flex: 1 } }),
           ),
-          h('span', { 'aria-hidden': 'true', style: { color: T.text3, fontSize: fs('body') } }, '›'),
-          h(
-            'span',
-            { style: { fontSize: fs('body'), color: T.text3, whiteSpace: 'nowrap' } },
-            tpl(t(nodes.length === 1 ? 'node_one' : 'node_count'), { n: nodes.length }),
-          ),
-          h(
-            'span',
-            { style: { flex: 1 } },
-          ),
+          collapsed
+            ? null
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => setAddingCard((open) => !open),
+                  title: t('add_card'),
+                  'aria-label': t('add_card'),
+                  'aria-expanded': addingCard ? 'true' : 'false',
+                  style: {
+                    ...buttonStyle(false),
+                    padding: '0 7px',
+                    lineHeight: '18px',
+                    fontWeight: 600,
+                    flexShrink: 0,
+                  },
+                },
+                '+',
+              ),
           h(
             'button',
             {
@@ -1691,6 +1877,18 @@ window.__ModuleLoader__.load({
               },
               `${t('goal')}: ${goal}`,
             )
+          : null,
+        !collapsed && addingCard
+          ? h(AddCardForm, {
+              key: 'add-card',
+              t,
+              trackId,
+              onCancel: () => setAddingCard(false),
+              onCreated: () => {
+                setAddingCard(false);
+                if (typeof props.onRefresh === 'function') props.onRefresh();
+              },
+            })
           : null,
         collapsed
           ? null
@@ -3254,6 +3452,7 @@ window.__ModuleLoader__.load({
             actionableOnly,
             onOpenTrack: () => openTrack(trackId),
             onOpenNode: openNode,
+            onRefresh: refresh,
           });
         };
 
