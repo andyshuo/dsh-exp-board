@@ -2786,6 +2786,111 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * Render a node's detail as elements: a ``` fence becomes a <pre><code>
+     * block (an unclosed fence runs to the end), paired backticks become
+     * inline <code>, and every other character — newlines and indentation
+     * included — stays text inside a pre-wrap chunk. No HTML string is built.
+     */
+    function renderRichDetail(value) {
+      const source = text(value);
+      if (!source) return [];
+      const lines = source.split('\n');
+      const blocks = [];
+      let blockIndex = 0;
+      let pending = [];
+      const inlinePattern = /`([^`]+)`/g;
+
+      const plainBlock = (chunk) => {
+        const parts = [];
+        let cursor = 0;
+        inlinePattern.lastIndex = 0;
+        let match = inlinePattern.exec(chunk);
+        while (match) {
+          if (match.index > cursor) parts.push(chunk.slice(cursor, match.index));
+          parts.push(
+            h(
+              'code',
+              {
+                key: `detail-inline-${blockIndex}-${match.index}`,
+                style: {
+                  fontFamily: MONO,
+                  fontSize: 'inherit',
+                  color: T.text,
+                  background: T.sunken,
+                  padding: '0 4px',
+                },
+              },
+              match[1],
+            ),
+          );
+          cursor = match.index + match[0].length;
+          match = inlinePattern.exec(chunk);
+        }
+        if (cursor < chunk.length) parts.push(chunk.slice(cursor));
+        return h(
+          'div',
+          { key: `detail-text-${blockIndex}`, style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
+          parts,
+        );
+      };
+
+      const flushPlain = () => {
+        if (!pending.length) return;
+        blocks.push(plainBlock(pending.join('\n')));
+        pending = [];
+        blockIndex += 1;
+      };
+
+      let index = 0;
+      while (index < lines.length) {
+        const trimmed = lines[index].trim();
+        if (trimmed.startsWith('```')) {
+          flushPlain();
+          const language = trimmed.slice(3).trim().split(/\s+/)[0].slice(0, 16);
+          const content = [];
+          index += 1;
+          while (index < lines.length && lines[index].trim() !== '```') {
+            content.push(lines[index]);
+            index += 1;
+          }
+          if (index < lines.length) index += 1;
+          const codeProps = {
+            key: `detail-code-${blockIndex}`,
+            style: { fontFamily: MONO, fontSize: 'inherit', whiteSpace: 'pre', color: T.text },
+          };
+          if (language) codeProps['data-lang'] = language;
+          blocks.push(
+            h(
+              'pre',
+              {
+                key: `detail-pre-${blockIndex}`,
+                style: {
+                  fontFamily: MONO,
+                  fontSize: fs('meta'),
+                  whiteSpace: 'pre',
+                  overflowX: 'auto',
+                  tabSize: 2,
+                  background: T.sunken,
+                  border: `1px solid ${T.border}`,
+                  borderRadius: 6,
+                  padding: '8px 10px',
+                  color: T.text,
+                },
+              },
+              h('code', codeProps, content.join('\n')),
+            ),
+          );
+          blockIndex += 1;
+          continue;
+        }
+        pending.push(lines[index]);
+        index += 1;
+      }
+      flushPlain();
+      return blocks;
+    }
+
     /** Level 3: the deep page — detail, dependencies and per-node history. */
     function NodePage(props) {
       const t = props.t;
@@ -3144,7 +3249,7 @@ window.__ModuleLoader__.load({
                     color: detail ? T.text : T.text3,
                   },
                 },
-                detail || t('detail_empty'),
+                detail ? renderRichDetail(detail) : t('detail_empty'),
               ),
         ),
         h(
