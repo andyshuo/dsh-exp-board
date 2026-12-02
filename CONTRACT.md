@@ -372,7 +372,8 @@ breadcrumb trail derived from it. One `poll` loop as today (single component kee
   (`created <age>`, `updated <age>`); `summary`; **Detail** text: `detail` rendered full width with
   `whiteSpace: 'pre-wrap'` and `overflowWrap: 'anywhere'` directly on the page (no background, border, radius or
   padding), with the plain lines parsed by `renderRichDetail` (a ```` ``` ```` fence becomes a `<pre><code>` block,
-  paired backticks become inline `<code>`; see *Detail: fenced code and inline code* below), with a muted
+  paired backticks become inline `<code>`, and a header + `|---|---|` delimiter + rows block becomes a `<table>`;
+  see *Detail: fenced code and inline code* and *Detail: GitHub-style pipe tables* below), with a muted
   "no detail recorded yet — the agent fills this with board_update { detail }" hint when
   empty; **Next / blocker**; **Depends on** (clickable node ids
   with their titles, resolves across tracks); **Blocks** (nodes anywhere on the board whose `depends_on` names this
@@ -976,7 +977,7 @@ The read-only detail keeps the unframed page-text container above, but its text 
   in a block.
 - Only the node page's read-only branch changed: the edit textarea still shows the raw Markdown, the sidebar
   `detail` badge, host tools/routes, the `4000`-character cap and card previews are untouched. No syntax
-  highlighting, Markdown tables or card previews.
+  highlighting or card previews; Markdown tables are the separate section below.
 - Tests: `tests/client/detail-codeblock.test.js` (10 cases: fence → `pre > code`, `data-lang`
   present/absent/16-character cap, backticks inside a fence stay literal, inline pairs, a lone backtick and a
   cross-line pair both staying text, unclosed fence, CRLF input, no-backtick regression, whitespace-only detail,
@@ -987,6 +988,49 @@ The read-only detail keeps the unframed page-text container above, but its text 
   returned to green.
 - Visual evidence: `docs/evidence/node-detail-codeblock-{before,after}.png`, real `client.js` with React 19 in
   headless Chrome, 980×900 @2×, light theme, a 3062-character / 50-line fixture on node `t1-2`.
+
+## Detail: GitHub-style pipe tables (2026-12-02)
+
+`renderRichDetail(value)` also renders GFM pipe tables, on top of the fence/inline-code parsing above and with the
+same no-HTML rule (React elements only; `dangerouslySetInnerHTML` still unused).
+
+- A block is a table only when a line containing `|` is immediately followed by a **delimiter row**: a line whose
+  cells all match `^(:?)-+(:?)$` (optional leading/trailing colon for alignment). Outer pipes are optional on both
+  lines, but each line must contain at least one `|`, so a single-column table written with no pipe at all
+  (`a` / `---` / `1`) stays text (as in GFM). Only a delimiter row makes a table, so text that merely contains `|`
+  stays pre-wrap.
+- The header line becomes a `thead`/`tr` of `<th>`; each later pipe row becomes a `<tbody>` `tr` of `<td>`. Data rows
+  are the consecutive non-blank lines containing `|` after the delimiter; a blank line or a line without `|` ends the
+  table, and the remainder of the detail continues as ordinary text. An unclosed table at the end of the detail is
+  still rendered (rows run to the end of the input). Two tables with no blank line between them therefore merge:
+  the second header and delimiter become body rows of the first.
+- Cells are split on unescaped `|` inside the optional outer pipes and trimmed; `\|` is a literal pipe inside its
+  cell (and does not drop a trailing cell). Each cell is `border: 1px solid` (theme border), `padding: '4px 8px'`,
+  and `textAlign` from its delimiter cell (`:--` left, `:-:` center, `--:` right, plain `---` left). No syntax
+  colouring.
+- The column count is `max(header cells, delimiter cells)`, not the header alone: a row shorter than that is padded
+  with empty cells, a short delimiter row leaves the extra header columns left-aligned, and an over-wide delimiter
+  produces one extra empty `<th>` at the end.
+- The table sits in a `div` with `{ overflowX: 'auto', margin: '4px 0' }`, so a very wide table (200 columns is
+  tested) scrolls inside the detail instead of widening the panel (`-root` is `overflowX: 'hidden'`).
+- Cell text is plain text: markup like `<b>x</b>` renders as those characters, not as an element. Paired backticks
+  inside a cell become inline `<code>` through the same helper the plain chunks use, so a cell reads like the rest of
+  the detail.
+- A table inside a ```` ``` ```` fence is part of the code block and never becomes a table (fences are scanned first).
+- Only the node page's read-only branch is affected; the edit textarea, host tools/routes, the 4000-character cap and
+  card previews are untouched.
+- Tests: `tests/client/detail-tables.test.js` (20 cases: header/body rows → `table`/`th`/`td` with no pipe left,
+  multiple body rows, alignment→`textAlign`, no outer pipes + trimming, pipes without a delimiter stay text, markup in
+  a cell stays text, unclosed table to the end, a blank line ends the table, short-row padding, a short delimiter row
+  leaving extra columns left-aligned, an over-wide delimiter adding an empty `<th>`, escaped `\|` staying in one
+  cell, two adjacent tables merging, a 200-column table, the `overflowX: 'auto'` wrapper, a fenced table staying
+  code, a header-only table, CRLF input, inline code in a cell, no `dangerouslySetInnerHTML`).
+- Verification: `npm test` (Node v26.3.0): **239/239 pass, 0 fail** (11 suites). Mutation evidence on the 20-case
+  file: disabling table detection took 17 cases red (the 3 negative controls stay green); dropping the delimiter-row
+  requirement took the "pipes without a delimiter" case red. Each mutation was reverted and the suite returned to
+  green.
+- Visual evidence: `docs/evidence/node-detail-pipetable-{before,after}.png`, real `client.js` with React 19 in
+  headless Chrome, same fixture/viewport as the code-block captures.
 
 ## Client: nodes' sub-steps outside the graph (2026-12-02)
 
