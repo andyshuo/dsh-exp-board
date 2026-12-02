@@ -279,10 +279,10 @@ actually in flight, update the existing node instead of adding a duplicate.
   JPEG, GIF or WebP; SVG and everything else is refused.
 - Deletion: `board_detach_image` removes the reference only. No tool deletes an asset file and there is no orphan
   cleanup or GC route, so a removed image's bytes stay in `assets/` (and can be reattached by hash later).
-- Client: the node page renders one `figure` per valid reference after the detail block (`img` src
-  `/exp-board/asset?id=<id>`, `alt` = label, `loading="lazy"`, `max-width:100%`, `max-height:320px`,
-  `object-fit:contain`; caption = label + relative `added_at` age). Cards and the in-card peek panel show no
-  thumbnails; a node without `images` renders the previous DOM.
+- Client: **superseded** by "Inline images inside node detail" at the end of this file. The old bottom
+  gallery (`figure` per valid reference after the detail block, label + age caption, `max-height:320px`)
+  is gone; images now render only where `detail` references them, and unreferenced references collapse into
+  one "not embedded" row. Cards and the in-card peek panel still show no thumbnails.
 
 ## Client UI (left rail entry + main page)
 
@@ -1306,3 +1306,95 @@ the rule and how to repair a duplicate.
 - Before implementation, the three new tests against the pre-change `index.js`: **3 fail / 45** in that file.
 - After: `node --check index.js` clean; `node --test`: **227 pass, 0 fail** (219 on `main` at 26a2f3b + 3 in the
   first round + 5 added after review: four in `board-tools.test.js` and one route test).
+
+## Inline images inside node detail (2026-12-02)
+
+Supersedes the v1.15 **bottom image gallery** on the node page. Images now live in the
+detail text itself; the page keeps no separate images section.
+
+### Detail syntax
+
+```
+tried LR 1e-4 → val loss 0.42
+![val loss curve](asset:c414cd0e204de974)
+warm restart at ep160 brought it to 0.39
+```
+
+- The only accepted form is `![<alt>](asset:<16 lowercase hex>)`; `alt` may be empty (`![](...)`).
+- The id must be one of the node's `images[].id`. An unknown id renders the literal line
+  `Image <id> does not exist on this node` (`圖片 <id> 不存在於這個節點` in zh) instead of an image.
+- `http://`, `https://`, `javascript:` and raw HTML are ordinary text: they never produce an `img`
+  and the page never loads anything but `GET /exp-board/asset?id=<id>`.
+- The host deliberately does not validate image references inside `detail`; `detail` stays free
+  text and the client owns parsing, validation and the error line.
+
+### `POST /exp-board/image`
+
+| Item | Value |
+| --- | --- |
+| Path | `/exp-board/image`, exact route; POST only (`405` + `Allow: POST` otherwise) |
+| Body cap | `8 * 1024 * 1024` bytes (its own limit; the shared write routes stay at 64 KiB). A larger body answers `413 too_large` with `body is larger than 8388608 bytes (8 * 1024 * 1024)`; the request is destroyed after the response |
+| Request | `{ node: string (required), track?: string, data: string (required), label: string (required, ≤60), alt?: string (≤200) }` |
+| `data` | `data:image/<type>;base64,<bytes>` — the declared type is ignored; magic bytes decide PNG/JPEG/GIF/WebP |
+| `track` | When supplied it must name the node's own track (id or exact name), else `400 invalid` |
+| Success | `200 { ok:true, node:"<id>", image:{ id, label, added_at }, count }` |
+| Limits | Same as `board_attach_image`: 4 MiB decoded, 4 accepted types, SVG refused, ≤8 images per node, bytes deduplicated by `sha256(bytes)[0..16]` |
+| Duplicate | Re-uploading the same bytes to the same node returns the existing `image` unchanged and does not add a reference; the same bytes on another node share the one asset file and add a second reference |
+| Guard | `ctx.connection.requestRejection(req)`, `sec-fetch-site: cross-site → 403`, `content-type: application/json → 415`; `readBoardOrFail → validate/mutate → writeState` stays one synchronous block |
+
+Error table:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `invalid` | missing/blank `node`/`label`/`data`, `data` not a data URL, unsupported magic bytes (message names SVG), `track` mismatch, ninth image on the node |
+| 403 | `forbidden` | `sec-fetch-site: cross-site` (or the connection policy's rejection status) |
+| 404 | `not_found` | unknown node |
+| 413 | `too_large` | body > 8388608 bytes, or decoded image > 4194304 bytes (4 MiB) |
+| 415 | `unsupported_media` | `content-type` is not `application/json` (UTF-8 charset allowed) |
+
+### `POST /exp-board/image/remove`
+
+| Item | Value |
+| --- | --- |
+| Request | `{ node: string (required), id: string (required, 16 lowercase hex) }` |
+| Success | `200 { ok:true, node:"<id>", count }`; drops only the reference (the asset file stays, and `detail` is never rewritten) |
+| Errors | `400 invalid` for a malformed id; `404 not_found` for an unknown node or an id the node does not reference |
+| Guard | same rejection / `cross-site` / `application/json` checks as the other write routes, 64 KiB body cap |
+
+### Client (`client.js`)
+
+- The node-detail editor (`Edit`) has an `Insert image` toolbar control: a multiple
+  `input[type=file]` with `accept="image/png,image/jpeg,image/gif,image/webp"`. The textarea also
+  handles paste: `clipboardData.items` entries with `kind === "file"` and `type` starting `image/`
+  are prevented from pasting as text and uploaded instead.
+- Files are checked in the browser first — only those four MIME types, ≤4 MiB each, and the node
+  must have room for all of them under `MAX_IMAGES = 8`. A rejected file never causes a request and
+  leaves the text alone; a failed upload keeps the draft and shows the route's message.
+- Uploads are sequential. Each success immediately adds `![label](asset:<id>)` at the textarea
+  cursor, one per line for a multiple selection, and adds the returned reference to local state
+  so it renders without waiting for the 3 s poll. A `[` or `]` in the file name is folded to `［`/`］` before
+  it becomes the default alt, so the generated syntax cannot change its alt. The toolbar shows
+  `Uploading…` and then `Added N image(s) (total / 8)`.
+- Rendering splits `detail` with `/!\[([^\]]*)\]\(asset:([0-9a-f]{16})\)/g`: text runs keep
+  `white-space: pre-wrap`; an image run is a `figure` + `img{display:block; max-width:100%;
+  height:auto; margin:10px 0}` with **no** frame, background, radius, fixed height or `maxHeight`.
+  A non-empty Markdown alt becomes a `figcaption` in `fs('meta')` / `T.text2`; clicking the image
+  calls `window.open('/exp-board/asset?id=<id>')`. The surrounding detail block is the unframed
+  page text introduced by #23, so inline images are part of that single page flow.
+- The old bottom gallery (IMAGES label, figures, per-image ✕) is removed. Images that exist in
+  `node.images` but are not referenced by `detail` are shown as one collapsed row
+  `未嵌入的圖：N 張` (`N images not embedded`), which expands to small thumbnails that open the
+  original or call `POST /exp-board/image/remove`. No orphans means no row.
+- `board_attach_image`'s description now tells the agent to write
+  `![label](asset:<id>)` into `detail` after attaching, so agent-added images are embedded too.
+
+### Verification
+
+- `node --check index.js client.js`; `npm test` on Node v26.3.0: **263/263 pass, 0 fail**
+  (`origin/main` at `e0a6387` has 247 + 9 in `tests/host/image-route.test.js` + 7 appended to
+  `tests/client/contract.test.js`).
+- `tests/host/image-route.test.js` uses only the sandbox board file's directory: the assets land in
+  `<sandbox>/assets/`, never `~/.dsh/experiment-board/assets`.
+- `tests/client/contract.test.js` pins inline parsing, unknown-id errors, external-URL/HTML as text,
+  image styles, clipboard paste at the cursor, the front-end blocks (bad type / >4 MiB / 9th image),
+  and the replacement of the bottom gallery with the unembedded row.

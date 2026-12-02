@@ -29,7 +29,7 @@ Track 2: Dataset B (Scaling)
   2. **track 頁**（點 track 標題）：目標、狀態統計、**這條線的完整依賴關係圖**（每張mini卡有標題、狀態、更新時間），加一句提示，加上這條線的狀態變更歷史——節點列已移除，因為圖上點一張卡就能進去看全文；
   3. **節點頁**（點節點）：狀態、summary、**多行詳細記錄（detail）**、下一步／blocker、它依賴誰、誰依賴它、以及這個節點的狀態時間軸（含待在前一個狀態多久）。
   節點頁的 detail 是這次新增的「深層資訊」：可以寫試過什麼、決策、關鍵數字、失敗模式，上限 4000 字、保留換行。detail 支援 ``` fence、GitHub 風格的 pipe 表格（表頭下一行是 `|---|` 分隔列；靠對齊的欄位）與行內 `code`，其餘原樣顯示。
-- **節點頁可以掛圖片（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；節點頁在 detail 之後顯示圖片與圖說，卡片與展開面板不顯示縮圖。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
+- **圖片可以夾在 detail 文字裡面（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；把 `![圖說](asset:<id>)` 寫進 detail，圖片就出現在那句話旁邊／下面，卡片與展開面板不顯示縮圖。節點頁的「編輯」有「插入圖片」與 Cmd+V 貼上截圖，上傳成功會自動在游標處插入語法；底部圖庫已移除，沒寫進 detail 的圖用一行「未嵌入的圖」收起來。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
 - **你也可以直接在頁面上寫**：track 頁標題旁的 `+ 新增卡片` 可以新增卡片（表單會顯示 Track 名稱，標題、狀態、一句摘要）；新增成功會把新卡標藍框 2 秒、滾到它，並在 5 秒內顯示「已建立 …・位置：本 track 最後」。節點頁的 `編輯` 可以改自己的 detail；節點頁下方可以留言，輸入 `@agent` 就會進 agent 的 inbox。留言會以你的名字（`kind: "human"`、author `you`）和 agent 的留言存在同一份資料裡，頁面每 3 秒輪詢看到最新內容。
   提醒：`@agent` 預設只留在板上，agent 下次回覆前用 `board_inbox` 才會讀到；設了通知對象（見下一條）之後，推播也只是「多叫醒一次」，`board_inbox` 仍是留言被讀到的正本。
 - **通知對象（@agent 推播）**：頁首（和 `重新整理`、`只看待處理`、`全部收合`、`字級` 同一排；看板頁、track 頁、節點頁都看得到）有一個 `通知對象：<session 標題>` 晶片，未設定時是 `通知對象：未設定`。點開可以選一個 session，或選 `不通知（只記錄留言）`（走 `POST /exp-board/notify-target`；送出成功後 header 立刻換成 server 回覆的新值，下一輪 3 秒輪詢再校正）。設好之後，**人在頁面上的留言**只要含 `@agent`，就會叫醒那個 session 一次；agent 自己寫的留言（`author: agent`）不推，同一個對象 10 秒內最多推一次。被冷卻跳過的留言仍是未讀，下次 `board_inbox` 會一起帶出來。推播是「叫醒一次」不是即時保證：目標 session 已封存／叫不回來／被佔用就推不到，晶片會出現紅字 `推播失敗`，hover 顯示錯誤原因；留言本身一定寫入，失敗不會讓留言消失、也不會讓那則留言的請求失敗。沒設通知對象就完全不推。目標 session 已不在清單時，面板仍會列出並標 `（已不在清單）`。
@@ -47,10 +47,10 @@ Track 2: Dataset B (Scaling)
 | `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |
 | `board_inbox` | 全板未讀的 mention 留言（有 `@名字` 且還沒被讀），新到舊；`mark: true` 把這次回傳的標已讀 |
 | `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點舊的狀態歷史，並留下一筆 `to: "deleted"` 的刪除事件；cascade 時每個被刪節點各一筆） |
-| `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存；`path` 絕對路徑照用，相對路徑從 Session 工作目錄解析，也可用 `cwd` 指定絕對基底） |
+| `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存；`path` 絕對路徑照用，相對路徑從 Session 工作目錄解析，也可用 `cwd` 指定絕對基底）；attach 後把 `![label](asset:<id>)` 寫進 `detail` 才會內嵌 |
 | `board_detach_image` | 移除一張圖的參照（檔案留在 `assets/`，不會被刪；id 從 `board_view { full: true }` 拿） |
 
-- **掛圖範例**：`board_attach_image { node: "t3-2", path: "/abs/path/loss.png", label: "train loss" }`。`path` 也可以用相對路徑（從 Session 工作目錄解析，例如 `demo-c5/out/loss.png`），或用 `cwd` 指定絕對基底；解析後的路徑寫在找不到檔案的錯誤訊息裡。同一張圖再掛一次回 `Already attached …`；曲線更新時掛新的一張並用 `label` 標版本（`val loss (step 40k)`），舊的留著。圖片存在資料檔旁的 `assets/<id>.<ext>`，`id` 是內容 sha256 前 16 個 hex；state 只留 `{ id, label, added_at }`（看板每 3 秒輪詢，payload 不隨圖片變大）。
+- **掛圖範例**：`board_attach_image { node: "t3-2", path: "/abs/path/loss.png", label: "train loss" }`。`path` 也可以用相對路徑（從 Session 工作目錄解析，例如 `demo-c5/out/loss.png`），或用 `cwd` 指定絕對基底；解析後的路徑寫在找不到檔案的錯誤訊息裡。同一張圖再掛一次回 `Already attached …`；要內嵌就再 `board_update { node: "t3-2", append_detail: "![train loss](asset:<剛回傳的 id>)" }`；曲線更新時掛新的一張並用 `label` 標版本（`val loss (step 40k)`），舊的留著。圖片存在資料檔旁的 `assets/<id>.<ext>`，`id` 是內容 sha256 前 16 個 hex；state 只留 `{ id, label, added_at }`（看板每 3 秒輪詢，payload 不隨圖片變大）。
 - **單一資料檔**：`~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。
   atomic 寫入、2-space JSON、附最近 200 筆狀態變更 `events`，可以直接 `cat` 或進 git 備份。
 
