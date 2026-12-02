@@ -42,7 +42,7 @@ user-invocable: true
 | `board_check` | `{ track?, node? }` | **唯讀**內容檢查，不寫 state.json。回傳五條規則的警告清單（缺 `kind`、summary 沒數字、比較依據 <2、active/blocked 的 next 空、sweep detail 沒有表），最後一行是檢查範圍統計；可只檢查一個 track 或一個節點 |
 | `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組。`kind` 不在這裡改，用 `board_edit` |
 | `board_add_node` | `{ track, title, id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`kind`、`depends_on`、`detail`、`group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
-| `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group` |
+| `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group`。`name` 不分大小寫（空白也算）必須唯一，撞名會被拒並回既有 id；也不能用別的 track 的 id 當名字 |
 | `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group?, parent?, kind? }` | 改名、換 track、調順序、換依賴、換分組、改子步驟父節點（`parent: ""` 清除）、改／清 `kind`（`kind: ""` 清除）。`target: "track"` 改專案 group；`target` **必填** |
 | `board_comment` | `{ node, body, author? }` | 在節點留一則留言（plugin ≥ 1.18）。`body` 去頭尾空白、可多行、≤2000 字；`author` ≤40 字、預設 `agent`；`@名字` 會解析成 mention（最多 8 個、轉小寫） |
 | `board_comments` | `{ node, limit? }` | 讀一個節點的全部留言，新到舊（含 id、時間、作者、mentions、完整多行 body）。`limit` 預設 20、夾在 1–120；`board_view { full: true }` 只看得到留言數 |
@@ -107,6 +107,9 @@ board_edit { target: "node", node: "t2-2", depends_on: ["t1-2"] }
 - `Error: board_update "append_detail" would make "detail" 4120 characters …` → 太長，改用 `detail` 傳裁好的完整內容
 - `Error: board_update "summary" is 300 characters; the summary field is capped at 280 characters …`
 - `Error: board_add_track "group" is 41 characters; a group name is one short label of at most 40 characters.` → 把專案名縮到 40 字內
+- `Error: Track name "X" already exists as track3; pick another name or edit that track.` → 這條線的名字（不分大小寫、空白也算）已經有人用了；換名字，或直接 `board_edit { target: "track", track: "track3", … }` 改那一條。
+- `Error: Track name "track2" is another track's id; ids are looked up before names, so it would be unreachable — pick another name.` → 名字是別條線的 id，會永遠被 id 蓋掉；換名字。
+- `Error: Track name "X" matches 2 tracks (track7, track9); use the track id instead.` → 舊檔案裡有同名線；改用 track id，並把其中一條改名。
 - `Error: Track track4 still has 2 nodes. Delete them with board_delete { node, … } or pass "cascade": true …`
 - `Error: board_update node "t9-9" not found…` → 先 `board_view` 拿正確 id。
 - `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` → 你的依賴成環了；改 `depends_on` 讓圖是單向的（分支可以，環不行）。

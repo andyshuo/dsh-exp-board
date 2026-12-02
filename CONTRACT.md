@@ -157,6 +157,13 @@ A node without `kind` keeps the pre-kind line byte for byte. Include node ids, s
 `→ next` when set; one blank line between tracks; when the board is empty say so and show the `board_add_track`
 hint. `track` filters to one track (error on unknown id).
 
+A track reference anywhere in the tools resolves by id first (matched on the raw reference), then by exact
+name: both sides are whitespace-collapsed and compared case-insensitively, so a hand-edited
+`" Track 1: Dataset A "` is the same identity as `"Track 1: Dataset A"`. Names are unique at write time, but a
+hand-edited file may hold a duplicate: a name that matches several tracks is ambiguous and answers
+`Track name "<reference as typed>" matches N tracks (<id>, …); use the track id instead.` rather than silently
+editing the first. The id stays unambiguous, so the duplicate can be repaired with `board_edit`.
+
 2. `board_update` — params `{ node: string(required), status?: enum, summary?: string, next?: string, detail?: string, append_detail?: string, group?: string }`.
    `detail` replaces the field (empty clears); `append_detail` appends one block on a new line and keeps the old notes, and
    the merged text must stay within 4000 characters.
@@ -169,11 +176,17 @@ hint. `track` filters to one track (error on unknown id).
    and is ignored when omitted or empty. `parent` names a top-level node in the same
    track and makes this node one of its sub-steps (one level, #21). Content: created node line + board counts.
 
-4. `board_add_track` — params `{ name(required), goal?, group?, id? }`. Content: `Created track1 — <name>` + counts.
+4. `board_add_track` — params `{ name(required), goal?, group?, id? }`. The name is unique case-insensitively
+(whitespace-collapsed): a duplicate is rejected with
+`Track name "<name>" already exists as <id>; pick another name or edit that track.` and nothing is written. A name
+equal to **another** track's id is rejected too (`... is another track's id; ids are looked up before names, so
+it would be unreachable ...`), because id-first lookup would shadow it; a name equal to the new track's own id is
+allowed, since both resolve to the same track. Content: `Created track1 — <name>` + counts.
 
 5. `board_edit` — params `{ target(required): 'board'|'track'|'node', track?, node?, title?, name?, goal?, group?, detail?, before?, after?, depends_on?, parent?, kind? }`.
    `target:'board'` needs `title`; `target:'track'` needs `track` plus at least one of `name`/`goal`/`group` (empty `goal`
-   clears it, empty `group` clears the project label);
+   clears it, empty `group` clears the project label; a new `name` takes the same case-insensitive uniqueness and
+   name-vs-id checks as `board_add_track`, and the track itself counts as neither clash);
    `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`/`detail`/`group`/`parent`/`kind`.
    `kind` sets the content kind (empty string clears it; an unknown value is rejected with the eight legal values).
    `parent` sets or clears (empty string) the one-level sub-step parent and must name a top-level node in the destination
@@ -1185,3 +1198,67 @@ in the board header (#40)」；這一節只寫 agent 端怎麼讀，並同步進
 - `npm test`（Node v26.3.0, `node --test`）：211/211 pass, 0 fail（本 PR 只改文件）。
 - `rg -n "notify" README.md docs/DETAIL.md CONTRACT.md skill/experiment-board/SKILL.md` 四個檔案都有輸出（見 PR）。
 - 本節是文件；沒有改 `index.js`／`client.js`／`locale`／測試。
+## v1.20: unique track names — no more silent shadowing (#47) (2026-12-02)
+
+`board_add_track` checked only the track **id**, so two tracks could share a name; `findTrack` resolved a
+reference by id and then by the **first** case-insensitive name match, so every later
+`board_add_node { track: "<name>" }`, `board_edit { track: "<name>" }` and `board_view track="<name>"` silently
+edited track 1 while reporting success and making the second track unreachable by name.
+
+**Host (`index.js`)**
+
+- `tracksNamed(board, name, exceptId)` returns every track whose name equals `name` case-insensitively,
+  ignoring `exceptId`. Both sides go through `collapse` — the normalization `requireText` applies on write — so a
+  hand-edited `" Track 1 "` is not a second identity next to `"Track 1"` (review nit on PR #60: lowercasing the
+  stored name alone let the padded pair through and then printed two identically named tracks). It returns the
+  whole list on purpose: a stored file may already hold a duplicate, and the caller decides whether that is a clash.
+- `duplicateTrackNameError(name, id)` builds
+  `Track name "<name>" already exists as <id>; pick another name or edit that track.`
+- `board_add_track` runs the check after `readBoardOrFail()` and **before** `nextTrackId`/`tracks.push`, so a
+  rejected name writes nothing.
+- `board_edit target=track` runs the same checks on a new `name` with the edited track's own id excluded, so a
+  track can keep or re-case its own name; a goal-only or group-only edit never touches them.
+- `findTrack` resolves by id first (matched on the raw, trimmed reference — an id never carries padding), then
+  collects **every** collapsed case-insensitive name match: one match wins, two or more throw `BoardTargetError`
+  with `Track name "<reference as typed>" matches N tracks (<id>, <id>, …); use the track id instead.` — a 404
+  `not_found` on the HTTP write routes, like the existing unknown-track answer. Ids keep working, so a
+  hand-edited duplicate can be renamed away through `board_edit`. The quote is the caller's reference as typed,
+  not the collapsed form, so it matches the spelling the caller (and possibly the file) uses.
+- `assertTrackNameNotAnId(board, name, ownId)` rejects a name equal to **another** track's id: id-first lookup
+  would make that track unreachable by name while the write reported success. A track's own id is exempt (both
+  resolve to itself), and a hand-edited file may still hold such a name — it resolves as its id.
+- The board schema and payload are unchanged; `normalizeBoard` still accepts a duplicate-name file verbatim and
+  only the lookups refuse to guess.
+
+**Docs/skill**: `CONTRACT.md` (tool rules 4 and 5, the `board_view` lookup paragraph and this entry),
+`docs/DETAIL.md` and `skill/experiment-board/SKILL.md` (tool table plus the two new error messages) document
+the rule and how to repair a duplicate.
+
+**Tests (`tests/host/board-tools.test.js`)**
+
+- `board_add_track rejects a name that already exists, naming the existing track` — exact duplicate and a
+  case/whitespace variant both rejected with the existing id, file byte-identical afterwards, a fresh name still
+  creates `track3`.
+- `board_edit target=track rejects renaming onto an existing name but allows its own` — renaming track1 onto
+  track2's name and its case variant are rejected and the file is unchanged; re-casing/renaming track1 onto its
+  own name and a goal-only edit on track2 still succeed.
+- `a hand-edited duplicate name is ambiguous by name and still reachable by id` — a seeded board with
+  `track 1: dataset a` on both tracks makes `board_view`, `board_add_node` and `board_edit` fail by name with
+  `matches 2 tracks (track1, track2)`; `track2` by id still renders, `board_edit` renames the duplicate away and
+  the name resolves again.
+- `a padded stored name is the same identity as its unpadded form` — a stored `"  Track 1:  Dataset A  "` rejects
+  the unpadded name as a duplicate and still resolves from padded and re-cased input.
+- `hand-edited names that differ only by padding are ambiguous, not shadowing` — two tracks whose names differ
+  only by padding make the name ambiguous (also from padded input) instead of separating them.
+- `board_add_track rejects a name that is another track id` and
+  `board_edit target=track rejects renaming a track onto another track id` — `track2` as a name is refused
+  without touching the file, while a track may take its own id as its name.
+- In `tests/host/routes.test.js`, `an ambiguous track name answers 404 not_found and writes nothing` pins the
+  route contract end to end: `POST /exp-board/node` with a duplicated name → 404 `not_found` with the exact
+  message, file untouched, and the same body by id → 200.
+
+### Verification
+
+- Before implementation, the three new tests against the pre-change `index.js`: **3 fail / 45** in that file.
+- After: `node --check index.js` clean; `node --test`: **227 pass, 0 fail** (219 on `main` at 26a2f3b + 3 in the
+  first round + 5 added after review: four in `board-tools.test.js` and one route test).
