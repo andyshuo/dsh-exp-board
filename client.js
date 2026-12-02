@@ -103,6 +103,37 @@ window.__ModuleLoader__.load({
     /** The four board statuses, in legend order. */
     const STATUSES = ['done', 'active', 'blocked', 'todo'];
 
+    /** Content kinds, in the order the filter chips list them. */
+    const KINDS = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
+
+    /**
+     * Per-kind colours. A card is either a light surface (the sunken page, the
+     * white map card) or one of the board tile's solid done / active / blocked
+     * fills, and the chip has to read on both, so it has two branches like the
+     * tile's own summary text (`soft = solid ? T.onSolid : T.text2`):
+     *
+     * - light surface: the specified 12–14% tint composited over white, emitted
+     *   opaque, with this table's foreground on top;
+     * - solid surface: a translucent black scrim with white text, so the chip
+     *   stays an overlay on the status fill instead of punching a pale hole in
+     *   it (which is what an opaque light tint looks like on a green tile).
+     *
+     * Run, eval and decision are a shade darker than the raw spec: the raw values
+     * measure 4.32 / 4.40 / 3.95:1 on their own chips and the acceptance rule is
+     * no new text below 4.5:1. Every ratio in the table is measured by
+     * `tests/client/contract.test.js`, which fails if any pair drops below 4.5.
+     */
+    const KIND_STYLES = {
+      setup: { color: '#5b6b7c', background: '#eaecee', borderColor: 'rgba(91, 107, 124, 0.45)' },
+      run: { color: '#2d6bb7', background: '#e6eef7', borderColor: 'rgba(47, 111, 191, 0.45)' },
+      sweep: { color: '#7a4fb5', background: '#efeaf6', borderColor: 'rgba(122, 79, 181, 0.45)' },
+      eval: { color: '#1e766a', background: '#e4efed', borderColor: 'rgba(31, 122, 109, 0.45)' },
+      comparison: { color: '#3b5fa8', background: '#e7ecf5', borderColor: 'rgba(59, 95, 168, 0.45)' },
+      incident: { color: '#b23b3b', background: '#f6e7e7', borderColor: 'rgba(178, 59, 59, 0.45)' },
+      decision: { color: '#8c600f', background: '#f1eade', borderColor: 'rgba(154, 106, 16, 0.45)' },
+      deliverable: { color: '#2b7a3d', background: '#e6efe8', borderColor: 'rgba(43, 122, 61, 0.45)' },
+    };
+
     const DICT = {
       en: {
         'meta.title': 'Experiment Board',
@@ -145,6 +176,16 @@ window.__ModuleLoader__.load({
         status_blocked: 'Blocked',
         status_todo: 'Todo',
         status_deleted: 'Deleted',
+        kind_setup: 'Setup',
+        kind_run: 'Run',
+        kind_sweep: 'Sweep',
+        kind_eval: 'Eval',
+        kind_comparison: 'Compare',
+        kind_incident: 'Incident',
+        kind_decision: 'Decision',
+        kind_deliverable: 'Deliverable',
+        kind_filter_all: 'All',
+        kind_filter_label: 'Filter by card kind',
         goal: 'Goal',
         board_title_default: 'Research Tracks',
         node_one: '{n} node',
@@ -297,6 +338,16 @@ window.__ModuleLoader__.load({
         status_blocked: '受阻',
         status_todo: '待辦',
         status_deleted: '已刪除',
+        kind_setup: '設定',
+        kind_run: '單次 run',
+        kind_sweep: '掃描',
+        kind_eval: '評測',
+        kind_comparison: '比較',
+        kind_incident: '事故',
+        kind_decision: '決策',
+        kind_deliverable: '交付',
+        kind_filter_all: '全部',
+        kind_filter_label: '依卡片類型篩選',
         goal: '目標',
         board_title_default: '研究進度',
         node_one: '{n} 個節點',
@@ -423,6 +474,18 @@ window.__ModuleLoader__.load({
       onSolid: 'var(--dsw-static-neutral-bluish-00, #ffffff)',
     };
 
+    /**
+     * Chip over a solid status fill: a 36% black scrim keeps the card's colour
+     * showing through while white text clears 4.5:1 on every fill (measured:
+     * done 5.14, active 7.46, blocked 7.66). A white translucent chip cannot do
+     * this — white on `rgba(255, 255, 255, 0.18)` over the done green is 1.99:1.
+     */
+    const KIND_SOLID_STYLE = {
+      color: T.onSolid,
+      background: 'rgba(0, 0, 0, 0.36)',
+      borderColor: 'rgba(255, 255, 255, 0.55)',
+    };
+
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     const NUM = { fontVariantNumeric: 'tabular-nums' };
 
@@ -444,6 +507,7 @@ window.__ModuleLoader__.load({
       `.${PREFIX}-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }`,
       `.${PREFIX}-wrap { overflow-wrap: anywhere; }`,
       `.${PREFIX}-link:hover { text-decoration: underline; }`,
+      `.${PREFIX}-kind { display: inline-flex; align-items: center; margin-left: 6px; padding: 0 4px; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 15px; white-space: nowrap; flex-shrink: 0; vertical-align: middle; }`,
       `.${PREFIX}-error { background: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14)); }`,
       `@supports (background: color-mix(in srgb, currentColor 10%, transparent)) { .${PREFIX}-error { background: color-mix(in srgb, var(--dsw-static-red-500, rgba(239, 68, 68, 1)) 12%, transparent); } }`,
       `.${PREFIX}-root { scrollbar-width: thin; scrollbar-color: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.3)) transparent; }`,
@@ -519,6 +583,42 @@ window.__ModuleLoader__.load({
 
     function statusWord(t, status) {
       return t(`status_${status}`);
+    }
+
+    /** A node's content kind, or '' when the field is missing or unknown. */
+    function kindOf(node) {
+      const kind = text(node && node.kind);
+      return KINDS.indexOf(kind) >= 0 ? kind : '';
+    }
+
+    /** Localized label for a legal kind; '' for a missing or unknown one. */
+    function kindLabel(t, kind) {
+      return KINDS.indexOf(kind) >= 0 ? t(`kind_${kind}`) : '';
+    }
+
+    /**
+     * The small kind badge. A node without a legal kind renders nothing at all
+     * (no empty span), and the badge stays a text label so it can be queried.
+     */
+    function kindTag(t, node, onSolid) {
+      const kind = kindOf(node);
+      if (!kind) return null;
+      const palette = onSolid ? KIND_SOLID_STYLE : KIND_STYLES[kind];
+      const label = kindLabel(t, kind);
+      return h(
+        'span',
+        {
+          className: `${PREFIX}-kind`,
+          'data-kind': kind,
+          title: label,
+          style: {
+            color: palette.color,
+            background: palette.background,
+            border: `1px solid ${palette.borderColor}`,
+          },
+        },
+        label,
+      );
     }
 
     /**
@@ -1218,6 +1318,7 @@ window.__ModuleLoader__.load({
       const expanded = Boolean(props.expanded);
       const solid = status !== 'todo';
       const soft = solid ? T.onSolid : T.text2;
+      const tag = kindTag(t, node, solid);
       const childCount = numOr(props.childCount, 0);
       const childrenOpen = Boolean(props.childrenOpen);
       const ellipsis = {
@@ -1272,19 +1373,33 @@ window.__ModuleLoader__.load({
             overflow: 'hidden',
           },
         },
-        nodeId
+        nodeId || tag
           ? h(
               'div',
               {
-                style: {
-                  fontFamily: MONO,
-                  fontSize: fs('meta'),
-                  lineHeight: `${px(14)}px`,
-                  opacity: 0.8,
-                  ...ellipsis,
-                },
+                style: tag
+                  ? {
+                      display: 'flex',
+                      alignItems: 'center',
+                      fontFamily: MONO,
+                      fontSize: fs('meta'),
+                      lineHeight: `${px(14)}px`,
+                      minWidth: 0,
+                    }
+                  : {
+                      fontFamily: MONO,
+                      fontSize: fs('meta'),
+                      lineHeight: `${px(14)}px`,
+                      opacity: 0.8,
+                      ...ellipsis,
+                    },
               },
-              nodeId,
+              nodeId
+                ? tag
+                  ? h('span', { style: { opacity: 0.8, ...ellipsis, minWidth: 0 } }, nodeId)
+                  : nodeId
+                : null,
+              tag,
             )
           : null,
         h(
@@ -1413,6 +1528,7 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 } },
           h('span', { style: dotStyle(style.background), 'aria-hidden': 'true' }),
           h('span', { style: { fontSize: fs('body'), fontWeight: 600, color: T.text2 } }, statusWord(t, status)),
+          kindTag(t, node, false),
           text(node.id)
             ? h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, text(node.id))
             : null,
@@ -2568,6 +2684,38 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Kind chips above a track's cards: "All" plus only the kinds that track
+     * really contains. Purely a client-side view filter.
+     */
+    function KindFilter(props) {
+      const t = props.t;
+      const value = text(props.value);
+      const chip = (kind, label) =>
+        h(
+          'button',
+          {
+            key: kind || 'all',
+            type: 'button',
+            'data-kind': kind,
+            'aria-pressed': value === kind ? 'true' : 'false',
+            onClick: () => props.onChange(kind),
+            style: buttonStyle(value === kind),
+          },
+          label,
+        );
+      return h(
+        'div',
+        {
+          role: 'group',
+          'aria-label': t('kind_filter_label'),
+          style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 9 },
+        },
+        chip('', t('kind_filter_all')),
+        list(props.kinds).map((kind) => chip(kind, kindLabel(t, kind))),
+      );
+    }
+
+    /**
      * Newest-first status changes. `titleOf` names the node (track page) and the
      * dwell time is measured against the next older entry. `eventsTotal` is how
      * many status/image events the log ever accepted; once it exceeds the kept
@@ -2728,6 +2876,7 @@ window.__ModuleLoader__.load({
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 3 } },
           statusPill(t, status),
+          kindTag(t, node, false),
           h(
             'span',
             { className: `${PREFIX}-wrap`, style: { fontSize: fs('title'), fontWeight: 600, color: T.text, minWidth: 0 } },
@@ -2950,6 +3099,7 @@ window.__ModuleLoader__.load({
                       },
                     },
                     h('span', { style: { fontFamily: MONO, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis' } }, text(node.id)),
+                    kindTag(t, node, false),
                     h('span', { style: { color: statusColor(status), fontWeight: 600 } }, t(status)),
                     childCount > 0
                       ? h(
@@ -3108,6 +3258,12 @@ window.__ModuleLoader__.load({
       const track = props.track;
       const now = props.now;
       const nodes = nodesOf(track);
+      // The kind filter is view-only state: it resets when the track page
+      // remounts (another track, or a page reload) and never reaches the board.
+      const [kindFilter, setKindFilter] = React.useState('');
+      const presentKinds = KINDS.filter((kind) => nodes.some((node) => kindOf(node) === kind));
+      const activeKind = presentKinds.indexOf(kindFilter) >= 0 ? kindFilter : '';
+      const visibleNodes = activeKind ? nodes.filter((node) => kindOf(node) === activeKind) : nodes;
       const tally = { done: 0, active: 0, blocked: 0, todo: 0 };
       nodes.forEach((node) => {
         tally[normalizeStatus(node.status)] += 1;
@@ -3276,32 +3432,35 @@ window.__ModuleLoader__.load({
               onCreated: cardCreated,
             })
           : null,
+        presentKinds.length >= 2
+          ? h(KindFilter, { key: 'kind-filter', t, kinds: presentKinds, value: activeKind, onChange: setKindFilter })
+          : null,
         nodes.length === 0
           ? h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('empty_track'))
           : nodes.length === 1
             ? [
                 h('div', { key: 'heading', style: { ...metaLabelStyle(), marginBottom: 4 } }, t('nodes_heading')),
                 h(NodeRow, {
-                  key: text(nodes[0].id) || 'node-0',
+                  key: text(visibleNodes[0].id) || 'node-0',
                   t,
-                  node: nodes[0],
+                  node: visibleNodes[0],
                   now,
                   dimmed: props.actionableOnly,
                   highlightId,
                   nodeRef: (element) => {
-                    const nodeId = text(nodes[0].id);
+                    const nodeId = text(visibleNodes[0].id);
                     if (!nodeId) return;
                     if (element) nodeEls.current[nodeId] = element;
                     else delete nodeEls.current[nodeId];
                   },
-                  onOpen: () => props.onOpenNode(text(nodes[0].id)),
+                  onOpen: () => props.onOpenNode(text(visibleNodes[0].id)),
                 }),
               ]
             : [
                 h(TrackGraph, {
                   key: 'map',
                   t,
-                  nodes,
+                  nodes: visibleNodes,
                   now,
                   highlightId,
                   nodeRefs: nodeEls,
@@ -3970,6 +4129,7 @@ window.__ModuleLoader__.load({
             title,
           ),
           statusPill(t, status),
+          kindTag(t, node, false),
           nodeId ? h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, nodeId) : null,
         ),
         h(

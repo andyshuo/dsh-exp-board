@@ -116,6 +116,46 @@ function boardWithDetail(detail) {
   return payload;
 }
 
+/**
+ * A board with content kinds: Baseline mixes setup / run / sweep / decision and
+ * keeps one kind-less node; Scaling carries a single kind; Delivery is a
+ * one-node track so its row (not the mini map) gets the badge.
+ */
+function kindBoard() {
+  const payload = fixtureBoard();
+  const baselineKinds = { 't1-1': 'setup', 't1-2': '', 't1-3': 'sweep', 't1-4': 'run', 't1-5': 'decision' };
+  payload.board.tracks[0].nodes.forEach((entry) => {
+    const kind = baselineKinds[entry.id] || '';
+    if (kind) entry.kind = kind;
+  });
+  payload.board.tracks[1].nodes.forEach((entry) => {
+    entry.kind = 'eval';
+  });
+  payload.board.tracks.push({
+    id: 'track4',
+    name: 'Delivery',
+    goal: 'Ship the report',
+    nodes: [node('t4-1', 'Ship report', 'active', { kind: 'deliverable' })],
+  });
+  payload.counts = { done: 4, active: 2, blocked: 0, todo: 2 };
+  return payload;
+}
+
+/** Eight independent kind nodes on one flat track, so its map never folds. */
+function flatKindBoard() {
+  const payload = fixtureBoard();
+  const kinds = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
+  payload.board.tracks = [
+    {
+      id: 'flat',
+      name: 'Flat kinds',
+      goal: 'One card per kind',
+      nodes: kinds.map((kind, index) => node(`f-${index}`, `Kind ${kind}`, 'todo', { kind })),
+    },
+  ];
+  return payload;
+}
+
 function emptyBoard() {
   return {
     ok: true,
@@ -230,7 +270,7 @@ function loadClient(locale = 'en') {
         return () => {};
       },
       bind(namespace) {
-        const dict = (dicts[namespace] && dicts[namespace][locale]) || {};
+const dict = (dicts[namespace] && dicts[namespace][locale]) || {};
         return (key) => (Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key);
       },
     },
@@ -416,6 +456,43 @@ function trackCard(tree, name) {
       node.props.role === 'group' &&
       node.props['aria-label'] === name,
   )[0];
+}
+
+/** `#rrggbb` for an [r, g, b] triple. */
+function rgbToHex(rgb) {
+  return `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** Relative luminance of an `#rrggbb` colour, for the contrast rule. */
+function luminance(hex) {
+  const channel = (value) => {
+    const c = value / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const [r, g, b] = [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatio(foreground, background) {
+  const a = luminance(foreground);
+  const b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+/** The kind badge spans inside a subtree (chips are buttons, not spans). */
+function kindBadges(tree) {
+  return findAll(
+    tree,
+    (node) => node.type === 'span' && node.props && typeof node.props['data-kind'] === 'string',
+  );
+}
+
+/** The kind filter chips above a track's cards ('' is the "All" chip). */
+function kindChips(tree) {
+  return findAll(
+    tree,
+    (node) => node.type === 'button' && node.props && typeof node.props['data-kind'] === 'string',
+  );
 }
 
 function flattenKeys(value, prefix = '', out = []) {
@@ -854,6 +931,272 @@ describe('board render', () => {
       assert.equal(labelledStarting(expanded, 'Expand card — ').length, 3);
     } finally {
       board.dispose();
+    }
+  });
+});
+
+describe('kind badges and the track kind filter', () => {
+  test('a kind renders as a localized badge on the tile, peek, track map and node page', async () => {
+    const board = await renderBoard(kindBoard());
+    try {
+      const baseline = trackCard(board.tree, 'Baseline');
+      const tile = labelled(baseline, 'Expand card — Tune schedule')[0];
+      assert.ok(tile, 'the active node tile is on the board');
+      const tileBadge = kindBadges(tile)[0];
+      assert.ok(tileBadge, 'the tile carries a badge');
+      assert.equal(tileBadge.props['data-kind'], 'run');
+      assert.equal(textOf(tileBadge), 'Run');
+      // The active tile is a solid blue fill, so the chip takes the solid branch:
+      // white text on a translucent scrim, keeping the card colour visible.
+      assert.equal(tileBadge.props.style.color, 'var(--dsw-static-neutral-bluish-00, #ffffff)');
+      assert.equal(tileBadge.props.style.background, 'rgba(0, 0, 0, 0.36)');
+      assert.equal(tileBadge.props.style.border, '1px solid rgba(255, 255, 255, 0.55)');
+
+      // Opening the tile adds the read panel, which carries the same badge
+      // beside the status word.
+      const peek = board.click(tile);
+      assert.equal(
+        kindBadges(trackCard(peek, 'Baseline')).filter((badge) => textOf(badge) === 'Run').length,
+        2,
+        'both the tile and the opened panel carry the run badge',
+      );
+
+      const trackPage = board.click(labelled(peek, 'Open track page — Baseline')[0]);
+      const mini = labelled(trackPage, 'Open node page — Tune schedule')[0];
+      assert.ok(mini, 'the track map shows the node');
+      assert.equal(textOf(kindBadges(mini)[0]), 'Run', 'the track map card carries the badge');
+
+      const nodePage = board.click(mini);
+      const pageBadge = kindBadges(nodePage)[0];
+      assert.ok(pageBadge, 'the node page header carries the badge');
+      assert.equal(pageBadge.props['data-kind'], 'run');
+      assert.equal(textOf(pageBadge), 'Run');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the zh dictionary localizes every badge', async () => {
+    const board = await renderBoard(kindBoard(), { locale: 'zh' });
+    try {
+      const baseline = trackCard(board.tree, 'Baseline');
+      const zh = board.dicts['exp-board'].zh;
+      const tile = labelled(baseline, zh.expand_node.replace('{title}', 'Tune schedule'))[0];
+      assert.equal(textOf(kindBadges(tile)[0]), '單次 run');
+
+      const trackPage = board.click(
+        labelled(board.tree, zh.open_track.replace('{name}', 'Baseline'))[0],
+      );
+      const sweep = labelled(trackPage, zh.open_node.replace('{title}', 'Evaluate'))[0];
+      assert.equal(textOf(kindBadges(sweep)[0]), '掃描');
+      // The track map card is a white card, so the chip keeps its own tint.
+      assert.equal(kindBadges(sweep)[0].props.style.color, '#7a4fb5');
+      assert.equal(kindBadges(sweep)[0].props.style.background, '#efeaf6');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('every kind badge clears 4.5:1 on both chip branches', async () => {
+    // Two surfaces for the same eight kinds: the board tiles (done / active /
+    // blocked are solid fills, todo is the light tile) and the track map (white
+    // cards), so both chip branches are measured.
+    const payload = fixtureBoard();
+    const kinds = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
+    const statuses = ['done', 'active', 'blocked', 'todo'];
+    payload.board.tracks[0].nodes = kinds.map((kind, index) =>
+      node(`k-${index}`, `Kind ${kind}`, statuses[index % statuses.length], { kind }),
+    );
+    payload.board.tracks = [payload.board.tracks[0]];
+
+    const SOLID = { done: '#22c55e', active: '#3b82f6', blocked: '#ef4444' };
+    const LIGHT = '#f4f4f4'; // the todo tile, the sunken page, the white map card
+    const WHITE = '#ffffff';
+
+    // Resolve a chip style to { foreground, background, composited }, where a
+    // translucent chip is composited over the surface it is painted on.
+    const resolve = (style, surface) => {
+      const foreground = style.color.startsWith('var(')
+        ? WHITE
+        : style.color;
+      const raw = style.background;
+      if (raw.startsWith('#')) return { foreground, background: raw, composited: raw };
+      const rgba = raw.match(/rgba?\(([^)]+)\)/u)[1].split(',').map(Number);
+      const alpha = rgba.length > 3 ? rgba[3] : 1;
+      const base = [1, 3, 5].map((index) => parseInt(surface.slice(index, index + 2), 16));
+      const composited = rgbToHex(rgba.slice(0, 3).map((channel, index) => channel * alpha + base[index] * (1 - alpha)));
+      return { foreground, background: raw, composited };
+    };
+
+    const board = await renderBoard(payload);
+    try {
+      const showAll = labelled(board.tree, 'Show all 8 nodes')[0];
+      assert.ok(showAll, 'the kind track renders its reveal control');
+      const tiles = labelledStarting(board.click(showAll), 'Expand card — ');
+      assert.equal(tiles.length, 8, 'one tile per kind');
+
+      const boardRatios = {};
+      tiles.forEach((tile, index) => {
+        const kind = kinds[index];
+        const status = statuses[index % statuses.length];
+        const badge = kindBadges(tile)[0];
+        assert.ok(badge, `${kind}: the tile carries a badge`);
+        const surface = SOLID[status] || LIGHT;
+        const chip = resolve(badge.props.style, surface);
+        const ratio = contrastRatio(chip.foreground, chip.composited);
+        assert.ok(ratio >= 4.5, `${kind} on ${status}: ${ratio.toFixed(2)}:1`);
+        boardRatios[kind] = { status, ratio: Number(ratio.toFixed(2)) };
+        // A solid fill gets the scrim branch, a light tile the tint branch.
+        if (SOLID[status]) {
+          assert.match(badge.props.style.background, /^rgba\(0, 0, 0, 0\./u, `${kind}: scrim on a solid fill`);
+        } else {
+          assert.match(badge.props.style.background, /^#[0-9a-f]{6}$/u, `${kind}: opaque tint on a light tile`);
+        }
+      });
+
+      // Todo tiles are the sunken tint, not white: the foreground must still read.
+      kinds.forEach((kind, index) => {
+        if (statuses[index % statuses.length] !== 'todo') return;
+        const ratio = contrastRatio(
+          resolve(kindBadges(tiles[index])[0].props.style, LIGHT).foreground,
+          resolve(kindBadges(tiles[index])[0].props.style, LIGHT).composited,
+        );
+        assert.ok(ratio >= 4.5, `${kind} on the sunken tile: ${ratio.toFixed(2)}:1`);
+      });
+
+      assert.deepEqual(
+        tiles.map((tile) => textOf(kindBadges(tile)[0])),
+        ['Setup', 'Run', 'Sweep', 'Eval', 'Compare', 'Incident', 'Decision', 'Deliverable'],
+      );
+
+      // The other branch: the track page's white map cards. These eight kinds
+      // sit on a second, flat track so the map does not fold into chunks.
+      const flat = await renderBoard(flatKindBoard());
+      try {
+        const trackPage = flat.click(labelled(flat.tree, 'Open track page — Flat kinds')[0]);
+        const mapCards = labelledStarting(trackPage, 'Open node page — ');
+        assert.equal(mapCards.length, 8, 'every kind is on the track map');
+        mapCards.forEach((card) => {
+          const badge = kindBadges(card)[0];
+          assert.ok(badge, 'the map card carries a badge');
+          const kind = badge.props['data-kind'];
+          const chip = resolve(badge.props.style, WHITE);
+          const ratio = contrastRatio(chip.foreground, chip.composited);
+          assert.ok(ratio >= 4.5, `${kind} on a white map card: ${ratio.toFixed(2)}:1`);
+          // A white card takes the opaque tint branch, never the solid scrim.
+          assert.match(badge.props.style.background, /^#[0-9a-f]{6}$/u, `${kind}: opaque tint on a light card`);
+          assert.ok(!badge.props.style.color.startsWith('var('), `${kind}: the tint branch keeps its own foreground`);
+        });
+      } finally {
+        flat.dispose();
+      }
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a one-node track row and its node page show the badge', async () => {
+    const board = await renderBoard(kindBoard());
+    try {
+      const delivery = board.click(labelled(board.tree, 'Open track page — Delivery')[0]);
+      const row = labelled(delivery, 'Open node page — Ship report')[0];
+      assert.ok(row, 'the one-node track uses a row');
+      assert.equal(textOf(kindBadges(row)[0]), 'Deliverable');
+
+      const nodePage = board.click(row);
+      assert.equal(textOf(kindBadges(nodePage)[0]), 'Deliverable');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a node without a kind renders no badge element at all', async () => {
+    const board = await renderBoard(kindBoard());
+    try {
+      const trackPage = board.click(labelled(board.tree, 'Open track page — Baseline')[0]);
+      const row = labelled(trackPage, 'Open node page — Train baseline')[0];
+      assert.ok(row, 'the kind-less node is on the track map');
+      assert.equal(kindBadges(row).length, 0, 'no empty badge span is rendered');
+
+      const back = findAll(trackPage, (node) => node.type === 'button' && textOf(node) === 'Board')[0];
+      assert.ok(back, 'the breadcrumb returns to the board');
+      const boardPage = board.click(back);
+      const showAll = labelled(trackCard(boardPage, 'Baseline'), 'Show all 5 nodes')[0];
+      assert.ok(showAll, 'the reveal control exists');
+      const expanded = board.click(showAll);
+      const tile = labelled(trackCard(expanded, 'Baseline'), 'Expand card — Train baseline')[0];
+      assert.ok(tile, 'the kind-less tile is visible after Show all');
+      assert.equal(kindBadges(tile).length, 0, 'the kind-less tile has no badge');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('kind chips appear only for tracks with at least two kinds and filter the cards', async () => {
+    const board = await renderBoard(kindBoard());
+    try {
+      const baselinePage = board.click(labelled(board.tree, 'Open track page — Baseline')[0]);
+      const chips = kindChips(baselinePage);
+      assert.deepEqual(
+        chips.map((chip) => chip.props['data-kind']),
+        ['', 'setup', 'run', 'sweep', 'decision'],
+        'All plus only the kinds this track contains',
+      );
+      assert.deepEqual(chips.map(textOf), ['All', 'Setup', 'Run', 'Sweep', 'Decision']);
+      assert.equal(chips[0].props['aria-pressed'], 'true', 'the All chip starts selected');
+      assert.equal(labelledStarting(baselinePage, 'Open node page — ').length, 5);
+
+      const sweep = kindChips(baselinePage).find((chip) => chip.props['data-kind'] === 'sweep');
+      const filtered = board.click(sweep);
+      assert.deepEqual(
+        labelledStarting(filtered, 'Open node page — ').map((card) => card.props['aria-label']),
+        ['Open node page — Evaluate'],
+        'only sweep cards remain, so the graph has no hidden endpoints',
+      );
+      assert.equal(
+        kindChips(filtered).find((chip) => chip.props['data-kind'] === 'sweep').props['aria-pressed'],
+        'true',
+      );
+      assert.equal(
+        kindChips(filtered).find((chip) => chip.props['data-kind'] === '').props['aria-pressed'],
+        'false',
+      );
+
+      const all = kindChips(filtered).find((chip) => chip.props['data-kind'] === '');
+      const restored = board.click(all);
+      assert.equal(labelledStarting(restored, 'Open node page — ').length, 5, 'All restores every card');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a single-kind track shows no chips and every mount starts from All', async () => {
+    const board = await renderBoard(kindBoard());
+    try {
+      const scaling = board.click(labelled(board.tree, 'Open track page — Scaling')[0]);
+      assert.equal(kindChips(scaling).length, 0, 'two eval nodes are still a single kind');
+      assert.equal(labelledStarting(scaling, 'Open node page — ').length, 2);
+    } finally {
+      board.dispose();
+    }
+
+    // A fresh mount is what a page reload or a track switch produces: the
+    // filter lives only in this component instance, never in the board data.
+    const reloaded = await renderBoard(kindBoard());
+    try {
+      const baselinePage = reloaded.click(labelled(reloaded.tree, 'Open track page — Baseline')[0]);
+      assert.equal(kindChips(baselinePage)[0].props['aria-pressed'], 'true', 'All is selected on mount');
+
+      const sweep = kindChips(baselinePage).find((chip) => chip.props['data-kind'] === 'sweep');
+      const filtered = reloaded.click(sweep);
+      assert.equal(labelledStarting(filtered, 'Open node page — ').length, 1);
+      assert.equal(
+        kindChips(filtered)[0].props['aria-pressed'],
+        'false',
+        'the filter is not the default state',
+      );
+    } finally {
+      reloaded.dispose();
     }
   });
 });
