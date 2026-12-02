@@ -32,11 +32,12 @@ Track 2: Dataset B (Scaling)
 - **節點頁可以掛圖片（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；節點頁在 detail 之後顯示圖片與圖說，卡片與展開面板不顯示縮圖。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
 - **你也可以直接在頁面上寫**：track 頁標題旁的 `+ 新增卡片` 可以新增卡片（表單會顯示 Track 名稱，標題、狀態、一句摘要）；新增成功會把新卡標藍框 2 秒、滾到它，並在 5 秒內顯示「已建立 …・位置：本 track 最後」。節點頁的 `編輯` 可以改自己的 detail；節點頁下方可以留言，輸入 `@agent` 就會進 agent 的 inbox。留言會以你的名字（`kind: "human"`、author `you`）和 agent 的留言存在同一份資料裡，頁面每 3 秒輪詢看到最新內容。
   提醒：`@agent` **不是即時推送**——agent 是在每次回覆前用 `board_inbox` 讀取，所以回覆時會順便帶到你留的話；沒有 agent 在跑的時候，留言會維持未讀。
-- **十一個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
+- **十二個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
 
 | 工具 | 用途 |
 | --- | --- |
 | `board_view` | 讀整張板子（可只讀一個 track），回傳緊湊文字；節點有 `kind` 時 id 後印 `[kind]`，`full: true` 連 `detail`、依賴與 `kind:` 一起看 |
+| `board_check` | 只讀內容檢查：回傳「哪張卡缺什麼」的警告清單（缺 `kind`、summary 沒數字、比較依據不足、active/blocked 沒有 next、sweep detail 沒有表）；可只檢查一個 track 或一個節點 |
 | `board_update` | 更新某節點的 `status` / `summary` / `next` / `detail` / `append_detail`（`detail` 覆蓋、`append_detail` 附加，上限 4000 字） |
 | `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的頂層父節點做子步驟、可一起寫入 `detail` 與 `kind`；會蓋 `created_at`） |
 | `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤） |
@@ -58,7 +59,7 @@ Track 2: Dataset B (Scaling)
 
 在 DSH Desktop 的 Plugin Manager 用「安裝 bundle」指向這個目錄，或在對話裡請 agent 呼叫
 `plugin_manager({ action: 'install_bundle', target: '/Users/kuotsaishuo/Scripts/dsh-plugins/dsh-exp-board' })`。
-裝好後重新整理頁面，左側欄（工作區清單上方）會多一個看板圖示，點它就切到整頁看板；agent 端會多出十一個 `board_*` 工具。
+裝好後重新整理頁面，左側欄（工作區清單上方）會多一個看板圖示，點它就切到整頁看板；agent 端會多出十二個 `board_*` 工具。
 
 ## Agent 怎麼學會用它(skill)
 
@@ -66,7 +67,7 @@ Track 2: Dataset B (Scaling)
 `~/.dsh/skills/experiment-board/SKILL.md`。DSH 會即時掃描這個目錄，新開的 session 在 skill 目錄裡就看得到
 `experiment-board`；agent 在「實驗跨多階段、要回報實驗進度、遇到 OOM／卡住」時會自己載入，裡面有：
 
-- 十一個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`、圖片、留言）；
+- 十二個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`、圖片、留言、內容檢查）；
 - 留言與 inbox 規則：`@agent`／`@名字` 的解析、未讀的定義，以及**每次回覆前先跑 `board_inbox`** 的動作規範；
 - 寫法紀律：`summary` 一句狀態（≤280 字、帶一個關鍵數字）、`next` 一定是動作或 blocker、
   `detail` 才放深層紀錄（≤4000 字、多行、不准貼 raw log）、一個節點＝一個可驗收階段；
@@ -97,7 +98,7 @@ Track 2: Dataset B (Scaling)
 
 ## 檔案
 
-- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、三個寫入 `POST`（node／detail／comment）、十一個工具
+- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、三個寫入 `POST`（node／detail／comment）、十二個工具
 - `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢、新增卡片、detail 編輯、留言 composer
 - `locale/{en,zh}.json` — 外掛在 Plugin Manager 的標題與說明
 - `docs/DETAIL.md` — 實作細節與邊界情況
