@@ -1,0 +1,50 @@
+Accessible names (role=button) on the Baseline track page, Chrome 158
+Accessibility.getFullAXTree; 980x1100 viewport at DPR 2; fixture board; clock frozen
+at 2026-12-02T14:00:00Z. Before = main 1087a83; After = this branch.
+Only the add-card button changes; every other button name is identical.
+
+--- en before
++++ en after
+@@ -6 +6 @@
+-Add card to “Baseline”
++Add a card — Baseline
+
+--- zh-Hant before
++++ zh-Hant after
+@@ -6 +6 @@
+-新增卡片到「Baseline」
++新增卡片 — 「Baseline」
+
+Full en button-name list (after):
+  Back
+  Refresh
+  Filter: All
+  Collapse all
+  Notify: not set
+  Add a card — Baseline
+  Board
+  Compact
+  Standard
+  Large
+  Open node page — Prepare data
+  Open node page — Train baseline
+  Open node page — Evaluate
+  Open node page — Tune schedule
+  Open node page — Write report
+
+Full zh button-name list (after):
+  返回
+  重新整理
+  篩選：全部
+  全部收合
+  通知對象：未設定
+  新增卡片 — 「Baseline」
+  看板
+  緊湊
+  標準
+  大
+  開啟節點頁面 — Prepare data
+  開啟節點頁面 — Train baseline
+  開啟節點頁面 — Evaluate
+  開啟節點頁面 — Tune schedule
+  開啟節點頁面 — Write report
