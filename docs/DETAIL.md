@@ -349,7 +349,8 @@ mutation paths, and a hand-edited file is normalized on read.
   The route receives only `{ node, body }`, so the comment is stored as `kind:"human"`, author `you`.
 - Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` as unframed page text
   with `white-space: pre-wrap` (a ``` fence becomes a bordered `<pre><code>` block, paired backticks become
-  inline `<code>`; with a hint when empty), an images block when `node.images`
+  inline `<code>`, and a header + `|---|` delimiter + pipe rows block becomes a `<table>` with `<th>`/`<td>`; with
+  a hint when empty), an images block when `node.images`
   holds valid references (one `figure` per image after the detail box: `GET /exp-board/asset?id=<id>`, `alt` =
   label, `loading="lazy"`, contain at max 320 px, caption = label + relative age; cards and the in-card peek
   panel show no thumbnails), the next step or blocker, the
@@ -404,6 +405,11 @@ The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` 
   backticks become inline `code` on one line (a lone or cross-line backtick stays text); backticks inside a fence
   stay literal; a detail without backticks is unchanged; a whitespace-only or CRLF detail renders without
   throwing; and `client.js` contains no `dangerouslySetInnerHTML`.
+- `detail-tables.test.js` pins the pipe-table parser: a header + delimiter + body renders `table`/`th`/`td` with no
+  pipe or delimiter left; the delimiter sets `textAlign` (left/center/right); outer pipes are optional and cells are
+  trimmed; pipes without a delimiter row stay pre-wrap text; markup in a cell stays text; an unclosed table runs to
+  the end; a blank line ends the table; a short row is padded to the header width; a fenced table stays code; a
+  header-only table renders; and CRLF input matches LF.
 - The poll contract is asserted too: one request to `/exp-board/state`, `cache: 'no-store'`,
   `accept: application/json`, and an `AbortSignal`. The test unmounts the tree so the poll timer does not
   outlive the process.

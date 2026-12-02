@@ -3183,9 +3183,11 @@ window.__ModuleLoader__.load({
 
     /**
      * Render a node's detail as elements: a ``` fence becomes a <pre><code>
-     * block (an unclosed fence runs to the end), paired backticks become
-     * inline <code>, and every other character — newlines and indentation
-     * included — stays text inside a pre-wrap chunk. No HTML string is built.
+     * block (an unclosed fence runs to the end), a GitHub-style pipe table (a
+     * header row followed by a `|---|---|` delimiter row) becomes a <table>,
+     * paired backticks become inline <code>, and every other character —
+     * newlines and indentation included — stays text inside a pre-wrap chunk.
+     * No HTML string is built.
      */
     function renderRichDetail(value) {
       // The host normalizes line endings, but a hand-edited state file must not
@@ -3197,6 +3199,84 @@ window.__ModuleLoader__.load({
       let blockIndex = 0;
       let pending = [];
       const inlinePattern = /`([^`\n]+)`/g;
+
+      // GFM pipe-table helpers. A block is a table only when the header line is
+      // followed by a delimiter row (pipes with only dashes and optional
+      // colons); a line that merely contains `|` stays pre-wrap text otherwise.
+      const splitCells = (line) => {
+        const trimmed = line.trim();
+        const body = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed;
+        const inner = body.endsWith('|') ? body.slice(0, -1) : body;
+        return inner.split('|').map((cell) => cell.trim());
+      };
+      const delimiterCells = (line) => {
+        if (line.indexOf('|') === -1) return null;
+        const aligns = [];
+        for (const cell of splitCells(line)) {
+          const match = /^(:?)-+(:?)$/.exec(cell);
+          if (!match) return null;
+          aligns.push(match[1] && match[2] ? 'center' : match[2] ? 'right' : match[1] ? 'left' : null);
+        }
+        return aligns.length ? aligns : null;
+      };
+      const tableStart = (at) => {
+        if (at + 1 >= lines.length) return null;
+        const header = lines[at];
+        if (header.indexOf('|') === -1) return null;
+        const aligns = delimiterCells(lines[at + 1]);
+        if (!aligns) return null;
+        const rows = [];
+        let cursor = at + 2;
+        while (cursor < lines.length) {
+          const candidate = lines[cursor];
+          const trimmed = candidate.trim();
+          if (!trimmed || candidate.indexOf('|') === -1) break;
+          if (trimmed.startsWith('```')) break;
+          rows.push(splitCells(candidate));
+          cursor += 1;
+        }
+        return { header: splitCells(header), aligns, rows, next: cursor };
+      };
+      const tableBlock = (spec) => {
+        const columns = Math.max(spec.header.length, spec.aligns.length);
+        const cellStyle = (align) => ({
+          border: `1px solid ${T.border}`,
+          padding: '4px 8px',
+          textAlign: align || 'left',
+        });
+        const renderRow = (cells, tag, rowKey) => {
+          const out = [];
+          for (let column = 0; column < columns; column += 1) {
+            out.push(
+              h(
+                tag,
+                { key: `${rowKey}-${column}`, style: cellStyle(spec.aligns[column]) },
+                cells[column] === undefined ? '' : cells[column],
+              ),
+            );
+          }
+          return h('tr', { key: rowKey }, out);
+        };
+        const children = [h('thead', { key: 'head' }, renderRow(spec.header, 'th', 'head-row'))];
+        if (spec.rows.length) {
+          children.push(
+            h(
+              'tbody',
+              { key: 'body' },
+              spec.rows.map((cells, row) => renderRow(cells, 'td', `body-row-${row}`)),
+            ),
+          );
+        }
+        return h(
+          'div',
+          { key: `detail-table-${blockIndex}`, style: { overflowX: 'auto', margin: '4px 0' } },
+          h(
+            'table',
+            { style: { borderCollapse: 'collapse', fontSize: fs('meta'), color: T.text } },
+            children,
+          ),
+        );
+      };
 
       const plainBlock = (chunk) => {
         const parts = [];
@@ -3279,6 +3359,14 @@ window.__ModuleLoader__.load({
             ),
           );
           blockIndex += 1;
+          continue;
+        }
+        const table = tableStart(index);
+        if (table) {
+          flushPlain();
+          blocks.push(tableBlock(table));
+          blockIndex += 1;
+          index = table.next;
           continue;
         }
         pending.push(lines[index]);
