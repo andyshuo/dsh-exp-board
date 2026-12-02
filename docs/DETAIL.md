@@ -7,7 +7,7 @@ Two halves, no build step:
 
 - `index.js` — Host ESM module. Exports `name = 'exp-board'`,
   `inject = ['connection', 'webServer', 'tools', 'workingDirectory']`, `apply(ctx)`.
-  Owns the board file, the HTTP routes (two reads, four writes) and the eleven agent tools.
+  Owns the board file, the HTTP routes (two reads, four writes) and the twelve agent tools.
 - `client.js` — browser module registered through
   `window.__ModuleLoader__.load({ id: '@local/dsh-exp-board', factory })`.
   Injects `slots`, `locale`, `layout`; registers the left-rail entry and the full page it opens.
@@ -95,11 +95,11 @@ Four `POST` routes share one handler builder, one error envelope and the same va
 - Errors answer `{ ok:false, error:{ code, message } }` with `400 invalid` (bad JSON or validator), `404 not_found`
   (unknown track/node), `405`/`413`/`415` as above; the connection gate's own status is passed through. Comments
   written this way are `kind:"human"` and default to `author:"you"`.
-- No optimistic update for the card/detail/comment writes: a successful POST triggers the panel's existing
-  refresh/poll; the response is never merged into client state. The notify picker is the one exception: it writes
-  the chosen target into the local payload at once, and the next poll replaces it with the server's state.
+- No optimistic update: a successful POST triggers the panel's existing refresh/poll; the response is never
+  merged into client state. The notify picker follows the same rule: the POST's reply is applied to the local
+  payload when it resolves, so the header updates immediately, and the next 3-second poll confirms it.
 
-### `@agent` push: notify target and the wake-up (#39, #40)
+## `@agent` push: notify target and the wake-up (#39, #40)
 
 The board can name one session that human `@agent` comments wake. It is stored next to the tracks and never
 appears in `board_view` or in any tool parameter:
@@ -138,6 +138,7 @@ and every failure throws a plain `Error` whose message names the offending field
 | Tool | Required | Optional |
 | --- | --- | --- |
 | `board_view` | — | `track` (id or exact name), `full` (adds `group`, `depends_on`, `kind`, `images`, `comments` + full `detail`) |
+| `board_check` | — | `track`, `node` (read-only content lint; no notify fields) |
 | `board_update` | `node` | `status`, `summary`, `next`, `detail`, `append_detail` (at least one) |
 | `board_add_node` | `track`, `title` | `id`, `after`, `status`, `kind`, `summary`, `next`, `depends_on[]`, `detail`, `group`, `parent` |
 | `board_add_track` | `name` | `goal`, `group` (project label), `id` |
@@ -149,7 +150,7 @@ and every failure throws a plain `Error` whose message names the offending field
 | `board_attach_image` | `node`, `path`, `label` | `alt` (validated, not stored), `cwd` (absolute base for a relative `path`; default is the Session working directory) |
 | `board_detach_image` | `node`, `id` | — |
 
-All eleven return the canonical value `{ content: string }` and render it as one text block. Board and node
+All twelve return the canonical value `{ content: string }` and render it as one text block. Board and node
 outputs are compact by design — the model re-reads them every turn, so they carry node ids, status, one-sentence
 summary and the next step, never history. The three comment tools are the exception: `board_comments` and
 `board_inbox` return comment bodies, and `board_comment` echoes the new comment's first 80 characters.
@@ -227,7 +228,7 @@ and `board_inbox` reads every unread mentioning comment board-wide.
 
 ### Who writes the board
 
-The agent and the person write the same `state.json` through the same Host process. The agent uses the eleven
+The agent and the person write the same `state.json` through the same Host process. The agent uses the twelve
 `board_*` tools (comments are `kind:"agent"`, default author `agent`); the person uses the page, which POSTs to
 `/exp-board/node`, `/exp-board/detail`, `/exp-board/comment` (comments are `kind:"human"`, default author `you`) and
 `/exp-board/notify-target` (the header chip). Both paths run the same `readBoardOrFail()` → validate → `writeState()`
@@ -433,9 +434,9 @@ part of the Host or Client module — it adds no runtime code.
   will still never see the comment; the skill's "read before replying" rule remains the source of truth.
 - Image assets are never deleted: `board_detach_image` drops only the reference, there is no orphan cleanup or
   GC route, so removed bytes stay in `assets/`.
-- The panel has no optimistic update except the notify picker: after an agent write or a browser POST, the next
-  poll (≤3 s) repaints it (a successful POST also asks the panel to refresh immediately). The notify target is
-  written into the local payload at pick time and confirmed by the next poll.
+- The panel has no optimistic update: after an agent write or a browser POST, the next poll (≤3 s) repaints
+  it (a successful POST also asks the panel to refresh immediately). The notify picker applies the POST reply
+  immediately and the next poll confirms it.
 - Node ids are immutable: `board_edit` cannot renumber a node, so deleting and re-adding is the only way
   to change an id, and that loses the node's events.
 
