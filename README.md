@@ -45,7 +45,7 @@ Track 2: Dataset B (Scaling)
 | `board_comment` | 在節點留一則留言（`body` ≤2000 字、可多行；`author` ≤40、預設 `agent`；`@名字` 解析成 mention） |
 | `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |
 | `board_inbox` | 全板未讀的 mention 留言（有 `@名字` 且還沒被讀），新到舊；`mark: true` 把這次回傳的標已讀 |
-| `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點的狀態歷史） |
+| `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點舊的狀態歷史，並留下一筆 `to: "deleted"` 的刪除事件；cascade 時每個被刪節點各一筆） |
 | `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存） |
 | `board_detach_image` | 移除一張圖的參照（檔案留在 `assets/`，不會被刪；id 從 `board_view { full: true }` 拿） |
 
@@ -94,7 +94,7 @@ Track 2: Dataset B (Scaling)
 - **`blocked` 必須有具體 blocker**，寫在 `next`（`CUDA OOM 80GB → 調 gradient accumulation / FP8`），
   否則板子就失去意義。
 - **一個 track 建議只有一個 `active`**；出現第二個時寫入工具會回警告（不強制，因為有時真的並行）。
-- **刪除要先想一下**：`board_delete` 可以刪節點、也能 `cascade: true` 刪整條 track（會清掉指向它的 `depends_on`），沒有 undo；真正的實驗紀錄優先用 `board_update` 改狀態，不要直接刪。
+- **刪除要先想一下**：`board_delete` 可以刪節點、也能 `cascade: true` 刪整條 track（會清掉指向它的 `depends_on`），沒有 undo；刪掉的節點會在歷史留下一筆 `to: "deleted"`、`summary: "Deleted: <title>"` 的事件，所以看板歷史分得出「被刪掉」與「從來沒存在過」，但真正的實驗紀錄還是優先用 `board_update` 改狀態，不要直接刪。
 
 ## 檔案
 

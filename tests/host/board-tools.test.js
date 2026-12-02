@@ -507,8 +507,9 @@ test('board_delete node prunes dependencies and history board-wide', async t => 
   const after = readBoard(box.stateFile);
   assert.deepEqual(nodeIds(after, 'track1'), ['t1-2']);
   assert.equal('depends_on' in after.tracks[1].nodes[0], false);
-  // Only the deleted node's event goes away.
-  assert.deepEqual(after.events.map(event => event.node), ['t1-2']);
+  // The old event for t1-1 goes away; one deletion event replaces it.
+  assert.deepEqual(after.events.map(event => event.node), ['t1-2', 't1-1']);
+  assert.equal(after.events.at(-1).to, 'deleted');
 });
 
 test('board_delete node reports plural pruned references and entries', async t => {
@@ -523,7 +524,7 @@ test('board_delete node reports plural pruned references and entries', async t =
   assert.match(result.content, /^Removed 2 history entries for t1-1\.$/m);
   const after = readBoard(box.stateFile);
   assert.deepEqual(nodeOf(after, 't2-2').depends_on, ['t1-2']);
-  assert.deepEqual(after.events.map(event => event.node), ['t2-1']);
+  assert.deepEqual(after.events.map(event => event.node), ['t2-1', 't1-1']);
 });
 
 test('board_delete requires exactly one target and known ids', async t => {
@@ -543,7 +544,7 @@ test('board_delete non-empty track needs cascade', async t => {
   assert.deepEqual(readBytes(box.stateFile), bytes);
 });
 
-test('board_delete cascade removes the track, its nodes, cross-track edges and history', async t => {
+test('board_delete cascade removes the track, its nodes, cross-track edges and old history', async t => {
   const board = sampleBoard();
   board.tracks[1].nodes[0].depends_on = ['t1-1', 't1-2'];
   board.tracks[1].nodes.push({ id: 't2-2', title: 'Unrelated', status: 'todo', summary: '', next: '', depends_on: ['t2-1'] });
@@ -561,7 +562,86 @@ test('board_delete cascade removes the track, its nodes, cross-track edges and h
   assert.equal('depends_on' in after.tracks[0].nodes[0], false);
   // A dependency and an event that belong to the surviving track stay put.
   assert.deepEqual(nodeOf(after, 't2-2').depends_on, ['t2-1']);
-  assert.deepEqual(after.events.map(event => event.node), ['t2-2']);
+  // The deleted track's two nodes each leave one deletion event.
+  assert.deepEqual(after.events.map(event => event.node), ['t2-2', 't1-1', 't1-2']);
+});
+
+test('board_delete node appends one deleted event and prunes its older history', async t => {
+  const board = sampleBoard();
+  board.events.push(
+    { at: '2026-12-01T00:00:00.000Z', node: 't1-1', track: 'track1', from: 'todo', to: 'active', summary: 'started' },
+    { at: '2026-12-01T01:00:00.000Z', node: 't1-1', track: 'track1', from: 'active', to: 'done', summary: 'finished' },
+    { at: '2026-12-01T02:00:00.000Z', node: 't1-2', track: 'track1', from: 'todo', to: 'active', summary: 'unrelated' },
+  );
+  const box = setup(t, board);
+  await box.call('board_delete', { node: 't1-1' });
+
+  const after = readBoard(box.stateFile);
+  const deleted = after.events.filter(event => event.to === 'deleted');
+  assert.equal(deleted.length, 1);
+  // The deletion replaces the deleted node's older status events.
+  assert.equal(after.events.filter(event => event.node === 't1-1' && event.to !== 'deleted').length, 0);
+  assert.deepEqual(after.events.map(event => event.node), ['t1-2', 't1-1']);
+
+  assert.match(deleted[0].at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  const { at, ...shape } = deleted[0];
+  assert.deepEqual(shape, {
+    node: 't1-1',
+    track: 'track1',
+    from: 'done',
+    to: 'deleted',
+    summary: 'Deleted: Data Prep',
+    kind: 'removed',
+  });
+});
+
+test('board_delete cascade appends one deleted event per removed node', async t => {
+  const board = sampleBoard();
+  board.tracks[0].nodes.push({
+    id: 't1-3',
+    title: 'Eval',
+    status: 'blocked',
+    summary: 'CUDA OOM',
+    next: 'retry with smaller batch',
+    created_at: '2026-12-01T03:00:00.000Z',
+    updated_at: '2026-12-01T03:00:00.000Z',
+  });
+  board.events.push(
+    { at: '2026-12-01T01:00:00.000Z', node: 't1-2', track: 'track1', from: 'todo', to: 'active', summary: 'train' },
+    { at: '2026-12-01T02:00:00.000Z', node: 't1-3', track: 'track1', from: 'todo', to: 'blocked', summary: 'oom' },
+  );
+  const box = setup(t, board);
+  const result = await box.call('board_delete', { track: 'track1', cascade: true });
+
+  assert.match(result.content, /^Removed 3 history entries for its nodes\.$/m);
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(after.tracks.map(track => track.id), ['track2']);
+  const deleted = after.events.filter(event => event.to === 'deleted');
+  assert.equal(deleted.length, 3);
+  assert.deepEqual(
+    deleted.map(({ at: ignored, ...shape }) => shape),
+    [
+      { node: 't1-1', track: 'track1', from: 'done', to: 'deleted', summary: 'Deleted: Data Prep', kind: 'removed' },
+      { node: 't1-2', track: 'track1', from: 'active', to: 'deleted', summary: 'Deleted: Train Baseline', kind: 'removed' },
+      { node: 't1-3', track: 'track1', from: 'blocked', to: 'deleted', summary: 'Deleted: Eval', kind: 'removed' },
+    ],
+  );
+  // One cascade stamps every event it appends with the same timestamp.
+  assert.equal(new Set(deleted.map(event => event.at)).size, 1);
+  // The removed nodes' older status events are gone; only deletions remain.
+  assert.equal(after.events.some(event => event.to !== 'deleted'), false);
+});
+
+test('board_delete cascade false on a non-empty track adds no event', async t => {
+  const board = sampleBoard();
+  board.events.push({ at: '2026-12-01T00:00:00.000Z', node: 't1-2', track: 'track1', from: 'todo', to: 'active', summary: 'started' });
+  const box = setup(t, board);
+  const before = readBoard(box.stateFile);
+
+  await assert.rejects(box.call('board_delete', { track: 'track1' }), /Track track1 still has 2 nodes\./);
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(after.events, before.events);
+  assert.equal(after.events.filter(event => event.to === 'deleted').length, 0);
 });
 
 test('board_delete removes an empty track without cascade', async t => {
@@ -570,7 +650,9 @@ test('board_delete removes an empty track without cascade', async t => {
   const box = setup(t, board);
   const result = await box.call('board_delete', { track: 'track3' });
   assert.match(result.content, /^Deleted track3 — Empty \(0 nodes\)$/m);
-  assert.deepEqual(readBoard(box.stateFile).tracks.map(track => track.id), ['track1', 'track2']);
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(after.tracks.map(track => track.id), ['track1', 'track2']);
+  assert.equal(after.events.filter(event => event.to === 'deleted').length, 0);
 });
 
 /* -------------------------------------------------------------------------- */
