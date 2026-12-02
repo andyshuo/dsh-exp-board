@@ -93,4 +93,4 @@ Track 2: Dataset B (Scaling)
 
 ## 測試
 
-`npm test`（即 `node --test "tests/*.test.js"`；Node 26，不需新依賴）。
+`npm test`（即 `node --test`；Node 26，不需新依賴）。

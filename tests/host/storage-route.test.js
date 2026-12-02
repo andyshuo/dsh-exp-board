@@ -74,8 +74,8 @@ test('a crash between writing the temp file and renaming it does not corrupt the
   seedBoard(box.stateFile, sampleBoard());
   const beforeBytes = readBytes(box.stateFile);
 
-  const preload = join(repoRoot, 'tests', 'fixtures', 'exit-before-rename.cjs');
-  const child = join(repoRoot, 'tests', 'fixtures', 'crash-before-rename.mjs');
+  const preload = join(repoRoot, 'tests', 'host', 'fixtures', 'exit-before-rename.cjs');
+  const child = join(repoRoot, 'tests', 'host', 'fixtures', 'crash-before-rename.mjs');
   const result = spawnSync(
     process.execPath,
     ['--require', preload, child, box.stateFile],

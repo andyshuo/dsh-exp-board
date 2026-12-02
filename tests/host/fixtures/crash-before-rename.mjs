@@ -1,6 +1,6 @@
 // Test fixture: simulate a Host process that crashes after the board temp file
 // is written but before it is renamed over state.json. Run it with
-// `--require tests/fixtures/exit-before-rename.cjs`, which replaces
+// `--require tests/host/fixtures/exit-before-rename.cjs`, which replaces
 // `fs.renameSync` with `process.exit(9)`.
 const stateFile = process.argv[2];
 if (typeof stateFile !== 'string' || stateFile === '') {
@@ -9,7 +9,7 @@ if (typeof stateFile !== 'string' || stateFile === '') {
 }
 process.env.EXP_BOARD_FILE = stateFile;
 
-const { apply } = await import(new URL('../../index.js', import.meta.url).href);
+const { apply } = await import(new URL('../../../index.js', import.meta.url).href);
 
 const tools = new Map();
 apply({
