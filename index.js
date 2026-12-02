@@ -21,16 +21,17 @@
  *   pages: multi-line allowed, trimmed, max 4000 characters, still no raw logs.
  */
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const name = 'exp-board';
 
 export const inject = ['connection', 'webServer', 'tools'];
 
 const ROUTE_PATH = '/exp-board/state';
+const ASSET_ROUTE_PATH = '/exp-board/asset';
 
 const EMPTY_TITLE = 'Research Tracks';
 const STATUSES = ['done', 'active', 'blocked', 'todo'];
@@ -42,6 +43,13 @@ const MAX_GROUP = 40;
 const MAX_TITLE = 160;
 const MAX_GOAL = 400;
 const MAX_LISTED_IDS = 40;
+const MAX_IMAGES = 8;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_LABEL = 60;
+const MAX_IMAGE_ALT = 200;
+const ASSET_DIRECTORY = 'assets';
+const ASSET_ID_PATTERN = /^[0-9a-f]{16}$/u;
+const ASSET_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
 
 /* -------------------------------------------------------------------------- */
 /* paths, small utilities                                                     */
@@ -85,6 +93,34 @@ function normalizeDetail(value) {
 function normalizeGroup(value) {
   const group = collapse(value);
   return group.length > MAX_GROUP ? group.slice(0, MAX_GROUP) : group;
+}
+
+/**
+ * Stored image references, coerced to `[{ id, label, added_at }]`. Hand-edited
+ * entries that cannot be rendered (bad id, missing label, label too long,
+ * missing timestamp) are dropped instead of breaking the whole board.
+ */
+function normalizeImages(value) {
+  const images = [];
+  if (!Array.isArray(value)) return images;
+  for (const raw of value) {
+    if (images.length >= MAX_IMAGES) break;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const id = text(raw.id);
+    const label = collapse(text(raw.label));
+    const addedAt = text(raw.added_at);
+    if (!ASSET_ID_PATTERN.test(id)) continue;
+    if (label === '' || label.length > MAX_IMAGE_LABEL) continue;
+    if (addedAt === '') continue;
+    if (images.some(image => image.id === id)) continue;
+    images.push({ id, label, added_at: addedAt });
+  }
+  return images;
+}
+
+/** The image references of a node; `[]` when the field is absent or malformed. */
+function imagesOf(node) {
+  return Array.isArray(node.images) ? node.images : [];
 }
 
 /** Escape one literal string for use inside a RegExp. */
@@ -140,6 +176,8 @@ function normalizeNode(raw, index) {
   };
   if (detail !== '') normalized.detail = detail;
   if (group !== '') normalized.group = group;
+  const images = normalizeImages(node.images);
+  if (images.length > 0) normalized.images = images;
   // An empty `depends_on` is treated as absent so the UI's sequential default
   // (each node points at the previous one) still draws edges.
   if (Array.isArray(node.depends_on)) {
@@ -149,9 +187,9 @@ function normalizeNode(raw, index) {
   return normalized;
 }
 
-/** One stored event, coerced to the canonical shape. */
+/** One stored event, coerced to the canonical shape. `kind: 'image'` marks an attachment. */
 function normalizeEvent(raw) {
-  return {
+  const event = {
     at: text(raw.at),
     node: text(raw.node),
     track: text(raw.track),
@@ -159,6 +197,8 @@ function normalizeEvent(raw) {
     to: text(raw.to),
     summary: text(raw.summary),
   };
+  if (text(raw.kind) !== '') event.kind = text(raw.kind);
+  return event;
 }
 
 /** The parsed file, coerced to the canonical shape. Unknown keys are dropped. */
@@ -269,6 +309,63 @@ function writeState(board) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* image assets                                                               */
+/* -------------------------------------------------------------------------- */
+
+/** Asset directory: `assets/` next to the board file. */
+function assetDirectory() {
+  return join(dirname(boardFile()), ASSET_DIRECTORY);
+}
+
+/**
+ * Image type from magic bytes. The file name is never trusted: only PNG, JPEG,
+ * GIF and WebP are accepted, and SVG is rejected on purpose (same-origin script).
+ * @returns {{ ext: string, mime: string } | null}
+ */
+function imageType(bytes) {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (bytes.length >= 4 && bytes.toString('latin1', 0, 4) === 'GIF8') {
+    return { ext: 'gif', mime: 'image/gif' };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.toString('latin1', 0, 4) === 'RIFF' &&
+    bytes.toString('latin1', 8, 12) === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+/** Write one asset atomically: same-directory temp, chmod 0644, rename over target. */
+function writeAsset(folder, target, bytes) {
+  mkdirSync(folder, { recursive: true });
+  const temporary = join(folder, `asset.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+  writeFileSync(temporary, bytes, { mode: 0o644 });
+  chmodSync(temporary, 0o644);
+  renameSync(temporary, target);
+}
+
+/** Existing regular asset file for an id (either JPEG extension), or `null`. */
+function findAssetFile(id) {
+  const folder = assetDirectory();
+  for (const ext of ASSET_EXTENSIONS) {
+    const file = join(folder, `${id}.${ext}`);
+    try {
+      if (statSync(file).isFile()) return file;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return null;
+}
+
+/* -------------------------------------------------------------------------- */
 /* board queries                                                              */
 /* -------------------------------------------------------------------------- */
 
@@ -363,12 +460,14 @@ function nextTrackId(board) {
   return `track${highest + 1}`;
 }
 
-/** `- done    t1-1 Data Prep — 完成預處理 → 進入訓練` */
-function nodeLine(node) {
+/** `- done    t1-1 Data Prep — 完成預處理 → 進入訓練` (plus ` | 2 images` when asked). */
+function nodeLine(node, imageCount = 0) {
   const parts = [`- ${node.status.padEnd(7)} ${node.id} ${node.title}`];
   if (node.summary !== '') parts.push(`— ${node.summary}`);
   if (node.next !== '') parts.push(`→ ${node.next}`);
-  return parts.join(' ');
+  const line = parts.join(' ');
+  if (imageCount <= 0) return line;
+  return `${line} | ${imageCount} image${imageCount === 1 ? '' : 's'}`;
 }
 
 /** `# Track 1: … — goal` */
@@ -667,13 +766,17 @@ function formatView(board, filter, full = false) {
       continue;
     }
     for (const node of track.nodes) {
-      lines.push(nodeLine(node));
+      const images = imagesOf(node);
+      lines.push(nodeLine(node, full ? 0 : images.length));
       if (!full) continue;
       if (typeof node.group === 'string' && node.group !== '') {
         lines.push(`  group: ${node.group}`);
       }
       if (Array.isArray(node.depends_on) && node.depends_on.length > 0) {
         lines.push(`  depends_on: ${node.depends_on.join(', ')}`);
+      }
+      if (images.length > 0) {
+        lines.push(`  images: ${images.map(image => `${image.id} "${image.label}"`).join(', ')}`);
       }
       if (typeof node.detail === 'string' && node.detail !== '') {
         for (const detailLine of node.detail.split('\n')) lines.push(`  | ${detailLine}`);
@@ -1165,6 +1268,180 @@ function boardDeleteTool() {
 }
 
 /* -------------------------------------------------------------------------- */
+/* image tools                                                                */
+/* -------------------------------------------------------------------------- */
+
+/** `board_attach_image` — store one local image and reference it from a node. */
+function boardAttachImageTool() {
+  return {
+    name: 'board_attach_image',
+    description:
+      'Experiment board: attach one local image file to a node. Only PNG, JPEG, GIF and WebP are accepted (max 4 MiB; SVG is refused), and the bytes are stored once as a content-addressed asset next to the board file — the node keeps only { id, label, added_at }. Identical bytes are deduplicated, and one node holds at most 8 images. "label" is the short caption shown under the image (max 60 characters). "alt" is optional accessibility text (max 200 characters); it is validated but not persisted, so the client falls back to "label" for alt text. Attaching the same image to the same node again is a no-op.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string', description: 'Node id to attach the image to, e.g. "t1-2".' },
+        path: { type: 'string', description: 'Absolute or relative path to the local image file.' },
+        label: {
+          type: 'string',
+          description: 'Short one-line caption shown under the image (max 60 characters), e.g. "train loss".',
+        },
+        alt: { type: 'string', description: 'Optional accessibility text for the image (max 200 characters).' },
+      },
+      required: ['node', 'path', 'label'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_attach_image';
+      const nodeId = requireText(input, 'node', label, 120);
+      if (typeof input.path !== 'string' || input.path.trim() === '') {
+        throw new Error(`${label} requires a non-empty "path".`);
+      }
+      const source = resolve(input.path.trim());
+      const imageLabel = requireText(input, 'label', label, MAX_IMAGE_LABEL);
+      // `alt` is validated but not persisted: the stored image shape is exactly
+      // { id, label, added_at }, so the client falls back to `label`.
+      if (supplied(input, 'alt')) optionalText(input, 'alt', label, MAX_IMAGE_ALT);
+
+      const state = readBoardOrFail();
+      const board = state.board;
+      const { track, node } = findNode(board, nodeId);
+
+      let stats;
+      try {
+        stats = statSync(source);
+      } catch (error) {
+        throw new Error(`${label} cannot read "${source}": ${describe(error)}.`);
+      }
+      if (!stats.isFile()) throw new Error(`${label} "${source}" is not a regular file.`);
+      if (stats.size === 0) throw new Error(`${label} "${source}" is an empty file.`);
+      if (stats.size > MAX_IMAGE_BYTES) {
+        throw new Error(
+          `${label} "${source}" is ${stats.size} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
+        );
+      }
+
+      let bytes;
+      try {
+        bytes = readFileSync(source);
+      } catch (error) {
+        throw new Error(`${label} cannot read "${source}": ${describe(error)}.`);
+      }
+      if (bytes.length === 0) throw new Error(`${label} "${source}" is an empty file.`);
+      if (bytes.length > MAX_IMAGE_BYTES) {
+        throw new Error(
+          `${label} "${source}" is ${bytes.length} bytes; an image may be at most ${MAX_IMAGE_BYTES} bytes (4 MiB).`,
+        );
+      }
+      const type = imageType(bytes);
+      if (type === null) {
+        throw new Error(
+          `${label} "${source}" is not a PNG, JPEG, GIF or WebP image (magic bytes checked; SVG and other files are not accepted).`,
+        );
+      }
+
+      const id = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+      const images = imagesOf(node);
+      const already = images.find(image => image.id === id);
+      if (already !== undefined) {
+        return {
+          content: `Already attached ${id} to ${track.id}/${node.id} — "${already.label}" (${images.length} image${images.length === 1 ? '' : 's'}).`,
+        };
+      }
+      if (images.length >= MAX_IMAGES) {
+        throw new Error(
+          `Node ${node.id} already has ${images.length} images; board_attach_image allows at most ${MAX_IMAGES} images per node. Detach one with board_detach_image { node, id } first.`,
+        );
+      }
+
+      const folder = assetDirectory();
+      const target = join(folder, `${id}.${type.ext}`);
+      let existingAsset;
+      try {
+        existingAsset = statSync(target);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw new Error(`${label} cannot inspect asset "${target}": ${describe(error)}.`);
+      }
+      if (existingAsset !== undefined && !existingAsset.isFile()) {
+        throw new Error(`${label} asset path "${target}" exists but is not a regular file.`);
+      }
+      if (existingAsset === undefined) writeAsset(folder, target, bytes);
+
+      const addedAt = nowIso();
+      node.images = [...images, { id, label: imageLabel, added_at: addedAt }];
+      node.updated_at = addedAt;
+      board.events.push({
+        at: addedAt,
+        node: node.id,
+        track: track.id,
+        from: '',
+        to: '',
+        summary: `image ${id} "${imageLabel}"`,
+        kind: 'image',
+      });
+      writeState(board);
+
+      const count = node.images.length;
+      return {
+        content: `Attached ${id} to ${track.id}/${node.id} — "${imageLabel}" (${count} image${count === 1 ? '' : 's'}).`,
+      };
+    },
+  };
+}
+
+/** `board_detach_image` — drop one reference; the asset file stays on disk. */
+function boardDetachImageTool() {
+  return {
+    name: 'board_detach_image',
+    description:
+      'Experiment board: remove one image reference from a node. Only the reference is removed — the asset file stays on disk, so other nodes can keep using the same content-addressed id and nothing is deleted. Use this when the image is wrong or no longer relevant; to replace a curve, attach the new image and detach the old one.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        node: { type: 'string', description: 'Node id to remove the image from, e.g. "t1-2".' },
+        id: { type: 'string', description: 'Asset id to remove: 16 lowercase hex characters from board_view.' },
+      },
+      required: ['node', 'id'],
+    },
+    output: CONTENT_OUTPUT,
+    async execute(args) {
+      const input = argumentObject(args);
+      const label = 'board_detach_image';
+      const nodeId = requireText(input, 'node', label, 120);
+      const id = requireText(input, 'id', label, 64).toLowerCase();
+      if (!ASSET_ID_PATTERN.test(id)) {
+        throw new Error(`${label} "id" must be 16 lowercase hex characters (the asset id shown by board_view).`);
+      }
+      const state = readBoardOrFail();
+      const board = state.board;
+      const { track, node } = findNode(board, nodeId);
+      const images = imagesOf(node);
+      const index = images.findIndex(image => image.id === id);
+      if (index < 0) {
+        const known = images.map(image => image.id);
+        throw new Error(
+          `Node ${node.id} has no image "${id}". ${
+            known.length === 0 ? 'It has no images.' : `Known image ids: ${listIds(known)}.`
+          }`,
+        );
+      }
+      images.splice(index, 1);
+      if (images.length > 0) node.images = images;
+      else delete node.images;
+      node.updated_at = nowIso();
+      writeState(board);
+      const count = images.length;
+      return {
+        content: `Detached ${id} from ${track.id}/${node.id} (${count} image${count === 1 ? '' : 's'}).`,
+      };
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /* HTTP route                                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1260,12 +1537,65 @@ function createStateHandler(ctx) {
   };
 }
 
+/** `GET /exp-board/asset?id=<id>` handler. Serves one content-addressed image. */
+function createAssetHandler(ctx) {
+  return function handleAsset(req, res) {
+    const rejection = requestRejection(ctx, req);
+    if (rejection !== undefined) {
+      res.statusCode = rejection;
+      res.end();
+      return;
+    }
+    if (req.method !== 'GET') {
+      res.statusCode = 405;
+      res.setHeader('allow', 'GET');
+      res.end();
+      return;
+    }
+    let id = '';
+    try {
+      id = new URL(typeof req.url === 'string' ? req.url : '', 'http://localhost').searchParams.get('id') ?? '';
+    } catch {
+      id = '';
+    }
+    // Validate the id before it is ever used as a path segment: no "/", no "..".
+    if (!ASSET_ID_PATTERN.test(id)) {
+      sendJson(res, 400, {
+        ok: false,
+        error: id === '' ? 'missing asset id' : 'asset id must be 16 lowercase hex characters',
+      });
+      return;
+    }
+    try {
+      const file = findAssetFile(id);
+      if (file === null) {
+        sendJson(res, 404, { ok: false, error: `unknown asset ${id}` });
+        return;
+      }
+      const bytes = readFileSync(file);
+      const type = imageType(bytes);
+      if (type === null) {
+        sendJson(res, 404, { ok: false, error: `unknown asset ${id}` });
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('content-type', type.mime);
+      res.setHeader('content-length', bytes.length);
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+      res.end(bytes);
+    } catch {
+      sendJson(res, 404, { ok: false, error: `unknown asset ${id}` });
+    }
+  };
+}
+
 /* -------------------------------------------------------------------------- */
 /* plugin entry                                                               */
 /* -------------------------------------------------------------------------- */
 
 /**
- * Register the board route and the six `board_*` tools.
+ * Register the board and asset routes and the eight `board_*` tools.
  * @param {object} ctx - plugin context.
  */
 export function apply(ctx) {
@@ -1273,6 +1603,11 @@ export function apply(ctx) {
   ctx.effect(
     () => ctx.webServer.register({ kind: 'exact', path: ROUTE_PATH, handler }),
     'exp-board: state route',
+  );
+  const assetHandler = createAssetHandler(ctx);
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'exact', path: ASSET_ROUTE_PATH, handler: assetHandler }),
+    'exp-board: asset route',
   );
 
   const tools = [
@@ -1282,6 +1617,8 @@ export function apply(ctx) {
     [boardAddTrackTool(), 'exp-board: board_add_track tool'],
     [boardEditTool(), 'exp-board: board_edit tool'],
     [boardDeleteTool(), 'exp-board: board_delete tool'],
+    [boardAttachImageTool(), 'exp-board: board_attach_image tool'],
+    [boardDetachImageTool(), 'exp-board: board_detach_image tool'],
   ];
   for (const [definition, label] of tools) {
     ctx.effect(() => ctx.tools.register(definition), label);
