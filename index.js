@@ -2127,6 +2127,22 @@ function detailRouteMutation(board, input) {
   return { node };
 }
 
+/**
+ * `POST /exp-board/comment` -> `{ ok:true, comment }`. Reuses the board_comment
+ * validator and mention parser through appendComment; the browser writes are
+ * `kind: "human"` and default to author "you".
+ */
+function commentRouteMutation(board, input) {
+  const nodeId = requireText(input, 'node', 'board_comment', 120);
+  const { node } = findNode(board, nodeId);
+  const { comment } = appendComment(board, node, input, {
+    label: 'board_comment',
+    kind: 'human',
+    defaultAuthor: 'you',
+  });
+  return { comment };
+}
+
 /* -------------------------------------------------------------------------- */
 /* plugin entry                                                               */
 /* -------------------------------------------------------------------------- */
@@ -2158,6 +2174,12 @@ export function apply(ctx) {
       label: 'exp-board: detail route',
       keys: ['node', 'detail'],
       mutate: detailRouteMutation,
+    },
+    {
+      path: COMMENT_ROUTE_PATH,
+      label: 'exp-board: comment route',
+      keys: ['node', 'body', 'author'],
+      mutate: commentRouteMutation,
     },
   ];
   for (const { path, label, keys, mutate } of writeRoutes) {

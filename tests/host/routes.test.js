@@ -113,6 +113,47 @@ test('POST /exp-board/detail replaces and clears one node detail', async t => {
   assert.equal('detail' in readBoard(box.stateFile).tracks[0].nodes[1], false);
 });
 
+test('POST /exp-board/comment writes a human comment through the shared validator', async t => {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, sampleBoard());
+
+  let response = await post(box, COMMENT, { node: 't1-2', body: '@Agent check this\r\nplease', author: '  Ada  ' });
+  assert.equal(response.statusCode, 200);
+  let payload = payloadOf(response);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.comment.id, 'c1');
+  assert.equal(payload.comment.author, 'Ada');
+  assert.equal(payload.comment.kind, 'human');
+  assert.equal(payload.comment.body, '@Agent check this\nplease');
+  assert.deepEqual(payload.comment.mentions, ['agent']);
+  assert.equal(payload.comment.agent_read_at, null);
+  assert.ok(Number.isFinite(Date.parse(payload.comment.at)));
+
+  let board = readBoard(box.stateFile);
+  assert.equal(board.comment_seq, 1);
+  assert.equal(board.tracks[0].nodes[1].comments[0].id, 'c1');
+  assert.equal(board.tracks[0].nodes[1].comments[0].kind, 'human');
+
+  response = await post(box, COMMENT, { node: 't1-1', body: 'plain note' });
+  assert.equal(response.statusCode, 200);
+  payload = payloadOf(response);
+  assert.equal(payload.comment.id, 'c2');
+  assert.equal(payload.comment.author, 'you');
+  assert.deepEqual(payload.comment.mentions, []);
+
+  board = readBoard(box.stateFile);
+  assert.equal(board.comment_seq, 2);
+  assert.equal(board.tracks[0].nodes[0].comments[0].id, 'c2');
+
+  // The tools read the browser-written comments, including the unread mention.
+  const listed = await box.call('board_comments', { node: 't1-2' });
+  assert.match(listed.content, /Comments on t1-2 — 1 total/u);
+  assert.match(listed.content, /c1 · .* · Ada · @agent/u);
+  const inbox = await box.call('board_inbox', {});
+  assert.match(inbox.content, /Inbox — 1 unread comment mentions an agent/u);
+  assert.match(inbox.content, /c1 · .* · Ada · track1\/t1-2 Train Baseline/u);
+});
+
 /* -------------------------------------------------------------------------- */
 /* error table                                                                */
 /* -------------------------------------------------------------------------- */
@@ -127,6 +168,11 @@ test('validation failures answer 400 invalid with the validator message', async 
     [NODE, { track: 'track1', title: 'X', status: 'running' }, /Unknown status "running"\./u],
     [DETAIL, { node: 't1-2', detail: 'x'.repeat(4001) }, /board_update "detail" is 4001 characters/u],
     [DETAIL, { node: 't1-2' }, /board_update "detail" must be a string\./u],
+    [COMMENT, { node: 't1-2', body: '' }, /board_comment "body" must not be empty\./u],
+    [COMMENT, { node: 't1-2', body: '   ' }, /board_comment "body" must not be empty\./u],
+    [COMMENT, { node: 't1-2', body: 'x'.repeat(2001) }, /board_comment "body" is 2001 characters; a comment is at most 2000 characters\./u],
+    [COMMENT, { node: 't1-2', body: 'x', author: 'a'.repeat(41) }, /board_comment "author" is 41 characters; an author name is at most 40 characters\./u],
+    [COMMENT, { body: 'x' }, /board_comment requires a "node" string\./u],
   ];
   for (const [path, body, expected] of cases) {
     const response = await post(box, path, body);
@@ -169,6 +215,11 @@ test('an unknown track or node answers 404 not_found and writes nothing', async 
   assert.equal(errorOf(response).code, 'not_found');
   assert.match(errorOf(response).message, /^Unknown node "t9-9"\./u);
 
+  response = await post(box, COMMENT, { node: 't9-9', body: 'hi' });
+  assert.equal(response.statusCode, 404);
+  assert.equal(errorOf(response).code, 'not_found');
+  assert.match(errorOf(response).message, /^Unknown node "t9-9"\./u);
+
   assert.deepEqual(readBytes(box.stateFile), before);
 });
 
@@ -176,7 +227,7 @@ test('non-POST methods answer 405 with allow: POST and no body', async t => {
   const box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());
 
-  for (const path of [NODE, DETAIL]) {
+  for (const path of [NODE, DETAIL, COMMENT]) {
     const request = makeWriteRequest(path, {}, { method: 'GET' });
     const { response, done } = requestRoute(box, path, request);
     await done;
