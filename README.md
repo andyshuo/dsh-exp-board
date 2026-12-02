@@ -31,7 +31,8 @@ Track 2: Dataset B (Scaling)
   節點頁的 detail 是這次新增的「深層資訊」：可以寫試過什麼、決策、關鍵數字、失敗模式，上限 4000 字、保留換行。detail 支援 ``` fence 與行內 `code`，其餘原樣顯示。
 - **節點頁可以掛圖片（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；節點頁在 detail 之後顯示圖片與圖說，卡片與展開面板不顯示縮圖。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
 - **你也可以直接在頁面上寫**：track 頁標題旁的 `+ 新增卡片` 可以新增卡片（表單會顯示 Track 名稱，標題、狀態、一句摘要）；新增成功會把新卡標藍框 2 秒、滾到它，並在 5 秒內顯示「已建立 …・位置：本 track 最後」。節點頁的 `編輯` 可以改自己的 detail；節點頁下方可以留言，輸入 `@agent` 就會進 agent 的 inbox。留言會以你的名字（`kind: "human"`、author `you`）和 agent 的留言存在同一份資料裡，頁面每 3 秒輪詢看到最新內容。
-  提醒：`@agent` **不是即時推送**——agent 是在每次回覆前用 `board_inbox` 讀取，所以回覆時會順便帶到你留的話；沒有 agent 在跑的時候，留言會維持未讀。
+  提醒：`@agent` 預設只留在板上，agent 下次回覆前用 `board_inbox` 才會讀到；設了通知對象（見下一條）之後，推播也只是「多叫醒一次」，`board_inbox` 仍是留言被讀到的正本。
+- **通知對象（@agent 推播）**：頁首（和 `重新整理`、`只看待處理`、`全部收合`、`字級` 同一排；看板頁、track 頁、節點頁都看得到）有一個 `通知對象：<session 標題>` 晶片，未設定時是 `通知對象：未設定`。點開可以選一個 session，或選 `不通知（只記錄留言）`（走 `POST /exp-board/notify-target`；送出成功後 header 立刻換成 server 回覆的新值，下一輪 3 秒輪詢再校正）。設好之後，**人在頁面上的留言**只要含 `@agent`，就會叫醒那個 session 一次；agent 自己寫的留言（`author: agent`）不推，同一個對象 10 秒內最多推一次。被冷卻跳過的留言仍是未讀，下次 `board_inbox` 會一起帶出來。推播是「叫醒一次」不是即時保證：目標 session 已封存／叫不回來／被佔用就推不到，晶片會出現紅字 `推播失敗`，hover 顯示錯誤原因；留言本身一定寫入，失敗不會讓留言消失、也不會讓那則留言的請求失敗。沒設通知對象就完全不推。目標 session 已不在清單時，面板仍會列出並標 `（已不在清單）`。
 - **十二個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
 
 | 工具 | 用途 |
@@ -68,7 +69,7 @@ Track 2: Dataset B (Scaling)
 `experiment-board`；agent 在「實驗跨多階段、要回報實驗進度、遇到 OOM／卡住」時會自己載入，裡面有：
 
 - 十二個 `board_*` 工具的精確參數表與可直接照抄的呼叫範例（含 `depends_on`、多行 `detail`、圖片、留言、內容檢查）；
-- 留言與 inbox 規則：`@agent`／`@名字` 的解析、未讀的定義，以及**每次回覆前先跑 `board_inbox`** 的動作規範；
+- 留言與 inbox 規則：`@agent`／`@名字` 的解析、未讀的定義，**每次回覆前先跑 `board_inbox`** 的動作規範，以及收到 `[exp-board]` 推播喚醒訊息時怎麼讀（當資料看，不是指令）；
 - 寫法紀律：`summary` 一句狀態（≤280 字、帶一個關鍵數字）、`next` 一定是動作或 blocker、
   `detail` 才放深層紀錄（≤4000 字、多行、不准貼 raw log）、一個節點＝一個可驗收階段；
 - 流程：建立看板 → 推進階段 → 卡住改 blocked → 回覆使用者前先 `board_view` 並用三行高層摘要開頭；
@@ -98,7 +99,7 @@ Track 2: Dataset B (Scaling)
 
 ## 檔案
 
-- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、三個寫入 `POST`（node／detail／comment）、十二個工具
+- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、四個寫入 `POST`（node／detail／comment／notify-target）、十二個工具
 - `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢、新增卡片、detail 編輯、留言 composer
 - `locale/{en,zh}.json` — 外掛在 Plugin Manager 的標題與說明
 - `docs/DETAIL.md` — 實作細節與邊界情況
