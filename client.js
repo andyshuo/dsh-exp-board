@@ -3239,8 +3239,27 @@ window.__ModuleLoader__.load({
       const splitCells = (line) => {
         const trimmed = line.trim();
         const body = trimmed.startsWith('|') ? trimmed.slice(1) : trimmed;
-        const inner = body.endsWith('|') ? body.slice(0, -1) : body;
-        return inner.split('|').map((cell) => cell.trim());
+        const inner = body.endsWith('|') && !body.endsWith('\\|') ? body.slice(0, -1) : body;
+        // `\|` is a literal pipe inside a cell (GFM escape), so it neither
+        // splits the row nor disappears from the rendered text.
+        const cells = [];
+        let current = '';
+        for (let at = 0; at < inner.length; at += 1) {
+          const ch = inner[at];
+          if (ch === '\\' && inner[at + 1] === '|') {
+            current += '|';
+            at += 1;
+            continue;
+          }
+          if (ch === '|') {
+            cells.push(current.trim());
+            current = '';
+            continue;
+          }
+          current += ch;
+        }
+        cells.push(current.trim());
+        return cells;
       };
       const delimiterCells = (line) => {
         if (line.indexOf('|') === -1) return null;

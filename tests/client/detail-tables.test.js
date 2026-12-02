@@ -470,6 +470,113 @@ describe('node page pipe-table rendering', () => {
     }
   });
 
+  test('the table wrapper keeps overflowX auto so a wide table scrolls, not widens the page', async () => {
+    const target = node('t1-2', 'Sweep', { detail: '| a | b |\n|---|---|\n| 1 | 2 |' });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const table = detailTables(page)[0];
+      const wrapper = findAll(
+        detailContainer(page),
+        (element) =>
+          element.type === 'div' &&
+          element.props &&
+          element.props.style &&
+          element.props.style.overflowX === 'auto',
+      )[0];
+      assert.ok(wrapper, 'the table sits in its own scroll wrapper');
+      assert.equal(wrapper.props.style.margin, '4px 0');
+      assert.ok(findAll(wrapper, (element) => element.type === 'table').length > 0);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a 200-column table still renders every column inside the scroll wrapper', async () => {
+    const columns = 200;
+    const header = Array.from({ length: columns }, (_, index) => `c${index}`);
+    const row = header.map(() => '0');
+    const target = node('t1-2', 'Sweep', {
+      detail: `| ${header.join(' | ')} |\n|${header.map(() => '---').join('|')}|\n| ${row.join(' | ')} |`,
+    });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const table = detailTables(page)[0];
+      assert.ok(table, 'a very wide table renders');
+      assert.equal(findAll(table, (element) => element.type === 'th').length, columns);
+      assert.equal(findAll(table, (element) => element.type === 'td').length, columns);
+      const wrapper = findAll(
+        detailContainer(page),
+        (element) =>
+          element.type === 'div' &&
+          element.props &&
+          element.props.style &&
+          element.props.style.overflowX === 'auto',
+      )[0];
+      assert.ok(wrapper, 'the wide table keeps its scroll wrapper');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('escaped pipes stay inside one cell and do not drop trailing cells', async () => {
+    const target = node('t1-2', 'Sweep', {
+      detail: '| note | ok |\n|---|---|\n| a \\| b | 1 |',
+    });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const table = detailTables(page)[0];
+      assert.deepEqual(
+        findAll(table, (element) => element.type === 'th').map((cell) => textOf(cell)),
+        ['note', 'ok'],
+      );
+      assert.deepEqual(
+        findAll(table, (element) => element.type === 'td').map((cell) => textOf(cell)),
+        ['a | b', '1'],
+        'the escaped pipe is literal text and the trailing cell survives',
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an over-wide delimiter row yields an empty extra header cell', async () => {
+    const target = node('t1-2', 'Sweep', {
+      detail: '| a | b |\n|---|---|---|\n| 1 | 2 |',
+    });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const headers = findAll(detailTables(page)[0], (element) => element.type === 'th');
+      assert.equal(headers.length, 3, 'the delimiter wins the column count');
+      assert.deepEqual(headers.map((cell) => textOf(cell)), ['a', 'b', '']);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('two tables with no blank line between them merge into one table', async () => {
+    // GFM breaks a table only on a blank line, a line without a pipe or a new
+    // block, so the second header and delimiter are body rows of the first.
+    const target = node('t1-2', 'Sweep', {
+      detail: '| a | b |\n|---|---|\n| 1 | 2 |\n| c | d |\n|---|---|\n| 3 | 4 |',
+    });
+    const board = await renderBoard(target);
+    try {
+      const page = openNodePage(board, target);
+      const tables = detailTables(page);
+      assert.equal(tables.length, 1, 'no blank line keeps it one table');
+      assert.deepEqual(
+        findAll(tables[0], (element) => element.type === 'td').map((cell) => textOf(cell)),
+        ['1', '2', 'c', 'd', '---', '---', '3', '4'],
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
   test('the client never reaches for dangerouslySetInnerHTML', async () => {
     const src = await import('node:fs').then(({ readFileSync }) => readFileSync(CLIENT, 'utf8'));
     assert.equal(src.includes('dangerouslySetInnerHTML'), false);

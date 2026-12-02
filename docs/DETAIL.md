@@ -409,7 +409,10 @@ The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` 
   pipe or delimiter left; the delimiter sets `textAlign` (left/center/right); outer pipes are optional and cells are
   trimmed; pipes without a delimiter row stay pre-wrap text; markup in a cell stays text while paired backticks in a
   cell become inline `code`; an unclosed table runs to the end; a blank line ends the table; a short row is padded to
-  the header width; a fenced table stays code; a header-only table renders; and CRLF input matches LF.
+  the `max(header, delimiter)` width; a short delimiter row leaves extra columns left-aligned while an over-wide one
+  adds an empty `<th>`; escaped `\|` stays inside its cell; two adjacent tables merge into one; a 200-column table
+  renders inside the `overflowX: 'auto'` wrapper; a fenced table stays code; a header-only table renders; and CRLF
+  input matches LF.
 - The poll contract is asserted too: one request to `/exp-board/state`, `cache: 'no-store'`,
   `accept: application/json`, and an `AbortSignal`. The test unmounts the tree so the poll timer does not
   outlive the process.
