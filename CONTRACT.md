@@ -686,8 +686,8 @@ a separate ticket (#22).
 
 **Verification**
 
-- `node --check index.js`; `npm test` (Node v26.3.0, `node --test`): **134/134 pass, 0 fail** (120 existing +
-  14 new in `tests/host/node-parent.test.js`).
+- `node --check index.js`; `npm test` (Node v26.3.0, `node --test`): **135/135 pass, 0 fail** (120 existing +
+  15 new in `tests/host/node-parent.test.js`).
 - Mutation evidence: removing the `isSubStep(parent)` check in `parseNodeParent` made the one-level test
   fail (`Missing expected rejection`); restoring the check returned it to green, and the restored
   `index.js` was byte-identical to the pre-mutation copy.

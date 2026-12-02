@@ -83,6 +83,25 @@ test('board_view counts two sub-steps and indents their full-view lines', async 
   assert.match(content, /^    \| two$/m);
 });
 
+test('board_view lists a stored sub-step under its parent exactly once', async t => {
+  const board = sampleBoard();
+  // The child sits between its parent and the next top-level node in the file.
+  board.tracks[0].nodes.splice(1, 0, {
+    id: 't1-3',
+    title: 'Middle child',
+    status: 'todo',
+    summary: '',
+    next: '',
+    parent: 't1-1',
+  });
+  const box = setup(t, board);
+  const lines = (await box.call('board_view', { track: 'track1' })).content.split('\n');
+  assert.equal(lines.filter(line => line.includes('t1-3')).length, 1);
+  const parentIndex = lines.findIndex(line => line.includes('t1-1 Data Prep'));
+  assert.match(lines[parentIndex], /\(1 sub-steps\)$/);
+  assert.match(lines[parentIndex + 1], /^  - todo\s+t1-3 Middle child$/);
+});
+
 test('board_edit sets and clears parent for an existing node', async t => {
   const box = setup(t);
   await box.call('board_edit', { target: 'node', node: 't1-2', parent: 't1-1' });
