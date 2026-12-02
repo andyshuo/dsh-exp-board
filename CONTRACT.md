@@ -291,9 +291,10 @@ breadcrumb trail derived from it. One `poll` loop as today (single component kee
   detail is present, and compact depends-on ids. Clicking a row → node page. Below the rows, a **History** list of
   this track's events (newest first, at most 30): `<age> · <node title> · <from> → <to> · <summary>`.
 - **Node page (level 3):** breadcrumb `Board / <track name> / <node title>`; title row with status pill, id, meta
-  (`created <age>`, `updated <age>`); `summary`; **Detail** block: `detail` rendered with `whiteSpace: 'pre-wrap'`
-  on a sunken surface (`--dsw-alias-bg-layer-3`), scrollable, with a muted "no detail recorded yet — the agent
-  fills this with board_update { detail }" hint when empty; **Next / blocker**; **Depends on** (clickable node ids
+  (`created <age>`, `updated <age>`); `summary`; **Detail** text: `detail` rendered full width with
+  `whiteSpace: 'pre-wrap'` and `overflowWrap: 'anywhere'` directly on the page (no background, border, radius or
+  padding), with a muted "no detail recorded yet — the agent fills this with board_update { detail }" hint when
+  empty; **Next / blocker**; **Depends on** (clickable node ids
   with their titles, resolves across tracks); **Blocks** (nodes anywhere on the board whose `depends_on` names this
   node, clickable); **History**: per-node events newest first with `from → to` and the dwell time in the previous
   status.
@@ -691,3 +692,37 @@ a separate ticket (#22).
 - Mutation evidence: removing the `isSubStep(parent)` check in `parseNodeParent` made the one-level test
   fail (`Missing expected rejection`); restoring the check returned it to green, and the restored
   `index.js` was byte-identical to the pre-mutation copy.
+
+## Detail as unframed page text (2026-12-02)
+
+The node page's read-only `detail` is no longer a sunken, bordered, padded, height-capped box. It is page text:
+full width, grows with its content, and the whole page is the only thing that scrolls.
+
+**Reading state — `NodePage`**
+
+- The detail renders in an unframed block with `whiteSpace: 'pre-wrap'`, `overflowWrap: 'anywhere'`,
+  `width: '100%'`, `fontSize: fs('title')`, `lineHeight: 1.7` and `color: T.text` (muted `T.text3` when empty).
+- No `background`, `border`, `borderRadius`, `padding`, `maxHeight` or `overflowY` on that block; the empty
+  `detail_empty` hint is the same unframed text.
+- The `Detail` heading, the `n / 4000 characters` counter and the `Edit` button above it are unchanged.
+
+**Edit state — `NodePage`**
+
+- The detail textarea is `width: '100%'`, `minHeight: 240`, with no `maxHeight` and no inner overflow.
+- `onChange` sets `style.height` from `scrollHeight` after each edit, so the textarea grows with the draft
+  instead of scrolling internally. `Save` / `Cancel` and `detail_hint` stay below it.
+
+**Page**
+
+- `-root` remains the only vertical scroller (`height: '100%'`, `overflowY: 'auto'`, `overflowX: 'hidden'`,
+  page padding `16px 20px 24px`). A 3000-character, 80-line detail renders in full; long tokens wrap without a
+  horizontal scrollbar.
+
+**Verification**
+
+- `node --check client.js`; `npm test` (Node v26.3.0, `node --test`): 137 existing tests kept, **141/141 pass**.
+- Four new contract tests in `tests/client/contract.test.js`: no block chrome on the detail or the empty hint,
+  3000-character/80-line output, textarea sizing plus auto-grow on `onChange`, and `-root` as the single
+  vertical scroller.
+- Visual evidence: `docs/evidence/node-detail-scroll-{before,after,after-bottom}.png`, rendered from the real
+  `client.js` with React 19 in headless Chrome at 980×900 (light theme).
