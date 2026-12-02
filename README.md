@@ -20,6 +20,7 @@ Track 2: Dataset B (Scaling)
 - **看板頁預設只看兩層**：一條 track 超過 2 個節點時，預設只畫「最近完成的（綠）」→「目前進行/下一個」，中間與後面的階段都收起來，卡片下方有「顯示全部 N 個節點」可展開、再點一次收起。這樣 8 條線的鳥瞰不會變成一堆歷史卡。
 - **track 頁面有依賴關係圖**：點進一條線，頁面最上方是這條線的迷你分支圖（一張卡就是一個節點，狀態色邊框），母女／分支／匯合的箭頭就畫在那裡——不用再回看板才看得到線。點迷你卡一樣可以進節點頁。
 - **卡片分組（組框）**：節點可帶 `group`（≤40 字，例如「Phase 1」「Baseline」「Ablation」）。同一個 group 的卡片會被框在同一個**分組框**裡，框上有標題、節點數與狀態計數，可以**整框折疊**；沒設 group 的節點落在最後的「未分組」框。DAG 在每個框內各自排版，箭頭照樣跨框量測，所以「上一階段 → 下一階段」的連線不會被框切斷。
+- **專案分組（track 分組）**：track 也可帶 `group`（≤40 字，例如 `C1`、`C2`）。同一個 group 的 track 會收在一個**可折疊的專案標題**下（標題顯示 group 名稱、track 數與折疊箭頭），沒設 group 的 track 落在最後的「未分組」區；整張板都沒有 group 時維持原本的平面多欄 grid，所以分組是 opt-in、不影響舊看板。
 - **分支與多對多連線**：一個節點可以同時指向多個節點（分支）、也可以被多個節點指向（匯合）；`depends_on` 可以指向任何 track 的節點。工具會拒絕成環的依賴（`would create a cycle`），看板永遠是單向的 DAG。
 - **三層頁面深度（breadcrumb + 返回上一層）**：
   1. **看板頁**：全部 track 的鳥瞰圖；
@@ -33,8 +34,8 @@ Track 2: Dataset B (Scaling)
 | `board_view` | 讀整張板子（可只讀一個 track），回傳緊湊文字；`full: true` 連 `detail` 與依賴一起看 |
 | `board_update` | 更新某節點的 `status` / `summary` / `next` / `detail` / `append_detail`（`detail` 覆蓋、`append_detail` 附加，上限 4000 字） |
 | `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、可一起寫入 `detail`；會蓋 `created_at`） |
-| `board_add_track` | 開一條新的實驗線 |
-| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `detail`、改 `group` |
+| `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤） |
+| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `detail`、改 track 的專案 `group`、改節點卡片的 `group` |
 | `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點的狀態歷史） |
 
 - **單一資料檔**：`~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。

@@ -24,9 +24,13 @@ Two halves, no build step:
 | Missing file | empty board; first write creates the directory |
 | Corrupt file | the route answers `200 ok:true` with an empty board plus `error: "board file is not valid JSON (<path>): <msg>"`; a write refuses instead of overwriting the unreadable file |
 
-Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on? }` —
+Node shape: `{ id, title, status, summary, next, detail?, updated_at, created_at, depends_on?, group? }` —
 `created_at` is stamped by `board_add_node`, preserved by `board_update`/`board_edit`, and falls back to
 `updated_at` for files written before v1.2. `detail` is dropped when empty.
+Track shape: `{ id, name, goal, group?, nodes[] }` — `group` is the optional project label (≤40 characters).
+Tracks sharing it render under one collapsible heading on the board page; an absent label falls into the
+trailing "Ungrouped" section. `normalizeBoard` preserves the stored label verbatim; the 40-character cap is a
+tool-write rule, and a longer value is rejected instead of truncated.
 
 Track ids are `track<N>` by default (`board_add_track`), node ids `<tN>-<M>` (`track1` → `t1-1`).
 Both are suggested automatically and may be supplied explicitly; explicit ids must match
@@ -63,8 +67,8 @@ and every failure throws a plain `Error` whose message names the offending field
 | `board_view` | — | `track` (id or exact name), `full` (adds `depends_on` + full `detail`) |
 | `board_update` | `node` | `status`, `summary`, `next`, `detail`, `append_detail` (at least one) |
 | `board_add_node` | `track`, `title` | `id`, `after`, `status`, `summary`, `next`, `depends_on[]`, `detail` |
-| `board_add_track` | `name` | `goal`, `id` |
-| `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `before`, `after`, `depends_on`, `detail` |
+| `board_add_track` | `name` | `goal`, `group` (project label), `id` |
+| `board_edit` | `target` (`board`/`track`/`node`) | `track`, `node`, `title`, `name`, `goal`, `group` (track project label or node card label), `before`, `after`, `depends_on`, `detail` |
 | `board_delete` | `node` xor `track` | `cascade` |
 
 All six return the canonical value `{ content: string }` and render it as one text block. Content is
@@ -121,6 +125,16 @@ transitions, and a row that no longer exists has nowhere to point.
   one frame to a card in the next is drawn normally. Frames are per track; collapsing a frame hides only its
   cards (and their cables), and the collapse state lives in `TrackCard` (`collapsedGroups`, keyed by group label;
   the empty label is the ungrouped frame). A track with no groups keeps the old flat layout exactly.
+- **Project sections (track grouping)**: a track may also carry a short `group` label (≤40 chars). When at least
+  one track has one, the board page draws one `section[role=group][aria-label=<label>]` per label, in the order
+  the labels first appear, followed by one trailing "Ungrouped" section for tracks without a label. A section
+  header carries a chevron button (`aria-expanded`, localized `Collapse <label>` / `Expand <label>`), the label
+  and `N tracks`; collapsing hides only that section's track cards and leaves its header in place. The collapse
+  state lives in `BoardPanel` (`collapsedProjects`, keyed by label, `''` for Ungrouped; own-property lookup so a
+  group named after an `Object.prototype` member does not start collapsed). When no track carries a group the
+  board renders the old flat `repeat(auto-fit, minmax(560px, 1fr))` grid with no sections at all. Track project
+  grouping and node group frames are independent: one groups tracks on the board page, the other frames nodes
+  inside a track card.
 - Edges are real curves, not `→` separators: an absolutely positioned SVG layer behind the tiles draws a
   cubic bezier from the source tile's right-centre to the target tile's left-centre. They are deliberately
   easy to follow — `2 px` stroke in the **source node's status colour** (`done` green-600, `active` blue-600,

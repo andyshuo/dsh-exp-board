@@ -509,3 +509,60 @@ Track page 的依賴關係圖(`client.js:1981`)把 mono 字串當物件展開:`{
 - 箭頭:`edgeGeometryVertical(source, target, origin)` = 來源底邊中點 → 目標頂邊中點,`M x1 y1 C x1 (y1+bend) x2 (y2-bend) x2 y2`,`bend = max(10, dy/2)`;箭頭往下 `M x2 y2+2 L x2-5.5 y2-8 L x2+5.5 y2-8 Z`。`useEdgePaths(..., vertical)` 第 5 個參數切換幾何;只有 `TrackGraph` 傳 `true`,看板卡片仍用水平幾何。
 - 踩到的坑:用字串比對替換 `useEdgePaths(...)` 時打到 `TrackCard`(看板)那個呼叫,結果 track 圖量到 0 條線、看板反而用垂直幾何——修法是指定行號分別改(看板 `client.js:1130` 不傳第 5 參數、`TrackGraph` `client.js:1897` 傳 `true`)。
 - harness:`mini-harness` 的假 rect 改成上下錯位(Alpha top 2 / Beta+Gamma top 110 / Delta top 218,height 56,wrap 760×300),新增「圖是上下堆疊且沒有 overflowX」的斷言,`isWrap` 判斷加上 `-mini-flow` className。全部重跑:mini 10/10、v12 35/35、expand 27/27、dag 28/28、density 20/20、group 16/16、focus 13/13。
+
+## v1.16: project grouping — tracks under collapsible headings (2026-12-02)
+
+Issue #1 (rewritten spec). This is track-level grouping and is independent of the v1.12 node
+`group` frames: one groups tracks on the board page, the other frames nodes inside a track card.
+
+**Host (`index.js`)**
+
+- `normalizeBoard` keeps `track.group` when non-empty verbatim (`text(rawTrack.group)`); the 40-character
+  cap is a tool-write rule, not a read-time truncation rule.
+- The existing `MAX_GROUP` / `parseGroup` are reused for the track field. A longer label is rejected with
+  `<tool> "group" is N characters; a group name is one short label of at most 40 characters.` and the state
+  file is left untouched (the check runs before `writeState`).
+- `board_add_track` schema + apply gained optional `group`; when set the content is
+  `Created <id> — <name> (group <group>)`. An empty/blank value writes no key.
+- `board_edit target=track` gained `group`; `""` deletes the key, and the "at least one field" guard is now
+  `name` / `goal` / `group`. The shared schema description names both the track project group and the node
+  card group.
+- The track heading comes from `trackHeading`, so `board_view` and `board_edit` print
+  `# [<group>] <name> — <goal>` when set and the old heading when not.
+- The HTTP route payload is unchanged; it serves the normalized board, `group` included.
+
+**Client (`client.js`)**
+
+- The board page collects tracks by `track.group` in first-appearance order and appends one trailing
+  "Ungrouped" section for blank labels. With no label anywhere it renders exactly the old flat
+  `repeat(auto-fit, minmax(560px, 1fr))` grid, with no section headers.
+- `BoardPanel` owns `collapsedProjects` (keyed by label, `''` = Ungrouped, own-property lookup). Each
+  project header is a chevron button plus the label and `N tracks`; the button carries `aria-expanded`
+  and a localized `Collapse <label>` / `Expand <label>`. Collapsing hides only that section's track cards.
+- The draft had `collapsedProjects` declared inside `TrackCard` but read and written in `BoardPanel`, so
+  the first grouped board would throw `ReferenceError: collapsedProjects is not defined`. The state moved
+  to `BoardPanel` and the dead `TrackCard` state was removed. The draft also emitted "Ungrouped" wherever
+  the first unlabelled track appeared; it is now forced to the end.
+- Locale: `collapse_project` / `expand_project` (`Collapse {group}` / `Expand {group}`) were added to both
+  client dictionaries; they now hold 88 keys each. `locale/en.json` and `locale/zh.json` remain the
+  2-key metadata pair.
+
+**Docs/skill**: `README.md`, `docs/DETAIL.md` and `skill/experiment-board/SKILL.md` document the field,
+when to use it (one project with several tracks), the opt-in rendering and the unchanged flat board.
+
+**Verification (scratch harnesses, never shipped)**
+
+- `node --check index.js`, `node --check client.js` clean.
+- `.scratch/host-project-harness.mjs` 24/24: add/edit/clear, `(group …)` echo, `[group]` heading,
+  41-character rejection with an untouched file, 40 accepted, blank ignored, verbatim read preservation,
+  route payload, and the v1.12 node-group paths unchanged.
+- `.scratch/project-client-harness.mjs` 26/26: three sections (groups in first-appearance order,
+  Ungrouped last), label + track counts, collapse hides only its own cards and flips `aria-expanded`,
+  expand restores, all-grouped board has no Ungrouped, no-group board renders the old flat grid, a
+  prototype-named group starts expanded, and en/zh dictionary parity.
+- `.scratch/flat-parity.mjs` 6/6: the same no-group payload rendered through `git show 8603562:client.js`
+  (written to `.scratch/client-baseline.js`) and the working-tree client produces an identical track-grid
+  subtree; neither has a project section.
+- `.scratch/locale-parity.mjs` 2/2: the two metadata JSON files and the two 88-key UI dictionaries match.
+- Regressions: dag 28/28, expand 27/27, density 20/20, mini 10/10, group 16/16, focus 13/13, v12 35/35,
+  host node-group harness all-pass, host cycle harness all-pass.
