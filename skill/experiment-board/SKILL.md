@@ -55,7 +55,7 @@ user-invocable: true
 
 ### 內容檢查：`board_check`（唯讀）
 
-- 五條規則，只警告、不改卡：`kind_missing`（同一 track 已有卡帶 `kind`，這張沒有）、`summary_no_number`（run/eval/sweep/comparison/incident/decision 的 summary 沒有數字）、`comparison_thin`（比較卡 `depends_on` < 2）、`next_empty`（active/blocked 但 `next` 空）、`sweep_no_table`（sweep 的 `detail` 沒有 `|` 表格）。
+- 六條規則，只警告、不改卡：`kind_missing`（同一 track 已有卡帶 `kind`，這張沒有）、`summary_no_number`（run/eval/sweep/comparison/incident/decision 的 summary 沒有數字）、`comparison_thin`（比較卡 `depends_on` < 2）、`next_empty`（active/blocked 但 `next` 空）、`sweep_no_table`（sweep 的 `detail` 沒有 `|` 表格）、`orphan_parent`（`parent` 指向不存在的節點，或指向別的 track）。
 - 什麼時候跑：寫完幾張卡、回報進度前，或懷疑某張卡太空。`board_check { track: "track3" }` / `board_check { node: "t3-2" }` 可縮小範圍。
 - 輸出：一條 warning 一行（例 `- warn  t3-2 [run] next_empty: status 是 blocked，但 next 是空的`），最後 `Checked: 8 nodes in 3 tracks → 2 warnings` 或 `→ no problems`。warning 不會擋寫入，自己判斷要不要補。
 

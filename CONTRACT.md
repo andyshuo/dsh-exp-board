@@ -155,7 +155,10 @@ Research Tracks — updated 12m ago · 7 nodes (3 done, 2 active, 1 blocked, 1 t
 
 A node without `kind` keeps the pre-kind line byte for byte. Include node ids, status word, title, summary, and
 `→ next` when set; one blank line between tracks; when the board is empty say so and show the `board_add_track`
-hint. `track` filters to one track (error on unknown id).
+hint. `track` filters to one track (error on unknown id). Sub-steps nest to any depth (#74): they print directly
+under their parent with two more spaces per level, every line whose node has children ends with ` (N sub-steps)`,
+and in `full` a node's `group`/`depends_on`/`kind`/`images`/`comments`/`detail` lines sit one indent deeper than
+that node's own line (`| `-prefixed detail).
 
 A track reference anywhere in the tools resolves by id first (matched on the raw reference), then by exact
 name: both sides are whitespace-collapsed and compared case-insensitively, so a hand-edited
@@ -217,8 +220,10 @@ allowed, since both resolve to the same track. Content: `Created track1 — <nam
    `Inbox — no unread comments mention an agent.`
 
 9. `board_delete` — params `{ node?: string, track?: string, cascade?: boolean }`. Exactly one of `node`/`track`. Deleting a node
-   strips every `depends_on` reference to it board-wide (reported as `Dropped N depends_on reference(s)`). Deleting a track
-   requires `cascade: true` when it still has nodes; it removes the track and strips cross-track references to its node ids.
+   strips every `depends_on` reference to it board-wide (reported as `Dropped N depends_on reference(s)`). A node that still
+   has sub-steps requires `cascade: true`; a node cascade removes the whole subtree (every descendant leaves its own deleted
+   event and reference-note count). Deleting a track requires `cascade: true` when it still has nodes; it removes the track
+   and strips cross-track references to its node ids.
    Each removed node appends one `{ at, node, track, from: <old status>, to: 'deleted', summary: 'Deleted: <title>', kind: 'removed' }`
    event after its older events are pruned, so history distinguishes a deleted card from one that never existed (a cascade
    appends one such event per removed node; an empty track appends none).
@@ -245,7 +250,7 @@ allowed, since both resolve to the same track. Content: `Created track1 — <nam
 
 12. `board_check` — params `{ track?: string, node?: string }`. **Read-only**: it reads the board and never writes
    `state.json`. `track` (id or exact name) limits the check to one track, `node` to one node; both omitted checks
-   the whole board. It applies exactly five content rules and returns one line per warning in the form
+   the whole board. It applies exactly six content rules and returns one line per warning in the form
    `- warn  t18-5 [comparison] comparison_thin: 只有 1 個 depends_on，比較卡至少要有 2 個依據`, then a final
    `Checked: N nodes in M tracks → W warnings` line (`→ no problems` when clean). The rules:
 
@@ -256,6 +261,7 @@ allowed, since both resolve to the same track. Content: `Created track1 — <nam
    | `comparison_thin` | `kind` = `comparison` and `depends_on` has fewer than 2 entries |
    | `next_empty` | `status` ∈ `active`, `blocked` and `next` is empty |
    | `sweep_no_table` | `kind` = `sweep` and `detail` contains no `|` (a heuristic: the card should show values × metrics) |
+   | `orphan_parent` | `parent` is set but names no other node of the same track (missing id, self, or a node in another track) |
 
    The pure `checkBoard(board)` function (exported from `index.js`) returns `{ level, code, track, node, message }`
    objects instead of text, ordered board → track → node, and is deterministic for the same input.
@@ -720,6 +726,10 @@ User: 「the current arrows insdie the detealid page are too tight」(附圖:tra
 - 未驗證(一如既往):真實瀏覽器的像素結果,只能靠上面的量測斷言 + 使用者目視。
 
 ## Node parent: one level of sub-steps (2026-12-02)
+
+> **Superseded by `v1.19: the node tree nests to any depth (#74)`.** This section records the one-level design
+> that shipped in #21; the one-level limits and its error strings (`"<id>" is already a sub-step; only one level
+> of sub-steps is allowed.`, `"<id>" has sub-steps and cannot become a sub-step itself.`) no longer exist.
 
 A node may now name one `parent` node in the same track, turning it into a sub-step card. The hierarchy is
 deliberately one level deep: a parent may own many sub-steps, a sub-step owns none. `depends_on` keeps its
@@ -1589,7 +1599,8 @@ sub-steps and be one, with no depth limit.
 - `board_edit` moves a node's whole subtree as one contiguous block (children keep their `parent`); anchoring
   `before`/`after` inside that subtree is refused. A cross-track move drops the moved nodes' `depends_on` entries
   that point back into the track they left, with a note. A sub-step still needs its own parent cleared or replaced
-  before changing track.
+  before changing track, and the kept parent is re-validated against the destination so a stored cross-track
+  parent cycle cannot be materialised by moving one of its nodes.
 - `board_check` gains `orphan_parent` (a `parent` that names no node on the board, or one in another track), as a
   warning, appended after the five existing rules.
 - Tool descriptions (`board_view`, `board_add_node`, `board_edit`, `board_delete`, `board_check`) no longer say "one
@@ -1598,17 +1609,17 @@ sub-steps and be one, with no depth limit.
   draws one level of sub-step cards (#67 owns the visual recursion), so a deeper host tree renders its extra levels
   as top-level cards there for now.
 
-**Tests** — `tests/host/node-parent.test.js` is rewritten around the recursive model (26 cases): four-level view
+**Tests** — `tests/host/node-parent.test.js` is rewritten around the recursive model (27 cases): four-level view
 (compact indentation `[0,2,4,6]`, `full` detail indentation), a node with children becoming a sub-step, 2-node and
 3-node loop messages, the 64-link load + 65th-link `BoardDataError`, a hand-edited loop rendering each node once,
 cascade delete (4 `deleted` events, no leftover indent), root/subtree moves with `depends_on` clearing, anchor
 refusal, reorder, and `orphan_parent` from `board_check`.
 
-**Verification** — `node --check index.js`; `node --test` on Node v26.3.0 → **309 pass, 0 fail** (base `main`
-b6fc0cb: 298 pass, 0 fail; the new parent suite is 26 cases). Base-vs-branch `board_view` was byte-identical on a
+**Verification** — `node --check index.js`; `node --test` on Node v26.3.0 → **325 pass, 0 fail** on rebased `main` `d97021e` (base `b6fc0cb`: 298; PR #88 adds 15; this branch adds 12 host cases, parent suite 27). Base-vs-branch `board_view` was byte-identical on a
 byte-identical snapshot of the live `~/.dsh/experiment-board/state.json` (139 nodes, one 5-child parent; snapshot
-sha256 `18152097…`, output sha256 `74c443c6…` for compact, full and single-track views, 1843 lines); the issue's
-four-level chain, rejection, cascade and move transcripts are in the PR description.
+sha256 `18152097…`) for compact, full and single-track views; the header line embeds `relativeTime`, so the exact
+line count and output hash depend on the clock and are not pinned. The issue's four-level chain, rejection,
+cascade and move transcripts are in the PR description.
 
 ## v1.20: folded board, real buttons, a back stack and inline links (#69 #70 #72 #68) (2026-12-03)
 

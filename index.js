@@ -2143,7 +2143,7 @@ function boardEditTool() {
         parent: {
           type: 'string',
           description:
-            'target=node: make this node a sub-step of this node in the same track (max 40 characters; any depth, a loop is refused). Empty string clears it.',
+            'target=node: make this node a sub-step of that node in the same track (max 40 characters; any depth, a loop is refused). Empty string clears it.',
         },
         depends_on: {
           type: 'array',
@@ -2249,6 +2249,10 @@ function boardEditTool() {
             `"${nodeId}" is a sub-step in track "${found.track.id}"; clear its parent or set a "parent" in the destination track before moving it.`,
           );
         }
+        // The kept parent now sits in the destination track, so its chain must
+        // not lead back to this node: a cross-track stored cycle must not turn
+        // into a real same-track cycle just because the node changed tracks.
+        if (currentParent !== '') parseNodeParent(currentParent, nodeId, destination, label);
       }
 
       if (supplied(input, 'title')) node.title = requireText(input, 'title', label, MAX_TITLE);

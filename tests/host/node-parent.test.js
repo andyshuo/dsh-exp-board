@@ -462,6 +462,22 @@ test('a sub-step still needs its parent cleared or replaced before a cross-track
   assert.deepEqual(readBytes(box.stateFile), bytes);
 });
 
+test('a stored cross-track parent cycle cannot be materialised by moving its node', async t => {
+  // Hand-edited data may hold a two-track cycle: t1-2 -> t2-1 -> t1-2. It loads
+  // (each parent is an orphan warning), but moving t1-2 into track2 would make
+  // the cycle real and same-track, so the move must be refused.
+  const board = sampleBoard();
+  board.tracks[0].nodes[1].parent = 't2-1';
+  board.tracks[1].nodes[0].parent = 't1-2';
+  const box = setup(t, board);
+  const bytes = readBytes(box.stateFile);
+  await assert.rejects(
+    box.call('board_edit', { target: 'node', node: 't1-2', track: 'track2' }),
+    /^Error: board_edit "parent" would create a loop: t2-1 → t1-2 → t2-1\.$/,
+  );
+  assert.deepEqual(readBytes(box.stateFile), bytes);
+});
+
 test('a node cannot be reordered relative to its own sub-steps', async t => {
   const box = setup(t);
   await chainOfFour(box);

@@ -195,7 +195,7 @@ pointing at several parents) or a **cross-track** edge, but never a cycle: a hos
 board graph rejects it with `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` and leaves the
 state file untouched (the check runs before `writeState`).
 `parent` is the separate recursive sub-step link (#74): any node may name any node of the same track, and the
-hierarchy nests to any depth. `parent` cannot name the node itself, and the destination must not already carry
+hierarchy nests to any depth. `parent` cannot name the node itself, and the new parent node must not already carry
 the node in its ancestor chain — a loop is refused with
 `Error: board_edit "parent" would create a loop: t1-3 → t1-2 → t1-3.` A chain deeper than 64 levels is
 refused at load with a `BoardDataError` before anything renders, and `writeState` applies the same check so a
