@@ -173,8 +173,8 @@ editing the first. The id stays unambiguous, so the duplicate can be repaired wi
 
 3. `board_add_node` — params `{ track(required), title(required), id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }`.
    `after` = insert after this node id (default append). Auto id when omitted. `kind` is one of the eight content kinds
-   and is ignored when omitted or empty. `parent` names a top-level node in the same
-   track and makes this node one of its sub-steps (one level, #21). Content: created node line + board counts.
+   and is ignored when omitted or empty. `parent` names any node in the same
+   track and makes this node one of its sub-steps (any depth, #74; a loop is refused). Content: created node line + board counts.
 
 4. `board_add_track` — params `{ name(required), goal?, group?, id? }`. The name is unique case-insensitively
 (whitespace-collapsed): a duplicate is rejected with
@@ -189,8 +189,8 @@ allowed, since both resolve to the same track. Content: `Created track1 — <nam
    name-vs-id checks as `board_add_track`, and the track itself counts as neither clash);
    `target:'node'` needs `node` plus at least one of `title`/`track`/`before`/`after`/`depends_on`/`detail`/`group`/`parent`/`kind`.
    `kind` sets the content kind (empty string clears it; an unknown value is rejected with the eight legal values).
-   `parent` sets or clears (empty string) the one-level sub-step parent and must name a top-level node in the destination
-   track. `track` on a node edit is the
+   `parent` sets or clears (empty string) the sub-step parent and must name a node in the destination track (any depth
+   since #74; the new parent's ancestor chain must not reach the node). Moving a node takes its whole subtree. `track` on a node edit is the
    destination track (the node is removed from its old track and inserted at `before`/`after`, else appended);
    `before` and `after` are mutually exclusive and must name a sibling in the destination track, never the node itself.
    `depends_on` replaces the list wholesale (`[]` clears), is validated against every node on the board, and entries that no
@@ -1561,6 +1561,54 @@ shows `4 個節點` with t1-6 at y 291 carrying `rgb(37, 99, 235) solid 2px`. No
 
 **Verification** — `node --check client.js`; `node --test` on Node v26.3.0 from `3f97cfa`: **298 pass, 0 fail**
 (296 on `main` + 2 new client cases).
+
+## v1.19: the node tree nests to any depth (#74, 2026-12-03)
+
+Issue #74. `parent` was a one-level link (#21): `board_add_node`/`board_edit` refused a parent that was itself a
+sub-step and refused to make a node with sub-steps a sub-step, `board_view` rendered exactly two levels, and
+`board_delete` refused a node with children. The data model now treats `parent` as recursion: any node may own
+sub-steps and be one, with no depth limit.
+
+**Host (`index.js`, no client change)**
+
+- `parseNodeParent` keeps the same-track and self-reference checks and walks the new parent's whole ancestor chain;
+  reaching the node being edited is refused with `board_edit "parent" would create a loop: t1-3 → t1-2 → t1-3.`
+  (the message follows `depends_on`'s cycle wording). Stored loops/orphans stop the walk instead of hanging.
+- Depth is unlimited. The only ceiling is a sanity guard: a chain longer than `MAX_PARENT_DEPTH = 64` parent links
+  throws the new exported `BoardDataError` from `normalizeBoard` (message names the node and track), so a
+  hand-edited file cannot make rendering recurse forever. `writeState` runs the same check, so a normal tool call
+  that would persist a chain the next load rejects is refused too instead of bricking the board. The file is
+  reported, never rewritten.
+- `board_view` renders the real forest: one `appendViewNode` recursion, two more spaces per level, ` (N sub-steps)`
+  on every line with children, and `full` detail lines one indent deeper than their node. Top-level image counts and
+  the old one-level output are byte-identical. Stored cycles render every node once (loop members become top-level).
+- `board_delete { node, cascade: true }` removes the whole subtree, strips `depends_on` references for every removed
+  id, prunes every removed node's older events and appends one `deleted` event per node (same rules as a track
+  cascade). Without `cascade` it still refuses and the message names the children, the `cascade` option and the
+  re-parent path.
+- `board_edit` moves a node's whole subtree as one contiguous block (children keep their `parent`); anchoring
+  `before`/`after` inside that subtree is refused. A cross-track move drops the moved nodes' `depends_on` entries
+  that point back into the track they left, with a note. A sub-step still needs its own parent cleared or replaced
+  before changing track.
+- `board_check` gains `orphan_parent` (a `parent` that names no node on the board, or one in another track), as a
+  warning, appended after the five existing rules.
+- Tool descriptions (`board_view`, `board_add_node`, `board_edit`, `board_delete`, `board_check`) no longer say "one
+  level"; docs `README.md`, `docs/DETAIL.md`, `skill/experiment-board/SKILL.md` and the current-state paragraphs in
+  this file are updated. `client.js`, `package.json` and the client contract tests are untouched: the client still
+  draws one level of sub-step cards (#67 owns the visual recursion), so a deeper host tree renders its extra levels
+  as top-level cards there for now.
+
+**Tests** — `tests/host/node-parent.test.js` is rewritten around the recursive model (26 cases): four-level view
+(compact indentation `[0,2,4,6]`, `full` detail indentation), a node with children becoming a sub-step, 2-node and
+3-node loop messages, the 64-link load + 65th-link `BoardDataError`, a hand-edited loop rendering each node once,
+cascade delete (4 `deleted` events, no leftover indent), root/subtree moves with `depends_on` clearing, anchor
+refusal, reorder, and `orphan_parent` from `board_check`.
+
+**Verification** — `node --check index.js`; `node --test` on Node v26.3.0 → **309 pass, 0 fail** (base `main`
+b6fc0cb: 298 pass, 0 fail; the new parent suite is 26 cases). Base-vs-branch `board_view` was byte-identical on a
+byte-identical snapshot of the live `~/.dsh/experiment-board/state.json` (139 nodes, one 5-child parent; snapshot
+sha256 `18152097…`, output sha256 `74c443c6…` for compact, full and single-track views, 1843 lines); the issue's
+four-level chain, rejection, cascade and move transcripts are in the PR description.
 
 ## v1.20: folded board, real buttons, a back stack and inline links (#69 #70 #72 #68) (2026-12-03)
 

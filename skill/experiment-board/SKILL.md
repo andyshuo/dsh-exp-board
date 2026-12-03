@@ -41,15 +41,15 @@ user-invocable: true
 | 工具 | 參數 | 用途 |
 | --- | --- | --- |
 | `board_view` | `{ track?, full? }` | 讀整張板（或只讀一條線），回傳緊湊文字：id、狀態、summary、next；有 `kind` 時 id 後印 `[kind]`；`full: true` 才多印 `group`、`depends_on`、`kind`、`images`、`comments` 與完整 `detail`。`track` 指定時後面統計數字是**該 track** 的，不是全板 |
-| `board_check` | `{ track?, node? }` | **唯讀**內容檢查，不寫 state.json。回傳五條規則的警告清單（缺 `kind`、summary 沒數字、比較依據 <2、active/blocked 的 next 空、sweep detail 沒有表），最後一行是檢查範圍統計；可只檢查一個 track 或一個節點 |
+| `board_check` | `{ track?, node? }` | **唯讀**內容檢查，不寫 state.json。回傳六條規則的警告清單（缺 `kind`、summary 沒數字、比較依據 <2、active/blocked 的 next 空、sweep detail 沒有表、`parent` 指向不存在的節點或別的 track），最後一行是檢查範圍統計；可只檢查一個 track 或一個節點 |
 | `board_update` | `{ node, status?, summary?, next?, detail?, append_detail?, group? }`（至少一個） | 更新一個節點，最常用。`detail` 是**整欄取代**，`append_detail` 是**附加**；`group` 給 `""` 就清除分組。`kind` 不在這裡改，用 `board_edit` |
-| `board_add_node` | `{ track, title, id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`kind`、`depends_on`、`detail`、`group` 都能在建立時指定；`parent` 指同 track 的頂層節點做子步驟，只有一層） |
+| `board_add_node` | `{ track, title, id?, after?, status?, kind?, summary?, next?, depends_on?, detail?, group?, parent? }` | 新增階段節點（`status` 預設 `todo`；`kind`、`depends_on`、`detail`、`group` 都能在建立時指定；`parent` 指同 track 的任一節點做子步驟，深度不限、不可成環） |
 | `board_add_track` | `{ name, goal?, group?, id? }` | 開一條實驗線；同一個專案的多條線填同一個 `group`。`name` 不分大小寫（空白也算）必須唯一，撞名會被拒並回既有 id；也不能用別的 track 的 id 當名字 |
-| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group?, parent?, kind? }` | 改名、換 track、調順序、換依賴、換分組、改子步驟父節點（`parent: ""` 清除）、改／清 `kind`（`kind: ""` 清除）。`target: "track"` 改專案 group；`target` **必填** |
+| `board_edit` | `{ target, node?, track?, title?, name?, goal?, before?, after?, depends_on?, detail?, group?, parent?, kind? }` | 改名、換 track（有子步驟時整棵子樹跟著走）、調順序、換依賴、換分組、改子步驟父節點（同 track、深度不限、不可成環；`parent: ""` 清除）、改／清 `kind`（`kind: ""` 清除）。`target: "track"` 改專案 group；`target` **必填** |
 | `board_comment` | `{ node, body, author? }` | 在節點留一則留言（plugin ≥ 1.18）。`body` 去頭尾空白、可多行、≤2000 字；`author` ≤40 字、預設 `agent`；`@名字` 會解析成 mention（最多 8 個、轉小寫） |
 | `board_comments` | `{ node, limit? }` | 讀一個節點的全部留言，新到舊（含 id、時間、作者、mentions、完整多行 body）。`limit` 預設 20、夾在 1–120；`board_view { full: true }` 只看得到留言數 |
 | `board_inbox` | `{ mark?, limit? }` | 全板**未讀的 mention 留言**（有任何 `@名字` 且 `agent_read_at` 還是 null），新到舊。`limit` 預設 20、夾在 1–100；`mark: true` 只把這次回傳的標成已讀，超出 limit 的維持未讀 |
-| `board_delete` | `{ node }` 或 `{ track, cascade? }` | 刪節點或整條線（非空的 track 要 `cascade: true`）。每個被刪節點會在歷史留下一筆 `to: "deleted"` 事件（cascade 每個節點各一筆） |
+| `board_delete` | `{ node, cascade? }` 或 `{ track, cascade? }` | 刪節點或整條線；有子步驟的節點、非空的 track 都要 `cascade: true`（節點 cascade 會刪整棵子樹）。每個被刪節點會在歷史留下一筆 `to: "deleted"` 事件（cascade 每個節點各一筆） |
 | `board_attach_image` | `{ node, path, label, alt?, cwd? }` | **把本機的一張圖片掛到節點上**（plugin ≥ 1.15）。`path` 是本機檔案路徑：絕對路徑照用，相對路徑從**這個 Session 的工作目錄**解析（不是 host process 目錄），也可以用絕對 `cwd` 指定基底；`label` 是圖說（≤60 字，例如 `val loss vs step`）；同 bytes 去重、每節點最多 8 張、單檔 4 MiB、只收 PNG/JPEG/GIF/WebP |
 | `board_detach_image` | `{ node, id }` | 移除一張圖的參照（**檔案不會被刪**）。id 從 `board_view { full: true }` 的 `images:` 行或 attach 的回傳取得 |
 
@@ -119,9 +119,8 @@ board_edit { target: "node", node: "t2-2", depends_on: ["t1-2"] }
 - `Error: board_comment "body" is 2001 characters; a comment is at most 2000 characters.` → 留言太長，裁短或把長內容放 `detail`。
 - `Error: board_comment "author" is 41 characters; an author name is at most 40 characters.`
 - `Error: Unknown node "t9-9".` → 先 `board_view` 拿正確節點 id。
-- `Error: "t1-1" has sub-steps and cannot become a sub-step itself.` → 這張卡底下還有子步驟，不能同時當別人的子步驟；先處理它的子步驟。
-- `Error: "t1-1" still has sub-steps: t1-2, t1-3. Delete them first with board_delete { node, … } or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.` → 先刪子步驟，或把子步驟的 `parent` 清掉。
-- `Error: "t1-1" is already a sub-step; only one level of sub-steps is allowed.` → 父節點本身已是子步驟；子步驟只能一層。
+- `Error: "t1-1" still has sub-steps: t1-2, t1-3. Delete them first with board_delete { node, … }, pass "cascade": true to remove the whole subtree, or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.` → 先刪子步驟、整棵子樹 cascade 刪掉，或把子步驟的 `parent` 清掉。
+- `Error: board_edit "parent" would create a loop: t1-3 → t1-2 → t1-3.` → 這個 `parent` 會讓節點變成自己的祖先；改指到別的同 track 節點。
 
 ## 別人可能會在看板上寫字給你（留言與 inbox）
 
@@ -295,7 +294,7 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 7. **`detail` 是累積的深層紀錄，用 `append_detail` 加，不要用 `detail` 整欄覆蓋**（覆蓋是靜默的、救不回來）；只有要把整段筆記重寫/清空時才用 `detail`。
 8. **有結果數據就寫進 `detail`，有趨勢就掛一張圖**：數字 + 條件 + 解讀，然後 `board_attach_image`；不要讓結果只活在 log 檔或對話裡（見「結果數據與視覺化」）。
 9. **三層分工**：數字與條件放 `detail`（≤4000）、趨勢放 `images`、來回討論放留言（≤2000）；`summary`/`next` 仍是一句 ≤280。不要把同一段話貼在三個地方。
-10. **一層子步驟只用 `parent`，不要用 `depends_on` 假裝包含關係**：`depends_on` = 依賴順序；`parent` = 這張卡屬於哪張卡。父節點必須是同一 track 的頂層節點；有子步驟的節點不能再當別人的子步驟。
+10. **子步驟只用 `parent`，不要用 `depends_on` 假裝包含關係**：`depends_on` = 依賴順序；`parent` = 這張卡屬於哪張卡。父節點必須是同一 track 的節點，可以任意遞迴（深度不限）；不可成環，刪除時要 `cascade: true` 才會連同子樹一起刪。
 
 ## 建議流程
 
@@ -331,7 +330,7 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 - GUI：左側欄(工作區清單上方)看板圖示 → 整頁；看板每 3 秒輪詢，所以**你呼叫完工具後使用者不用做任何事**，最多重新整理一次頁面。
 - 你想確認寫進去了：`board_view { full: true }` 會多印 `kind:`、`group`、`depends_on`、`images`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
   依賴一行 `  depends_on: t1-2`、kind 一行 `  kind: sweep`（在 `depends_on` 之後）、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
-  精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會縮排在父節點下面、父節點行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
+  精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會逐層縮排在父節點下面（每層多 2 個空白）、有子節點的行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
 - **狀態歷史（events）沒有工具能讀**：`board_view` 只印一行摘要，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。刪除節點後，該節點舊的事件會被清掉，但會留下一筆 `{ to: "deleted", kind: "removed", summary: "Deleted: <title>" }` 的刪除事件；cascade 刪整條 track 時每個節點各一筆，所以歷史分得出「被刪掉」與「從來沒存在過」。
 - **歷史只留最新 200 筆，而且會講**：一旦超過，寫入工具多一行 `Trimmed: N oldest events (history keeps the newest 200)`，`board_view` 標題下多一行 `History: 200 of 243 events (43 oldest trimmed)`，GUI 歷史區塊底部是「看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉」。看到這行就代表**更早的狀態變化已經不在了**；回答「這張卡什麼時候變紅的」之前不要假設查得到，改從 `detail`／留言找線索。
 - 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
