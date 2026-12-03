@@ -303,7 +303,14 @@ function jsonResponse(body, status = 200) {
   };
 }
 
-/** Render the registered main page against a fixture payload. */
+/**
+ * Render the registered main page against a fixture payload.
+ *
+ * #69: a board now opens folded, so every test that inspects cards has to
+ * open it first. Unless `options.folded` is true, press the header's
+ * `Expand all` control right after the first settle; assertions below stay as
+ * they were and the folded default gets its own test.
+ */
 async function renderBoard(payload, options = {}) {
   const client = loadClient(options.locale);
   const main = client.registrations.find((entry) => entry.meta.name === 'main');
@@ -322,6 +329,17 @@ async function renderBoard(payload, options = {}) {
   try {
     tree = client.renderer.render(client.React.createElement(main.component, {}));
     tree = await client.renderer.settle();
+    if (options.folded !== true) {
+      const dictionary = (client.dicts['exp-board'] && client.dicts['exp-board'][options.locale || 'en']) || {};
+      const expandAll = findAll(
+        tree,
+        (node) => node.type === 'button' && textOf(node) === dictionary.expand_all,
+      )[0];
+      assert.ok(expandAll, 'the board renders the Expand all control');
+      assert.equal(expandAll.props['aria-pressed'], 'true', 'the board opens folded');
+      expandAll.props.onClick();
+      tree = await client.renderer.settle();
+    }
   } catch (error) {
     client.renderer.unmount();
     globalThis.fetch = originalFetch;
@@ -931,6 +949,72 @@ describe('board render', () => {
       assert.equal(labelledStarting(expanded, 'Expand card — ').length, 3);
     } finally {
       board.dispose();
+    }
+  });
+
+  test('the board opens folded, reveals its cards on Expand all, and never persists the fold', async () => {
+    const key = 'exp-board-collapsed-all';
+    const accesses = [];
+    const store = {};
+    const originalStorage = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem(name) {
+        accesses.push(['get', name]);
+        return Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null;
+      },
+      setItem(name, value) {
+        accesses.push(['set', name, String(value)]);
+        store[name] = String(value);
+      },
+      removeItem(name) {
+        accesses.push(['remove', name]);
+        delete store[name];
+      },
+      clear() {
+        accesses.push(['clear']);
+      },
+      key() {
+        return null;
+      },
+    };
+    const board = await renderBoard(fixtureBoard(), { folded: true });
+    try {
+      for (const name of ['Baseline', 'Scaling', 'Archive']) {
+        const card = trackCard(board.tree, name);
+        assert.ok(card, `${name} still renders its card`);
+        assert.ok(textOf(card).includes(name), `${name}'s header is visible while folded`);
+      }
+      const baseline = textOf(trackCard(board.tree, 'Baseline'));
+      assert.match(baseline, /7 nodes hidden/, 'the folded card counts every node, sub-steps included');
+      assert.match(baseline, /3 Done/);
+      assert.match(baseline, /2 Active/);
+      assert.match(baseline, /1 Blocked/);
+      assert.match(baseline, /1 Todo/);
+      assert.match(textOf(trackCard(board.tree, 'Scaling')), /2 nodes hidden/);
+      assert.match(textOf(trackCard(board.tree, 'Archive')), /0 nodes hidden/);
+      assert.equal(
+        labelledStarting(board.tree, 'Expand card — ').length,
+        0,
+        'the folded board paints no card tile',
+      );
+      assert.deepEqual(accesses.filter((entry) => entry[1] === key), [], 'the fold is not read or written on first paint');
+
+      const expandAll = findAll(board.tree, (node) => node.type === 'button' && textOf(node) === 'Expand all')[0];
+      assert.ok(expandAll, 'the header offers Expand all');
+      const expanded = board.click(expandAll);
+      assert.ok(labelledStarting(expanded, 'Expand card — ').length > 0, 'Expand all paints the card tiles');
+      assert.equal(labelled(trackCard(expanded, 'Baseline'), 'Expand card — Tune schedule').length, 1);
+      assert.equal(labelled(trackCard(expanded, 'Baseline'), 'Show all 5 nodes').length, 1);
+      assert.equal(
+        findAll(expanded, (node) => node.type === 'button' && textOf(node) === 'Collapse all').length,
+        1,
+        'the header toggle flips to Collapse all',
+      );
+      assert.deepEqual(accesses.filter((entry) => entry[1] === key), [], 'expanding does not persist the fold either');
+    } finally {
+      board.dispose();
+      if (originalStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = originalStorage;
     }
   });
 });
@@ -2219,6 +2303,201 @@ describe('event log trim notice', () => {
     try {
       const trackPage = openTrackPage(board);
       assert.equal(trimFooter(trackPage), '');
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('action buttons (#70)', () => {
+  const PRIMARY = 'var(--dsw-static-blue-600, #2563eb)';
+  const SECONDARY_BG = 'var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14))';
+  const BORDER = 'var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.12))';
+  const TEXT = 'var(--dsw-alias-label-primary, #1f2328)';
+  const TEXT3 = 'var(--dsw-alias-label-tertiary, #6e7781)';
+
+  function buttonByText(tree, label) {
+    return findAll(tree, (node) => node.type === 'button' && textOf(node).trim() === label)[0];
+  }
+
+  test('Edit / Save / Cancel carry a surface instead of body-copy text', async () => {
+    const board = await renderBoard(boardWithDetail('some detail'));
+    try {
+      const page = openNodePage(board, 'Tune schedule');
+      const edit = buttonByText(page, 'Edit');
+      assert.ok(edit, 'the detail edit button is on the node page');
+      assert.equal(edit.props.style.background, PRIMARY, 'Edit is the primary action');
+      assert.equal(edit.props.style.color, '#fff', 'white on #2563eb is 5.17:1');
+      assert.equal(edit.props.style.border, '1px solid transparent');
+      assert.equal(edit.props.style.fontSize, 13, 'body type, not the old meta size');
+      assert.equal(edit.props.style.lineHeight, 1.2);
+      assert.equal(edit.props.style.minHeight, 28);
+      assert.equal(edit.props.style.padding, '4px 12px');
+      assert.equal(edit.props.style.borderRadius, 6);
+      assert.equal(edit.props.style.cursor, 'pointer');
+
+      const focused = { style: {} };
+      assert.equal(typeof edit.props.onFocus, 'function', 'the focus ring is wired through props');
+      edit.props.onFocus({ target: focused });
+      assert.equal(focused.style.outline, `2px solid ${PRIMARY}`);
+      assert.equal(focused.style.outlineOffset, '2px');
+      edit.props.onBlur({ target: focused });
+      assert.equal(focused.style.outline, '');
+
+      const editing = board.click(edit);
+      const save = buttonByText(editing, 'Save');
+      const cancel = buttonByText(editing, 'Cancel');
+      assert.ok(save, 'Save appears while editing');
+      assert.ok(cancel, 'Cancel appears while editing');
+      assert.equal(save.props.style.background, PRIMARY, 'Save is the primary action');
+      assert.equal(save.props.style.color, '#fff');
+      assert.equal(save.props.style.minHeight, 28);
+
+      assert.equal(cancel.props.style.background, SECONDARY_BG, 'Cancel is a secondary surface, not transparent text');
+      assert.equal(cancel.props.style.color, TEXT);
+      assert.equal(cancel.props.style.border, `1px solid ${BORDER}`);
+      assert.equal(cancel.props.style.minHeight, 28);
+
+      const imagePicker = findAll(
+        editing,
+        (node) => node.type === 'label' && textOf(node).includes('Insert image'),
+      )[0];
+      assert.ok(imagePicker, 'the image picker still renders');
+      assert.equal(imagePicker.props.style.background, SECONDARY_BG);
+      assert.equal(imagePicker.props.style.position, 'relative');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the comment composer uses primary/secondary buttons and a disabled fill', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const page = openNodePage(board, 'Tune schedule');
+      const comment = buttonByText(page, 'Comment');
+      const mention = buttonByText(page, '@agent');
+      assert.ok(comment, 'the comment composer posts with a Comment button');
+      assert.ok(mention, 'the composer inserts mentions');
+      assert.equal(comment.props.disabled, true, 'an empty draft keeps the button disabled');
+      assert.equal(comment.props.style.background, PRIMARY, 'Comment always carries the primary fill');
+      assert.equal(comment.props.style.color, TEXT3, 'a disabled primary keeps its fill and loses its label colour');
+      assert.equal(comment.props.style.cursor, 'default');
+      assert.equal(comment.props.style.opacity, 1);
+      assert.equal(mention.props.style.background, SECONDARY_BG);
+      assert.equal(mention.props.style.border, `1px solid ${BORDER}`);
+      assert.equal(mention.props.style.fontFamily.includes('monospace'), true);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the create-card form uses a primary Create and a secondary Cancel', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = board.click(labelled(board.tree, 'Open track page — Baseline')[0]);
+      const add = findAll(trackPage, (node) => node.type === 'button' && textOf(node).includes('Add a card'))[0];
+      assert.ok(add, 'the track page offers Add a card');
+      const form = board.click(add);
+      const create = buttonByText(form, 'Create');
+      const cancel = buttonByText(form, 'Cancel');
+      assert.ok(create, 'the form has a Create button');
+      assert.ok(cancel, 'the form has a Cancel button');
+      assert.equal(create.props.style.background, PRIMARY);
+      assert.equal(create.props.style.color, TEXT3, 'Create starts disabled on an empty title');
+      assert.equal(create.props.style.cursor, 'default');
+      assert.equal(create.props.style.minHeight, 28);
+      assert.equal(cancel.props.style.background, SECONDARY_BG);
+      assert.equal(cancel.props.style.border, `1px solid ${BORDER}`);
+      assert.equal(cancel.props.style.minHeight, 28);
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('back history (#72)', () => {
+  const DETAIL = 'tried LR 1e-4\nval loss 0.42\nnext: warm restart';
+  const BACK = 'Back to the previous page';
+
+  function chip(tree, title) {
+    return findAll(tree, (node) => node.type === 'button' && node.props.title === `Open node page — ${title}`)[0];
+  }
+
+  function crumb(tree, label) {
+    return findAll(tree, (node) => node.type === 'button' && node.props.title === label)[0];
+  }
+
+  test('board -> node -> chip jump -> Back lands on the first node', async () => {
+    const board = await renderBoard(boardWithDetail(DETAIL));
+    try {
+      const first = openNodePage(board, 'Tune schedule');
+      assert.ok(detailBox(first, DETAIL), 'the first node page carries its detail');
+
+      const jump = chip(first, 'Write report');
+      assert.ok(jump, 'the node page links a card that depends on it');
+      const second = board.click(jump);
+      assert.equal(detailBox(second, DETAIL), undefined, 'the chip jump replaced the page');
+      assert.equal(labelled(second, BACK).length, 1, 'Back stays on the node page');
+
+      const returned = board.click(labelled(second, BACK)[0]);
+      assert.ok(detailBox(returned, DETAIL), 'Back returns to the previous node, not the old track jump');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('board -> track -> Back lands on the board', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = board.click(labelled(board.tree, 'Open track page — Baseline')[0]);
+      assert.equal(labelled(trackPage, BACK).length, 1);
+      const returned = board.click(labelled(trackPage, BACK)[0]);
+      assert.equal(labelled(returned, BACK).length, 0, 'the board is the floor');
+      assert.ok(trackCard(returned, 'Baseline'), 'the board page is rendered again');
+      assert.match(textOf(returned), /Fixture board/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('Back skips a target that left the board while the reader was deeper', async () => {
+    const board = await renderBoard(boardWithDetail(DETAIL));
+    try {
+      const first = openNodePage(board, 'Tune schedule');
+      const second = board.click(chip(first, 'Write report'));
+      assert.equal(labelled(second, BACK).length, 1);
+
+      const deleted = fixtureBoard();
+      deleted.board.tracks[0].nodes = deleted.board.tracks[0].nodes.filter(
+        (each) => each.id !== 't1-4' && each.id !== 't1-4a' && each.id !== 't1-4b',
+      );
+      board.setPayload(deleted);
+      const refreshed = await board.refresh();
+      assert.equal(labelled(refreshed, BACK).length, 1, 'the reader stays on the surviving node');
+
+      const returned = board.click(labelled(refreshed, BACK)[0]);
+      assert.equal(labelled(returned, BACK).length, 1, 'Back is still offered one level up');
+      assert.ok(labelledStarting(returned, 'Open node page — ').length > 0, 'Back lands on the track page');
+      assert.equal(detailBox(returned, DETAIL), undefined, 'the deleted node page is skipped, not restored');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a breadcrumb jump truncates the branch Back can walk', async () => {
+    const board = await renderBoard(boardWithDetail(DETAIL));
+    try {
+      const first = openNodePage(board, 'Tune schedule');
+      const second = board.click(chip(first, 'Write report'));
+
+      const trackCrumb = crumb(second, 'Baseline');
+      assert.ok(trackCrumb, 'the node page breadcrumb links its track');
+      const trackPage = board.click(trackCrumb);
+      assert.equal(labelled(trackPage, BACK).length, 1);
+
+      const returned = board.click(labelled(trackPage, BACK)[0]);
+      assert.equal(labelled(returned, BACK).length, 0, 'Back from the crumb target stops at the board');
+      assert.ok(trackCard(returned, 'Baseline'), 'the old node branch was truncated');
     } finally {
       board.dispose();
     }
