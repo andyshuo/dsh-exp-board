@@ -47,6 +47,13 @@ window.__ModuleLoader__.load({
     /** Horizontal space between two level columns, wide enough to route edges. */
     const COLUMN_GAP = 44;
     const MINI_COLUMN_WIDTH = 240;
+    /**
+     * Extra width a nested chain column gets per level. A child card loses 12px
+     * to its own indent plus 20px to its horizontal padding, so the root column
+     * grows by the same 32px per level: the deepest card keeps a readable
+     * content width instead of squeezing to `Great-grand…` (#67 review).
+     */
+    const MINI_CHAIN_STEP = 32;
     /** Horizontal space between two cards of the track map. */
     const MINI_COLUMN_GAP = 30;
     /** Vertical room between two levels: the edge bus needs to fit in it. */
@@ -190,7 +197,6 @@ window.__ModuleLoader__.load({
         board_title_default: 'Research Tracks',
         node_one: '{n} node',
         node_count: '{n} nodes',
-        sub_steps: 'Sub-steps ({n})',
         sub_steps_one: '+1 sub-step',
         sub_steps_count: '+{n} sub-steps',
         parent_of: 'Parent: {title}',
@@ -210,7 +216,6 @@ window.__ModuleLoader__.load({
         error_timeout: 'The board request timed out',
         no_summary: 'No summary yet.',
         no_next: 'No next step recorded.',
-        depends_on: 'Depends on {ids}',
         untitled_track: '(untitled track)',
         untitled_node: '(untitled node)',
         crumb_board: 'Board',
@@ -228,7 +233,6 @@ window.__ModuleLoader__.load({
         open_detail: 'Open node page',
         detail_heading: 'Detail',
         detail_empty: 'No detail recorded yet — the agent fills this with board_update { detail }.',
-        detail_badge: 'detail',
         detail_chars: '{n} / 4000 characters',
         nodes_heading: 'Nodes',
         track_one: '1 track',
@@ -353,7 +357,6 @@ window.__ModuleLoader__.load({
         board_title_default: '研究進度',
         node_one: '{n} 個節點',
         node_count: '{n} 個節點',
-        sub_steps: '子步驟 ({n})',
         sub_steps_one: '+1 子步驟',
         sub_steps_count: '+{n} 子步驟',
         parent_of: '承接自:{title}',
@@ -372,7 +375,6 @@ window.__ModuleLoader__.load({
         error_timeout: '看板請求逾時',
         no_summary: '尚無摘要。',
         no_next: '尚未記錄下一步。',
-        depends_on: '依賴 {ids}',
         untitled_track: '（未命名 track）',
         untitled_node: '（未命名節點）',
         crumb_board: '看板',
@@ -391,7 +393,6 @@ window.__ModuleLoader__.load({
         open_detail: '開啟節點頁',
         detail_heading: '詳細內容',
         detail_empty: '這個節點還沒有詳細內容 — agent 會用 board_update { detail } 補上。',
-        detail_badge: '詳細',
         detail_chars: '{n} / 4000 字元',
         nodes_heading: '節點',
         track_one: '1 條線',
@@ -551,7 +552,11 @@ window.__ModuleLoader__.load({
       return STATUSES.indexOf(status) >= 0 ? status : 'todo';
     }
 
-    /** Solid fill for the three actionable states, a quiet chip for todo. */
+    /**
+     * Status colours for the legend dots (the only caller: node cards draw a
+     * colour bar plus the status word, and kind/status chips have their own
+     * tint branches). Kept as the one place the four status colours live.
+     */
     function statusStyle(status) {
       if (status === 'done') return { background: T.green, borderColor: T.green, color: T.onSolid };
       if (status === 'active') return { background: T.blue, borderColor: T.blue, color: T.onSolid };
@@ -1432,7 +1437,11 @@ window.__ModuleLoader__.load({
           // sub-step and detail controls, and the title below is the keyboard-
           // reachable control that opens the page (a click anywhere still does).
           role: 'group',
-          'aria-label': interactive ? openLabel : undefined,
+          // A group always carries a name: the open action while the card is
+          // interactive, the node title on a page whose root card is plain
+          // content (the node page). The aria-controls target below exists only
+          // while expanded, so it is omitted otherwise.
+          'aria-label': interactive ? openLabel : title,
           onClick: interactive ? activate : undefined,
           style: {
             boxSizing: 'border-box',
@@ -1591,7 +1600,7 @@ window.__ModuleLoader__.load({
                   'data-substeps-toggle': nodeId,
                   'data-substeps-count': nodeId,
                   'aria-expanded': expanded ? 'true' : 'false',
-                  'aria-controls': `substeps-${nodeId}`,
+                  'aria-controls': expanded ? `substeps-${nodeId}` : undefined,
                   'aria-label': toggleLabel,
                   title: toggleLabel,
                   onClick: toggleChildren,
@@ -2808,6 +2817,18 @@ window.__ModuleLoader__.load({
       const openNode = (node) => {
         if (props.onOpenNode) props.onOpenNode(text(node.id));
       };
+      // How many nested levels a root's card draws when expanded. The root
+      // column widens with it so the deepest card keeps its text readable.
+      const chainDepthOf = (entry) => {
+        let deepest = 0;
+        const visit = (each, level) => {
+          if (!each) return;
+          deepest = Math.max(deepest, level);
+          list(each.children).forEach((child) => visit(child, level + 1));
+        };
+        visit(entry, 0);
+        return deepest;
+      };
       const renderRow = (column) =>
         h(
           'div',
@@ -2827,12 +2848,17 @@ window.__ModuleLoader__.load({
             const nodeId = text(node.id);
             const tileKey = keys[offset] || nodeId || `node-${offset}`;
             const entry = treeIndex.get(nodeId);
+            const chainDepth = chainDepthOf(entry);
             return h(
               'div',
               {
                 key: `mini-node-${tileKey}`,
                 className: `${PREFIX}-mini-node`,
-                style: { width: MINI_COLUMN_WIDTH, flex: '0 0 auto' },
+                'data-chain-depth': String(chainDepth),
+                style: {
+                  width: MINI_COLUMN_WIDTH + chainDepth * MINI_CHAIN_STEP,
+                  flex: '0 0 auto',
+                },
               },
               h(NodeView, {
                 t,
@@ -2973,7 +2999,9 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { style: { padding: '2px 3px' } },
+          // A chain deeper than the viewport can hold scrolls sideways instead
+          // of clipping; ordinary maps keep their width and never scroll.
+          { style: { padding: '2px 3px', overflowX: 'auto' } },
           h(
             'div',
             {
@@ -3593,8 +3621,6 @@ window.__ModuleLoader__.load({
       const now = props.now;
       const status = normalizeStatus(node.status);
       const nodeId = text(node.id);
-      const title = text(node.title) || nodeId || t('untitled_node');
-      const summary = text(node.summary);
       const next = text(node.next);
       const detail = text(node.detail);
       const serverImages = list(node.images)

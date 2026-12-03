@@ -1680,3 +1680,72 @@ style cases fail. All were restored to green.
 baseline is **298 pass / 0 fail**, and with #69's partial folded default but before the test migration the
 same suite was **288 pass / 10 fail**; after this branch **313 pass / 0 fail** (10 migrated contract cases,
 5 new output/behaviour cases in `contract.test.js`, 7 in the new `detail-links.test.js`).
+
+## v1.21: one recursive `NodeView` renders every node layer (#67, 2026-12-03)
+
+Issue #67, rebased on `7324b31` (the recursive host from #74 and the folded board / action buttons / back
+stack / inline links from #88). Client-only: no host, data-model or `package.json` change. This section
+supersedes the earlier `topLevelOf` / `subStepsOf` / `NodeRow` / `SubStepRow` account for what the client
+draws.
+
+**One component, any depth.** The same node used to be drawn by four hand-built markups (board tile
+`NodePill`, read panel `NodePeek`, track-map card, node-page rows), so the field set drifted by layer.
+`NodeView({ node, depth, expanded, scale, ... })` now draws the node itself and, when expanded, calls
+itself for every child at `depth + 1`. `nodeForest(nodes)` turns a track's `parent` links into a forest at
+any depth (a missing/self/cyclic parent becomes a root) and `indexForest` finds one node's subtree. No layer
+branches on `depth === 0`. The field set and order are fixed at every level: status colour bar + localized
+status word → kind badge (only when the node has a kind) → id → title → summary (`no_summary` when empty) →
+the `+N sub-steps` toggle → relative time. A card keeps title/summary on one line with ellipsis; a page
+passes `wrap` so the same fields wrap. Every surface mounts it: board tile, read panel, track map, single-root
+track row, node-page title area and every nested sub-step. `NodeRow`, `SubStepRow`, `SubStepPanel`,
+`SubStepArticle`, `statusPill`, `topLevelOf`, `subStepsOf` and the unused tile/pulse CSS are gone.
+
+**Depth is presentation only.** Even levels use `T.bg`, odd levels `T.sunken`; padding shrinks
+`12/10/8px`, radius `8/7/6px`, and every nested card gets a 12px left indent inside its parent. Every level
+keeps a `1px solid T.border` card, so card-in-card stays countable.
+
+**Deep chains stay readable in the track map.** The mini-map column was a fixed 240px, so at depth 3+ a
+nested chain squeezed its title to `Great-grand…`. The map now computes each root's chain depth and widens
+that column by `MINI_CHAIN_STEP = 32px` per nested level (`240 + 32 × depth`): a child costs 12px of indent
+plus 20px of horizontal padding, so the deepest card keeps 208px of content at any depth. The map wrapper
+also allows `overflowX: auto`, so a chain wider than the page scrolls sideways instead of clipping. Other
+surfaces keep their existing widths; the node page is full-width.
+
+**Accessibility.** A card is a named `role="group"`: an interactive card names the open action
+(`Open node page — {title}`), and the plain node-page root names the node title, so no group is unnamed. The
+`+N sub-steps` control keeps `aria-expanded` and now emits `aria-controls` only while the referenced
+`substeps-<id>` container is rendered (it is omitted while collapsed).
+
+**Kind filter semantics (unchanged by this pass, now written down).** The track page filters its forest
+roots; a matching root still carries its whole subtree. The node page filters that node's direct sub-steps.
+The chosen kind survives a trip between the two pages (a kind absent at the current layer falls back to All
+without losing the stored choice) and is view state only — it is never written to the board.
+
+**#88 features keep working with the unified card.** `NodePeek` and `NodePage` still render `detail` through
+`renderRichDetail`, so kind badges, pipe tables, fenced code, inline code and #68 http(s) links render on the
+node page and in the read panel; the board still opens folded. The six-level node-page capture below shows
+all of them in one screen.
+
+**Locale.** The six now-unreachable keys from the removed row components are deleted from both dictionaries:
+`sub_steps`, `depends_on`, `detail_badge` each in `en` and `zh`. Live keys such as `sub_steps_one`,
+`sub_steps_count`, `expand_sub_steps` and `collapse_sub_steps` stay; the in-module dictionaries still have
+identical key sets.
+
+**Tests.** `node --check client.js` → exit 0. `node --test` on Node v26.3.0 after the rebase → **331 pass, 0
+fail** (325 on `main` `7324b31` + 6 client cases in the `one recursive NodeView, any depth` suite). New cases
+pin the four-level field/status/kind parity and cross-page class/text equality, expanding/collapsing one
+subtree, the kind filter surviving the trip, and the two review fixes: a six-level chain's map column is
+`240 + 5 × 32` with all six levels rendered, and every card group is named (including the plain node-page
+root). Red→green: rendering `kindTag` only at `depth 0` → 2 cases fail; a fixed 240px map column → the
+six-level case fails; dropping the fixed card's `aria-label` → the group-name case fails; always emitting
+`aria-controls` → the collapsed-toggle case fails. All restored to green.
+
+**Visual evidence.** `docs/evidence/node-view-{board,track,node}-{before,after}.png`, the same six-level
+fixture rendered from the real `client.js` for `origin/main` `7324b31` and for this branch, with the
+committed stub React into static HTML and screenshotted in headless Chrome at a 900px logical width (light
+theme, 2×). Before is the main client: the board draws the six tiles as solid status fills, the track map
+splits the chain into six flat tiles because only a node whose parent is itself a sub-step is demoted, and
+the node page shows only one level of sub-step rows. After is the branch: board tiles are NodeView cards,
+the track map nests the six-level chain inside the root at a 400px column with titles and summaries intact,
+and the node page nests all six levels at 900px with the detail block (link, inline code, fenced block)
+still below. `docs/evidence/node-view-nested-after.png` crops depths 2–6 of that node page.

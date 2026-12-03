@@ -787,7 +787,11 @@ describe('board render', () => {
       assert.ok(caret, 'the parent card carries the sub-step control');
       assert.match(caret.props['aria-label'], /^\+2 sub-steps — Expand sub-steps — Tune schedule$/u);
       assert.equal(caret.props['aria-expanded'], 'false');
-      assert.equal(caret.props['aria-controls'], 'substeps-t1-4');
+      assert.equal(
+        caret.props['aria-controls'],
+        undefined,
+        'a collapsed toggle does not point at a container that is not rendered',
+      );
       assert.equal(
         findAll(card, (element) => element.props && element.props['data-substeps-toggle'] === 't1-3').length,
         0,
@@ -819,6 +823,7 @@ describe('board render', () => {
         (element) => element.props && element.props['data-substeps-toggle'] === 't1-4',
       )[0];
       assert.equal(openedCaret.props['aria-expanded'], 'true');
+      assert.equal(openedCaret.props['aria-controls'], 'substeps-t1-4', 'expanded points at the rendered list');
       assert.match(openedCaret.props['aria-label'], /^\+2 sub-steps — Collapse sub-steps — Tune schedule$/u);
 
       const childPage = board.click(rows[0]);
@@ -1121,7 +1126,7 @@ describe('kind badges and the track kind filter', () => {
   test('every kind badge clears 4.5:1 on its card', async () => {
     // The same eight kinds on two mounts: the board overview cards and the
     // track map. Both are light NodeView cards now, so the badge always takes
-    // its opaque tint branch; the ratio is measured against white.
+    // its opaque tint branch; the ratio is measured against that tint.
     const payload = fixtureBoard();
     const kinds = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
     const statuses = ['done', 'active', 'blocked', 'todo'];
@@ -2759,6 +2764,67 @@ describe('one recursive NodeView, any depth', () => {
         ),
         ['t1-4a', 't1-4b'],
       );
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a six-level chain keeps its map column readable and renders every level', async () => {
+    // A second root keeps the track page on the map (one root would take the
+    // single-row layout instead).
+    const payload = treeBoard();
+    const nodes = payload.board.tracks[0].nodes;
+    nodes.push(node('t1-5', 'Level five', 'active', { parent: 't1-4', kind: 'run', summary: 'Five summary' }));
+    nodes.push(node('t1-6', 'Level six', 'todo', { parent: 't1-5', kind: 'decision', summary: 'Six summary' }));
+    nodes.push(node('t1-7', 'Side check', 'done', { kind: 'eval', summary: 'Second root' }));
+
+    const board = await renderBoard(payload);
+    try {
+      let tree = openTrack(board, 'Nested');
+      const tiles = findAll(
+        tree,
+        (element) =>
+          element.props &&
+          typeof element.props.className === 'string' &&
+          element.props.className.endsWith('-mini-node'),
+      );
+      const chain = tiles.filter((tile) => tile.props['data-chain-depth'] === '5')[0];
+      assert.ok(chain, 'the six-level root is on the map');
+      // Every nested level costs the card 12px indent + 20px padding, so the
+      // column grows by the same 32px per level: depth six keeps 208px of text.
+      assert.equal(chain.props.style.width, 240 + 5 * 32);
+      const side = tiles.filter((tile) => tile.props['data-chain-depth'] === '0')[0];
+      assert.ok(side, 'a flat root keeps the plain column width');
+      assert.equal(side.props.style.width, 240);
+
+      // Expanding the chain level by level reaches depth six.
+      for (const id of ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5']) {
+        tree = board.click(toggleOf(tree, id));
+      }
+      assert.deepEqual(
+        nodeViews(tree).map((view) => view.props['data-node-view']),
+        ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5', 't1-6', 't1-7'],
+      );
+      const deepest = nodeViews(tree).filter((view) => view.props['data-node-view'] === 't1-6')[0];
+      assert.equal(deepest.props.style.marginLeft, 12, 'each level still indents one step inside its parent');
+      assert.equal(deepest.props['data-depth'], '5');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('every card group is named, including the plain node-page root', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const nodePage = board.click(labelled(openTrack(board, 'Nested'), 'Open node page — Root')[0]);
+      const root = nodeViews(nodePage).filter((view) => view.props['data-node-view'] === 't1-1')[0];
+      assert.equal(root.props.role, 'group');
+      assert.equal(root.props['aria-label'], 'Root', 'the page root names itself with the node title');
+
+      const nested = board.click(toggleOf(nodePage, 't1-2'));
+      const grandchild = nodeViews(nested).filter((view) => view.props['data-node-view'] === 't1-3')[0];
+      assert.equal(grandchild.props.role, 'group');
+      assert.equal(grandchild.props['aria-label'], 'Open node page — Grandchild');
     } finally {
       board.dispose();
     }
