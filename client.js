@@ -215,6 +215,7 @@ window.__ModuleLoader__.load({
         untitled_node: '(untitled node)',
         crumb_board: 'Board',
         back: 'Back',
+        back_previous: 'Back to the previous page',
         open_track: 'Open track page — {name}',
         open_node: 'Open node page — {title}',
         branch_map: 'Dependency map',
@@ -376,6 +377,8 @@ window.__ModuleLoader__.load({
         untitled_node: '（未命名節點）',
         crumb_board: '看板',
         back: '返回',
+        // WCAG 2.5.3: the accessible name must contain the visible label
+        back_previous: '返回上一頁',
         open_track: '開啟 track 頁面 — {name}',
         open_node: '開啟節點頁面 — {title}',
         branch_map: '依賴關係圖',
@@ -1267,6 +1270,64 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * #70: the one shape for buttons that live inside a page. `quiet` stays
+     * header chrome; `secondary` and `primary` carry a surface so Edit / Save
+     * / Cancel never read as body copy. A disabled
+     * button keeps its fill and border and only loses its label colour.
+     */
+    function actionButton(kind, disabled) {
+      const variant = kind === 'primary' || kind === 'secondary' ? kind : 'quiet';
+      const style = {
+        font: 'inherit',
+        fontSize: fs('body'),
+        lineHeight: 1.2,
+        minHeight: 28,
+        padding: '4px 12px',
+        borderRadius: 6,
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      };
+      if (variant === 'primary') {
+        style.background = 'var(--dsw-static-blue-600, #2563eb)';
+        style.color = '#fff';
+        style.border = '1px solid transparent';
+      } else if (variant === 'secondary') {
+        style.background = T.sunken;
+        style.color = T.text;
+        style.border = `1px solid ${T.border}`;
+      } else {
+        style.background = 'transparent';
+        style.color = T.text2;
+        style.border = `1px solid ${T.border}`;
+      }
+      if (disabled) {
+        style.color = T.text3;
+        style.cursor = 'default';
+        style.opacity = 1;
+      }
+      return style;
+    }
+
+    /**
+     * #70: the focus-visible ring for actionButton, carried as element props
+     * because the renderer has no stylesheet.
+     */
+    const ACTION_FOCUS = {
+      onFocus: (event) => {
+        const element = event && event.target;
+        if (!element || !element.style) return;
+        element.style.outline = '2px solid var(--dsw-static-blue-600, #2563eb)';
+        element.style.outlineOffset = '2px';
+      },
+      onBlur: (event) => {
+        const element = event && event.target;
+        if (!element || !element.style) return;
+        element.style.outline = '';
+        element.style.outlineOffset = '';
+      },
+    };
+
     function metaLabelStyle() {
       return { fontSize: fs('meta'), letterSpacing: '0.05em', textTransform: 'uppercase', color: T.text2 };
     }
@@ -2017,14 +2078,8 @@ window.__ModuleLoader__.load({
               type: 'button',
               onClick: () => void submit(),
               disabled: creating || title.trim() === '',
-              style: {
-                ...buttonStyle(false),
-                borderColor: T.text2,
-                color: T.text,
-                fontWeight: 600,
-                opacity: creating ? 0.55 : 1,
-                cursor: creating ? 'default' : 'pointer',
-              },
+              style: { ...actionButton('primary', creating || title.trim() === ''), fontWeight: 600 },
+              ...ACTION_FOCUS,
             },
             creating ? t('creating') : t('create'),
           ),
@@ -2033,7 +2088,8 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               onClick: cancel,
-              style: buttonStyle(false),
+              style: actionButton('secondary'),
+              ...ACTION_FOCUS,
             },
             t('cancel'),
           ),
@@ -3504,6 +3560,68 @@ window.__ModuleLoader__.load({
       const inlinePattern = /`([^`\n]+)`/g;
       const imagePattern = /!\[([^\]]*)\]\(asset:([0-9a-f]{16})\)/g;
 
+      // #68: inline links. Only http(s) becomes an anchor; every other scheme
+      // (javascript:, data:, file:, protocol-relative //host and relative
+      // paths) stays literal text. Fences never reach this function and inline
+      // code is split out first, so code is never linkified.
+      const linkStyle = {
+        color: 'var(--dsw-static-blue-600, #2563eb)',
+        textDecoration: 'underline',
+        wordBreak: 'break-all',
+        cursor: 'pointer',
+      };
+      const linkPattern = /\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s]+)/gi;
+      const isWebLink = (url) => /^https?:\/\//i.test(text(url));
+      const anchor = (url, label, key) =>
+        h(
+          'a',
+          {
+            key,
+            href: url,
+            target: '_blank',
+            rel: 'noreferrer noopener',
+            style: linkStyle,
+          },
+          label,
+        );
+      // Linkify one text run: `[label](url)` and bare URLs, with a trailing
+      // `.`/`,`/`)` left as text. An image marker is left alone for the image
+      // pass, so `![alt](url)` never turns into an anchor.
+      const linkParts = (chunk, keyPrefix) => {
+        const parts = [];
+        let cursor = 0;
+        let links = 0;
+        linkPattern.lastIndex = 0;
+        let match = linkPattern.exec(chunk);
+        while (match) {
+          const markdown = match[1] !== undefined;
+          if (markdown && match.index > 0 && chunk[match.index - 1] === '!') {
+            if (match.index - 1 > cursor) parts.push(chunk.slice(cursor, match.index - 1));
+            parts.push(chunk.slice(match.index - 1, match.index + match[0].length));
+            cursor = match.index + match[0].length;
+            match = linkPattern.exec(chunk);
+            continue;
+          }
+          if (match.index > cursor) parts.push(chunk.slice(cursor, match.index));
+          if (markdown) {
+            if (isWebLink(match[2])) parts.push(anchor(match[2], match[1], `${keyPrefix}-link-${links}`));
+            else parts.push(match[0]);
+            cursor = match.index + match[0].length;
+          } else {
+            const raw = match[3];
+            const url = raw.replace(/[.,)]+$/u, '');
+            parts.push(anchor(url, url, `${keyPrefix}-link-${links}`));
+            const tail = raw.slice(url.length);
+            if (tail) parts.push(tail);
+            cursor = match.index + match[0].length;
+          }
+          links += 1;
+          match = linkPattern.exec(chunk);
+        }
+        if (cursor < chunk.length) parts.push(chunk.slice(cursor));
+        return parts;
+      };
+
       // Paired backticks on one line become <code>; everything else is text.
       // Shared by the plain chunks and by table cells, so a cell reads like the
       // rest of the detail.
@@ -3513,7 +3631,9 @@ window.__ModuleLoader__.load({
         inlinePattern.lastIndex = 0;
         let match = inlinePattern.exec(chunk);
         while (match) {
-          if (match.index > cursor) parts.push(chunk.slice(cursor, match.index));
+          if (match.index > cursor) {
+            linkParts(chunk.slice(cursor, match.index), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
+          }
           parts.push(
             h(
               'code',
@@ -3533,7 +3653,9 @@ window.__ModuleLoader__.load({
           cursor = match.index + match[0].length;
           match = inlinePattern.exec(chunk);
         }
-        if (cursor < chunk.length) parts.push(chunk.slice(cursor));
+        if (cursor < chunk.length) {
+          linkParts(chunk.slice(cursor), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
+        }
         return parts;
       };
 
@@ -4258,7 +4380,7 @@ window.__ModuleLoader__.load({
             !editingDetail && nodeId
               ? h(
                   'button',
-                  { type: 'button', onClick: startEdit, title: t('edit_detail'), style: buttonStyle(false) },
+                  { type: 'button', onClick: startEdit, title: t('edit_detail'), style: actionButton('primary'), ...ACTION_FOCUS },
                   t('edit_detail'),
                 )
               : null,
@@ -4269,18 +4391,16 @@ window.__ModuleLoader__.load({
                 {},
                 h(
                   'div',
-                  { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 5 } },
+                  { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 5 } },
                   h(
                     'label',
                     {
                       title: t('insert_image'),
                       style: {
-                        ...buttonStyle(false),
+                        ...actionButton('secondary', uploadingImages),
                         position: 'relative',
                         display: 'inline-flex',
                         alignItems: 'center',
-                        opacity: uploadingImages ? 0.55 : 1,
-                        cursor: uploadingImages ? 'default' : 'pointer',
                       },
                     },
                     uploadingImages ? t('image_uploading') : t('insert_image'),
@@ -4371,22 +4491,23 @@ window.__ModuleLoader__.load({
                 }),
                 h(
                   'div',
-                  { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 5 } },
+                  { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 5 } },
                   h(
                     'button',
                     {
                       type: 'button',
                       onClick: () => void saveDetail(),
                       disabled: savingDetail,
-                      style: {
-                        ...buttonStyle(false),
-                        opacity: savingDetail ? 0.55 : 1,
-                        cursor: savingDetail ? 'default' : 'pointer',
-                      },
+                      style: actionButton('primary', savingDetail),
+                      ...ACTION_FOCUS,
                     },
                     t('save'),
                   ),
-                  h('button', { type: 'button', onClick: cancelEdit, style: buttonStyle(false) }, t('cancel')),
+                  h(
+                    'button',
+                    { type: 'button', onClick: cancelEdit, style: actionButton('secondary'), ...ACTION_FOCUS },
+                    t('cancel'),
+                  ),
                 ),
                 h('div', { style: { fontSize: fs('meta'), color: T.text3, marginTop: 3 } }, t('detail_hint')),
                 detailError
@@ -4526,14 +4647,15 @@ window.__ModuleLoader__.load({
             }),
             h(
               'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, flexWrap: 'wrap' } },
+              { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 5, flexWrap: 'wrap' } },
               h(
                 'button',
                 {
                   type: 'button',
                   onClick: insertMention,
                   title: t('mention_agent'),
-                  style: { ...buttonStyle(false), fontFamily: MONO },
+                  style: { ...actionButton('secondary'), fontFamily: MONO },
+                  ...ACTION_FOCUS,
                 },
                 t('mention_agent'),
               ),
@@ -4544,11 +4666,8 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   onClick: () => void postComment(),
                   disabled: postingComment || commentDraft.trim() === '',
-                  style: {
-                    ...buttonStyle(false),
-                    opacity: postingComment || commentDraft.trim() === '' ? 0.55 : 1,
-                    cursor: postingComment || commentDraft.trim() === '' ? 'default' : 'pointer',
-                  },
+                  style: actionButton('primary', postingComment || commentDraft.trim() === ''),
+                  ...ACTION_FOCUS,
                 },
                 t('post_comment'),
               ),
@@ -4909,7 +5028,10 @@ window.__ModuleLoader__.load({
         setDensity(index);
         writeDensity(index);
       };
-      const [collapsedAll, setCollapsedAll] = React.useState(false);
+      // #69: a board opens folded — every track is a header + tallies until
+      // the reader opens it. Nothing about that is remembered across visits,
+      // so the next reader (or the same one tomorrow) always starts here.
+      const [collapsedAll, setCollapsedAll] = React.useState(true);
       const [collapsedMap, setCollapsedMap] = React.useState({});
       // Project headings are folded independently of the track cards inside
       // them; the state is keyed by the group label ('' is "Ungrouped").
@@ -4920,26 +5042,6 @@ window.__ModuleLoader__.load({
       const [notifyOpen, setNotifyOpen] = React.useState(false);
       const [notifySaving, setNotifySaving] = React.useState(false);
       const [notifyError, setNotifyError] = React.useState('');
-      const autoCollapsed = React.useRef(false);
-
-      // A big board should fit one screen without shrinking the type: on the
-      // first look every track starts folded to its header + tallies, and an
-      // explicit "expand/collapse all" choice is remembered.
-      React.useEffect(() => {
-        if (autoCollapsed.current || !payload) return;
-        autoCollapsed.current = true;
-        let stored = '';
-        try {
-          if (typeof localStorage !== 'undefined' && localStorage) {
-            stored = localStorage.getItem('exp-board-collapsed-all') || '';
-          }
-        } catch (error) {
-          stored = '';
-        }
-        if (stored) return;
-        if (tracksOf(boardOf(payload)).length < 5) return;
-        setCollapsedAll(true);
-      }, [payload]);
       const payloadRef = React.useRef(null);
       const loadRef = React.useRef(null);
       const now = useNow(CLOCK_MS);
@@ -5146,16 +5248,66 @@ window.__ModuleLoader__.load({
           .finally(() => setNotifySaving(false));
       };
 
-      const openBoard = () => setView({ kind: 'board' });
-      const openTrack = (trackId) => setView({ kind: 'track', trackId: text(trackId) });
+      // #72: Back is a real history, not a rule. Every jump records the page
+      // it left behind, so a board -> node jump returns to the board and a
+      // chip jump between nodes returns to the previous node. The board is
+      // the floor; a breadcrumb jump truncates the recorded branch.
+      const viewStack = React.useRef([]);
+      const entryFromView = (next) => {
+        if (next.kind === 'node') {
+          return { view: 'node', trackId: text(next.trackId), nodeId: text(next.nodeId) };
+        }
+        if (next.kind === 'track') return { view: 'track', trackId: text(next.trackId) };
+        return { view: 'board' };
+      };
+      const sameEntry = (left, right) =>
+        Boolean(left) &&
+        Boolean(right) &&
+        left.view === right.view &&
+        text(left.trackId) === text(right.trackId) &&
+        text(left.nodeId) === text(right.nodeId);
+      const navigate = (next, truncated) => {
+        if (truncated) {
+          viewStack.current = truncated.slice();
+        } else {
+          const current = entryFromView(view);
+          const stack = viewStack.current;
+          if (!sameEntry(stack[stack.length - 1], current)) stack.push(current);
+        }
+        setView(next);
+      };
+      const openBoard = () => navigate({ kind: 'board' }, []);
+      const openTrack = (trackId) => navigate({ kind: 'track', trackId: text(trackId) });
+      const openTrackCrumb = (trackId) =>
+        navigate({ kind: 'track', trackId: text(trackId) }, [{ view: 'board' }]);
       const openNode = (nodeId) => {
         const wanted = text(nodeId);
         const entry = findNode(tracks, wanted);
-        setView({ kind: 'node', nodeId: wanted, trackId: entry ? text(entry.track.id) : text(view.trackId) });
+        navigate({ kind: 'node', nodeId: wanted, trackId: entry ? text(entry.track.id) : text(view.trackId) });
       };
       const goBack = () => {
-        if (atNode && breadcrumbTrack) setView({ kind: 'track', trackId: text(breadcrumbTrack.id) });
-        else setView({ kind: 'board' });
+        const stack = viewStack.current;
+        while (stack.length > 0) {
+          const target = stack.pop();
+          if (target.view === 'board') {
+            setView({ kind: 'board' });
+            return;
+          }
+          if (target.view === 'track') {
+            const track = tracks.filter((entry) => text(entry.id) === text(target.trackId))[0];
+            if (track) {
+              setView({ kind: 'track', trackId: text(track.id) });
+              return;
+            }
+            continue;
+          }
+          const found = findNode(tracks, target.nodeId);
+          if (found) {
+            setView({ kind: 'node', nodeId: text(found.node.id), trackId: text(found.track.id) });
+            return;
+          }
+        }
+        setView({ kind: 'board' });
       };
 
       const trail =
@@ -5165,7 +5317,7 @@ window.__ModuleLoader__.load({
             ? [{ label: t('crumb_board'), onClick: openBoard }, { label: trackName }]
             : [
                 { label: t('crumb_board'), onClick: openBoard },
-                { label: trackName, onClick: () => openTrack(text(breadcrumbTrack && breadcrumbTrack.id)) },
+                { label: trackName, onClick: () => openTrackCrumb(text(breadcrumbTrack && breadcrumbTrack.id)) },
                 { label: nodeTitle },
               ];
 
@@ -5364,8 +5516,8 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button',
                   onClick: goBack,
-                  title: t('back'),
-                  'aria-label': t('back'),
+                  title: t('back_previous'),
+                  'aria-label': t('back_previous'),
                   style: { ...buttonStyle(false), padding: '2px 7px' },
                 },
                 `‹ ${t('back')}`,
@@ -5413,18 +5565,10 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               onClick: () => {
-                setCollapsedAll((current) => {
-                  const next = !current;
-                  try {
-                    if (typeof localStorage !== 'undefined' && localStorage) {
-                      localStorage.setItem('exp-board-collapsed-all', next ? '1' : '0');
-                    }
-                  } catch (error) {
-                    // storage may be unavailable; the choice then lasts one visit
-                  }
-                  setCollapsedMap({});
-                  return next;
-                });
+                // #69: the fold is view state of this visit only, so the
+                // per-track overrides are dropped with it and nothing is
+                // written to localStorage.
+                setCollapsedAll((current) => !current);
                 setCollapsedMap({});
               },
               'aria-pressed': collapsedAll ? 'true' : 'false',

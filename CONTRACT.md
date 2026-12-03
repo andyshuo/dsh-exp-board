@@ -1561,3 +1561,63 @@ shows `4 個節點` with t1-6 at y 291 carrying `rgb(37, 99, 235) solid 2px`. No
 
 **Verification** — `node --check client.js`; `node --test` on Node v26.3.0 from `3f97cfa`: **298 pass, 0 fail**
 (296 on `main` + 2 new client cases).
+
+## v1.20: folded board, real buttons, a back stack and inline links (#69 #70 #72 #68) (2026-12-03)
+
+Four client-only quick wins in one pass; no host change, no new dependency, no `package.json` version move.
+
+**#69 — the board always opens folded.** `BoardPanel`'s `collapsedAll` starts `true` and the old
+`autoCollapsed` ref + first-payload effect are gone. The header `Collapse all` / `Expand all` toggle and the
+per-track chevron override (`collapsedMap`, reset when the header toggle is pressed) still work, group
+headings still start expanded, and **nothing reads or writes `localStorage['exp-board-collapsed-all']` any
+more** — the v1.9 note that the choice "survives reloads" is superseded: the fold is view state of the visit
+only, so a reload opens folded again. A new contract case stubs `globalThis.localStorage` with access counters
+and asserts the key is never touched while the folded board renders and expands.
+
+**#70 — Edit / Save / Cancel look like buttons.** One new helper `actionButton(kind, disabled)` replaces
+`buttonStyle(false)` on every page action: shared `body` type, `lineHeight: 1.2`, `minHeight: 28`,
+`padding: '4px 12px'`, `borderRadius: 6`, pointer cursor, plus an `ACTION_FOCUS` props constant that applies
+a `2px solid var(--dsw-static-blue-600, #2563eb)` outline with `2px` offset on focus (and clears it on blur).
+`primary` = white on the blue-600 token (5.17:1) with a transparent border; `secondary` = `T.text` on
+`T.sunken` with a `T.border` outline; `quiet` = the old neutral chrome look; `disabled` keeps the fill and
+border, sets `color: T.text3`, `cursor: 'default'`, `opacity: 1`. Applied to: node-page `Edit` (primary),
+`Save` (primary, disabled while saving), `Cancel` (secondary) and the image picker `<label>` (secondary);
+comment composer `Comment` (primary, disabled fill when blank/posting) and `@agent` (secondary, keeps the mono
+font); track-page create-card `Create` (primary, disabled on a blank title) and `Cancel` (secondary). Buttons
+sitting in a row moved to `gap: 8`. Existing assertions that pinned the old transparent output were replaced
+with assertions on the new style (background, border, colour, `minHeight`, padding, radius) in
+`tests/client/contract.test.js` (`action buttons (#70)`).
+
+**#72 — Back returns to the previous page.** `BoardPanel` now holds a `viewStack` ref of
+`{ view: 'board' }` / `{ view: 'track', trackId }` / `{ view: 'node', trackId, nodeId }` entries. Every
+navigation pushes the page it leaves; `goBack()` pops until it finds a target that still exists in the current
+payload (a deleted track/node is skipped, the board is the floor) and displays that page. A breadcrumb jump
+truncates the stack to that level, so Back from a node reached through the breadcrumb does not walk through the
+branch that was left behind. The back control's accessible name is the new locale key `back_previous`
+(en `Back to the previous page`, zh `返回上一頁`) with the visible `‹ Back` unchanged. Four contract cases pin:
+board→node→chip-jump→node→Back lands on the first node; board→track→Back lands on the board; deleting the
+target while deeper makes Back skip to the next existing level; a breadcrumb jump truncates the branch.
+
+**#68 — inline hyperlinks in the detail text.** `renderRichDetail` gains link rendering after fences and
+tables, next to the existing inline-code split. Grammar: `[label](url)` markdown links and bare
+`http(s)://…` autolinks (a trailing `.`, `,` or `)` stays text, scanning stops at whitespace); **only**
+`http:` and `https:` become anchors, while `javascript:`, `data:`, `file:`, protocol-relative `//host` and
+relative paths stay literal text. Fenced code, inline code and asset images never linkify; links are allowed
+inside table cells. Each anchor is `{ href, target: '_blank', rel: 'noreferrer noopener' }` with
+`color: 'var(--dsw-static-blue-600, #2563eb)'`, `textDecoration: 'underline'`, `wordBreak: 'break-all'`,
+`cursor: 'pointer'`. `target="_blank"` is load-bearing: in DSH desktop `lib/main.js` installs a
+`setWindowOpenHandler` that forwards `http(s)` to the OS browser and denies the popup, while `will-navigate`
+blocks everything that is not `dsh-app:` or same-origin `http:` — an `<a href>` without a new-window request
+is a dead link in the app. `tests/client/detail-links.test.js` pins the grammar plus `target`/`rel`, and
+checks a link-free, pipe-free detail still renders byte-identically.
+
+**Mutation evidence** (each new test bites): `collapsedAll` back to `false` → the folded-default case fails;
+`actionButton` primary background reverted to `transparent` → 3 button cases fail; `goBack` reverted to always
+board → 2 back-history cases fail; reintroducing a `getItem('exp-board-collapsed-all')` read → the
+persistence case fails; dropping the link branch (and separately recolouring anchors) → the markdown/table and
+style cases fail. All were restored to green.
+
+**Verification** — `node --check client.js`; `node --test` on Node v26.3.0 from `b6fc0cb`: the untouched
+baseline is **298 pass / 0 fail**, and with #69's partial folded default but before the test migration the
+same suite was **288 pass / 10 fail**; after this branch **313 pass / 0 fail** (10 migrated contract cases,
+5 new output/behaviour cases in `contract.test.js`, 7 in the new `detail-links.test.js`).

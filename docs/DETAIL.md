@@ -311,9 +311,11 @@ mutation paths, and a hand-edited file is normalized on read.
 - Tiles stay compact but readable: title 15 px/600, summary 13 px, mono id 11.5 px, one line each with
   `maxWidth` (312 / 376 px) + `text-overflow: ellipsis`, so a long summary can never grow the card. Columns
   are `COLUMN_WIDTH = 332` px with a 44 px gap (wide enough that a typical summary is not cut mid-word).
-- Big boards open *folded*, not shrunk: on the first visit every track starts as a header + status tallies
-  (`exp-board-collapsed-all` in `localStorage` remembers an explicit expand/collapse-all choice), so a
-  50-node board still fits one screen at readable type; expand one track when you want its graph.
+- Big boards open *folded*, not shrunk: every track starts as a header + status tallies on the first render,
+  so a 50-node board still fits one screen at readable type; expand one track (its chevron) or press
+  `Expand all` when you want the graphs. The fold is view state of this visit: nothing is written to
+  `localStorage` (`exp-board-collapsed-all` is no longer read or written), so a reload or a new session
+  opens folded again, and a per-track chevron still overrides the header toggle for the cards you touch.
   The summary colour is the **on-solid** colour on the filled `done`/`active`/`blocked` tiles — the muted
   secondary grey on a green/blue/red fill was unreadable, which is why the board used to be hard to read;
   `todo` tiles (quiet `sunken` fill) use the secondary text colour.
@@ -327,9 +329,13 @@ mutation paths, and a hand-edited file is normalized on read.
 - The filter dims non-`active`/non-`blocked` nodes to 30 % opacity and keeps the arrows, so the
   linear order stays legible — a filtered view is not three disconnected fragments.
 - Three levels of depth, held in component state (`view`: `board` → `track` → `node`), with a clickable
-  breadcrumb and a one-level-up control. Clicking a track header opens the track page; clicking a node
-  pill expands it in place (see above), and the expanded pill's own `Open node page` link opens the node
-  page. If the open track/node disappears after a poll, the view falls back one level
+  breadcrumb and a **Back** control (`back_previous`: `Back to the previous page`) that returns to the page
+  you came from rather than a fixed parent. `BoardPanel` keeps a `viewStack` of visited pages; every
+  open pushes the page it left, `Back` pops until it finds a target that still exists (a deleted track or
+  node is skipped, the board is the floor), and a breadcrumb jump truncates the stack to that level so
+  `Back` cannot walk through a branch you left behind. Clicking a track header opens the track page;
+  clicking a node pill expands it in place (see above), and the expanded pill's own `Open node page` link
+  opens the node page. If the open track/node disappears after a poll, the view falls back one level
   (node → track → board), and a refresh of the GUI always returns to the board page.
 - Track page: goal, status tallies, node count and `updated` age; one row per node (status pill, id, title,
   one-line summary, next step, update age, a `detail` badge, depends-on ids), then that track's status
@@ -349,7 +355,15 @@ mutation paths, and a hand-edited file is normalized on read.
   `role="status"` line reports the new id and "last in this track" for five seconds. A failure keeps the form, the
   draft and the localized `create_failed` error. The overview cards have no add control, and the form has no detail
   field.
-- **Edit detail (node page, v1.18)**: an `Edit` control replaces the rendered detail block with a textarea
+- **Action buttons (v1.20)**: `actionButton(kind)` is the one button shape for page actions — shared
+  `body` type, `1.2` line height, 28 px minimum height, `4px 12px` padding, 6 px radius, pointer cursor and a
+  blue `:focus-visible`-equivalent outline. `primary` is white on `#2563eb`, `secondary` is `T.text` on
+  `T.sunken` with a `T.border` outline, and a disabled button keeps its fill and border and only loses its
+  label colour (tertiary text) at full opacity. Node-page `Edit` and `Save` are primary, `Cancel` and the
+  image picker are secondary; the comment composer's `Comment` is primary (disabled fill when the draft is
+  blank) and its `@agent` insert is secondary; the track page's create-card `Create` is primary and
+  `Cancel` secondary.
+- **Edit detail (node page, v1.18)**: an `Edit` control (primary button) replaces the rendered detail block with a textarea
   (`maxLength` 4000, prefilled with the current detail, `minHeight` 140, vertical resize). `Save` (`POST
   /exp-board/detail` with `{ node, detail }`), `Cancel`, `Esc`, and `Cmd/Ctrl+Enter` are wired; the hint states the
   4000-character multi-line limit. A successful save exits edit mode and refreshes the panel; a failure is shown
@@ -364,7 +378,12 @@ mutation paths, and a hand-edited file is normalized on read.
   The route receives only `{ node, body }`, so the comment is stored as `kind:"human"`, author `you`.
 - Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` as unframed page text
   with `white-space: pre-wrap` (a ``` fence becomes a bordered `<pre><code>` block, paired backticks become
-  inline `<code>`, and a header + `|---|` delimiter + pipe rows block becomes a `<table>` with `<th>`/`<td>`; with
+  inline `<code>`, a header + `|---|` delimiter + pipe rows block becomes a `<table>` with `<th>`/`<td>`, and
+  `[label](https://…)` plus bare `http(s)://…` text become blue underlined links — `target="_blank"` with
+  `rel="noreferrer noopener"`, because DSH desktop's `setWindowOpenHandler` only routes a new-window request to
+  the OS browser and `will-navigate` blocks the same-window path; only `http:`/`https:` linkifies, so
+  `javascript:`, `data:`, `file:`, protocol-relative and relative targets stay literal text, and fenced/inline
+  code never linkifies; with
   a hint when empty; the page root is the only vertical scroller). Detail text may carry
   inline `![alt](asset:<16hex>)` images; each renders in the text flow as
   `display:block; max-width:100%; height:auto; margin:10px 0` from `GET /exp-board/asset?id=<id>`, with the
@@ -417,6 +436,12 @@ The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` 
   and dependency lists; empty and all-`todo` fixtures render without throwing.
 - Locale parity covers both layers: `locale/en.json` and `locale/zh.json` must flatten to identical key
   sets, and the in-module `DICT` handed to `locale.register` must keep identical `en` / `zh` keys.
+- `detail-links.test.js` pins inline link rendering: a markdown link becomes an anchor with the label as its
+  text, the URL as `href`, `target="_blank"` and `rel="noreferrer noopener"`, and the blue/underline
+  `wordBreak: 'break-all'` style; a bare `http(s)` URL autolinks and leaves trailing `,`/`.`/`)` as text;
+  `javascript:`/`data:`/`file:`/`//host`/relative and non-http(s) schemes stay literal text; fenced and inline
+  code never linkify; links render inside table cells; an asset image still renders and a bracketed alt stays
+  literal text; and a link-free, pipe-free detail renders byte-identically to its source.
 - `detail-codeblock.test.js` pins the detail parser: a fence renders `pre > code` with `data-lang` (capped at
   16 characters, absent when empty) and the body without fence lines; an unclosed fence runs to the end; paired
   backticks become inline `code` on one line (a lone or cross-line backtick stays text); backticks inside a fence
@@ -477,6 +502,7 @@ part of the Host or Client module — it adds no runtime code.
 - **Collapsible track cards.** Every track card has a chevron next to its node count: collapsing hides that
   card's graph and shows a one-line tally (`12 nodes hidden · 9 Done · 2 Active · 1 Blocked`), so a long
   board can be scanned as a list. Clicking the track name still opens the track page; the chevron only
-  folds the card. The header's `Collapse all` / `Expand all` button folds or restores every card at once
-  (per-card chevrons still win for the cards you touch afterwards).
+  folds the card. Cards start folded (the board default); the header's `Collapse all` / `Expand all` button
+  folds or restores every card at once (per-card chevrons still win for the cards you touch afterwards), and
+  the state lives only in this visit — nothing is persisted.
 
