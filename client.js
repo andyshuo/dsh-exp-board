@@ -1611,13 +1611,18 @@ window.__ModuleLoader__.load({
                     padding: '0 7px',
                     borderRadius: 5,
                     border: `1px solid ${T.border}`,
-                    background: T.bg,
-                    color: T.text2,
+                    background: expanded ? T.sunken : T.bg,
+                    color: expanded ? T.text : T.text2,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                     ...NUM,
                   },
                 },
+                // The open/closed state must be visible, not only in the
+                // accessible name: main's caret was dropped by the rewrite.
+                // The glyph is decorative; the name keeps the "+N sub-steps"
+                // prefix (WCAG 2.5.3).
+                h('span', { 'aria-hidden': 'true', style: { marginRight: 5 } }, expanded ? '\u25be' : '\u25b8'),
                 subStepsLabel,
               )
             : null,

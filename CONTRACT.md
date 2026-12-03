@@ -1695,9 +1695,12 @@ itself for every child at `depth + 1`. `nodeForest(nodes)` turns a track's `pare
 any depth (a missing/self/cyclic parent becomes a root) and `indexForest` finds one node's subtree. No layer
 branches on `depth === 0`. The field set and order are fixed at every level: status colour bar + localized
 status word → kind badge (only when the node has a kind) → id → title → summary (`no_summary` when empty) →
-the `+N sub-steps` toggle → relative time. A card keeps title/summary on one line with ellipsis; a page
-passes `wrap` so the same fields wrap. Every surface mounts it: board tile, read panel, track map, single-root
-track row, node-page title area and every nested sub-step. `NodeRow`, `SubStepRow`, `SubStepPanel`,
+the `+N sub-steps` toggle → relative time. The toggle's visible text carries a `▸`/`▾` caret and its fill
+flips between the resting and open state, so collapsed/expanded is visible as well as announced through
+`aria-expanded`; the glyph is `aria-hidden` and the accessible name keeps the `+N sub-steps` prefix. A card
+keeps title/summary on one line with ellipsis; a page passes `wrap` so the same fields wrap. Every surface
+mounts it: board tile, read panel, track map, single-root track row, node-page title area and every nested
+sub-step. `NodeRow`, `SubStepRow`, `SubStepPanel`,
 `SubStepArticle`, `statusPill`, `topLevelOf`, `subStepsOf` and the unused tile/pulse CSS are gone.
 
 **Depth is presentation only.** Even levels use `T.bg`, odd levels `T.sunken`; padding shrinks
@@ -1714,7 +1717,9 @@ surfaces keep their existing widths; the node page is full-width.
 **Accessibility.** A card is a named `role="group"`: an interactive card names the open action
 (`Open node page — {title}`), and the plain node-page root names the node title, so no group is unnamed. The
 `+N sub-steps` control keeps `aria-expanded` and now emits `aria-controls` only while the referenced
-`substeps-<id>` container is rendered (it is omitted while collapsed).
+`substeps-<id>` container is rendered (it is omitted while collapsed). The toggle's visible label and fill
+both change with the state (a leading `▸`/`▾` caret plus `T.bg`/`T.sunken`), restoring the affordance main's
+caret had; only the decorative glyph is hidden from the accessible name.
 
 **Kind filter semantics (unchanged by this pass, now written down).** The track page filters its forest
 roots; a matching root still carries its whole subtree. The node page filters that node's direct sub-steps.
@@ -1731,14 +1736,19 @@ all of them in one screen.
 `sub_steps_count`, `expand_sub_steps` and `collapse_sub_steps` stay; the in-module dictionaries still have
 identical key sets.
 
-**Tests.** `node --check client.js` → exit 0. `node --test` on Node v26.3.0 after the rebase → **331 pass, 0
-fail** (325 on `main` `7324b31` + 6 client cases in the `one recursive NodeView, any depth` suite). New cases
+**Tests.** `node --check client.js` → exit 0. `node --test` on Node v26.3.0 after the rebase → **333 pass, 0
+fail** (325 on `main` `7324b31` + 8 client cases in the `one recursive NodeView, any depth` suite). New cases
 pin the four-level field/status/kind parity and cross-page class/text equality, expanding/collapsing one
-subtree, the kind filter surviving the trip, and the two review fixes: a six-level chain's map column is
-`240 + 5 × 32` with all six levels rendered, and every card group is named (including the plain node-page
-root). Red→green: rendering `kindTag` only at `depth 0` → 2 cases fail; a fixed 240px map column → the
-six-level case fails; dropping the fixed card's `aria-label` → the group-name case fails; always emitting
-`aria-controls` → the collapsed-toggle case fails. All restored to green.
+subtree, the kind filter surviving the trip, the visible and announced toggle state (caret glyph and fill
+change, `aria-controls` only while rendered), a six-level chain's map column (`240 + 5 × 32`) with all six
+levels rendered, every card group named (including the plain node-page root), Back from a depth-two node
+page through its parents to track and board, and links/fences/tables/asset images rendering in a depth-two
+node's detail. The geometry case measures each card's offset from the root's border box (12px indent plus
+the parent's 1px border and 14/12/10px left padding → `0/27/52/75`) instead of summing bare `marginLeft`.
+Red→green: rendering `kindTag` only at `depth 0` → 2 cases fail; a fixed 240px map column → the six-level
+case fails; dropping the fixed card's `aria-label` → the group-name case fails; always emitting
+`aria-controls` → the collapsed-toggle case fails; a toggle whose text/fill never changes → the toggle case
+fails; removing the nested-card `marginLeft`/padding model → the geometry case fails. All restored to green.
 
 **Visual evidence.** `docs/evidence/node-view-{board,track,node}-{before,after}.png`, the same six-level
 fixture rendered from the real `client.js` for `origin/main` `7324b31` and for this branch, with the
@@ -1748,4 +1758,5 @@ splits the chain into six flat tiles because only a node whose parent is itself 
 the node page shows only one level of sub-step rows. After is the branch: board tiles are NodeView cards,
 the track map nests the six-level chain inside the root at a 400px column with titles and summaries intact,
 and the node page nests all six levels at 900px with the detail block (link, inline code, fenced block)
-still below. `docs/evidence/node-view-nested-after.png` crops depths 2–6 of that node page.
+still below. The after captures show every expanded toggle as `▾` on the sunken fill and collapsed ones as
+`▸` on white. `docs/evidence/node-view-nested-after.png` crops depths 2–6 of that node page.

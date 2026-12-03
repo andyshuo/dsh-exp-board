@@ -792,6 +792,14 @@ describe('board render', () => {
         undefined,
         'a collapsed toggle does not point at a container that is not rendered',
       );
+      const collapsedToggleText = textOf(caret);
+      assert.match(collapsedToggleText, /\u25b8/u, 'a collapsed toggle shows the closed glyph');
+      assert.match(collapsedToggleText, /\+2 sub-steps/u, 'the visible count stays in the label');
+      assert.equal(
+        findAll(caret, (element) => element.props && element.props['aria-hidden'] === 'true').length,
+        1,
+        'the glyph is decorative and out of the accessible name',
+      );
       assert.equal(
         findAll(card, (element) => element.props && element.props['data-substeps-toggle'] === 't1-3').length,
         0,
@@ -825,6 +833,15 @@ describe('board render', () => {
       assert.equal(openedCaret.props['aria-expanded'], 'true');
       assert.equal(openedCaret.props['aria-controls'], 'substeps-t1-4', 'expanded points at the rendered list');
       assert.match(openedCaret.props['aria-label'], /^\+2 sub-steps — Collapse sub-steps — Tune schedule$/u);
+      const expandedToggleText = textOf(openedCaret);
+      assert.match(expandedToggleText, /\u25be/u, 'the open toggle flips the glyph');
+      assert.notEqual(expandedToggleText, collapsedToggleText, 'the visible text changes with the state');
+      assert.notEqual(
+        openedCaret.props.style.background,
+        caret.props.style.background,
+        'the expanded state changes the visible fill',
+      );
+      assert.notEqual(openedCaret.props.style.color, caret.props.style.color);
 
       const childPage = board.click(rows[0]);
       const childText = textOf(childPage);
@@ -2599,19 +2616,37 @@ describe('one recursive NodeView, any depth', () => {
         views.map((view) => view.props.style.background),
         [BG, SUNKEN, BG, SUNKEN],
       );
-      // Each card is inset 12px inside its parent, so the effective offset from
-      // the tree root grows one step per level.
-      const rootOf = (view) => {
-        let cursor = view;
-        let offset = 0;
-        while (cursor) {
-          offset += Number(cursor.props.style.marginLeft) || 0;
-          cursor = views[views.indexOf(cursor) - 1] || null;
-          if (cursor === view) break;
-        }
-        return offset;
+      // A card's real left offset from the root's border box accumulates its
+      // own 12px indent plus every ancestor's border and left padding. Summing
+      // marginLeft alone would pass even if the nesting geometry were broken.
+      const paddingLeft = (style) => {
+        const parts = String(style.padding).trim().split(/\s+/);
+        const horizontal = parts.length === 1 ? parts[0] : parts.length === 3 ? parts[1] : parts[1];
+        return Number.parseFloat(horizontal) || 0;
       };
-      assert.deepEqual(views.map(rootOf), [0, 12, 24, 36]);
+      const borderLeft = (style) => Number.parseFloat(String(style.border).trim().split(/\s+/)[0]) || 0;
+      const offsets = new Map();
+      const measure = (element, parent) => {
+        const style = (element.props && element.props.style) || {};
+        const isView = Boolean(element.props && element.props['data-node-view']);
+        const offset = parent
+          ? offsets.get(parent) +
+            paddingLeft(parent.props.style) +
+            borderLeft(parent.props.style) +
+            (Number(style.marginLeft) || 0)
+          : 0;
+        if (isView) offsets.set(element, offset);
+        const children = element.props && Array.isArray(element.props.children) ? element.props.children : [];
+        children.forEach((child) => measure(child, isView ? element : parent));
+      };
+      measure(tree, null);
+      // root border box at 0; each level adds its 12px indent plus the parent's
+      // 1px border and 14/12/10px left padding.
+      assert.deepEqual(
+        views.map((view) => offsets.get(view)),
+        [0, 27, 52, 75],
+        'the four cards step inward by the measured indent + parent border + parent padding',
+      );
       const radii = views.map((view) => view.props.style.borderRadius);
       radii.forEach((radius, index) => {
         assert.ok(Number(radius) > 0, `level ${index + 1} keeps a radius`);
@@ -2825,6 +2860,80 @@ describe('one recursive NodeView, any depth', () => {
       const grandchild = nodeViews(nested).filter((view) => view.props['data-node-view'] === 't1-3')[0];
       assert.equal(grandchild.props.role, 'group');
       assert.equal(grandchild.props['aria-label'], 'Open node page — Grandchild');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('Back from a depth-two node page walks parent, track and board', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const trackPage = openTrack(board, 'Nested');
+      const rootPage = board.click(labelled(trackPage, 'Open node page — Root')[0]);
+      const childPage = board.click(labelled(rootPage, 'Open node page — Child')[0]);
+      assert.match(textOf(childPage), /Child summary/);
+      assert.equal(labelled(childPage, 'Back to the previous page').length, 1);
+
+      // The child page already shows its nested Grandchild card; walk back
+      // through the parent page, the track page and finally the board.
+      const grandchildPage = board.click(labelled(childPage, 'Open node page — Grandchild')[0]);
+      assert.match(textOf(grandchildPage), /Grandchild summary/);
+
+      const backToChild = board.click(labelled(grandchildPage, 'Back to the previous page')[0]);
+      assert.match(textOf(backToChild), /Child summary/, 'Back lands on the parent node page');
+      const backToRoot = board.click(labelled(backToChild, 'Back to the previous page')[0]);
+      assert.match(textOf(backToRoot), /Root summary/, 'Back lands on the grandparent node page');
+      const backToTrack = board.click(labelled(backToRoot, 'Back to the previous page')[0]);
+      assert.match(textOf(backToTrack), /Add a card/, 'Back lands on the track page, not another node');
+      assert.match(textOf(backToTrack), /Nested/);
+      const backToBoard = board.click(labelled(backToTrack, 'Back to the previous page')[0]);
+      assert.ok(trackCard(backToBoard, 'Nested'), 'Back lands on the board');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a depth-two node page still renders links, a fence, a table and an asset image', async () => {
+    const payload = treeBoard();
+    const target = payload.board.tracks[0].nodes.filter((each) => each.id === 't1-3')[0];
+    target.detail = [
+      'Deep note',
+      '',
+      'See [the handoff](https://example.com/handoff).',
+      '',
+      '| metric | value |',
+      '| --- | --- |',
+      '| loss | 0.42 |',
+      '',
+      '```text',
+      'level 3',
+      '```',
+      '',
+      '![chart](asset:0123456789abcdef)',
+    ].join('\n');
+    target.images = [{ id: '0123456789abcdef', label: 'chart', added_at: NOW }];
+
+    const board = await renderBoard(payload);
+    try {
+      let tree = openTrack(board, 'Nested');
+      tree = board.click(toggleOf(tree, 't1-1'));
+      tree = board.click(toggleOf(tree, 't1-2'));
+      const page = board.click(labelled(tree, 'Open node page — Grandchild')[0]);
+
+      const anchors = findAll(
+        page,
+        (element) => element.type === 'a' && element.props.href === 'https://example.com/handoff',
+      );
+      assert.equal(anchors.length, 1, 'the markdown link renders as an anchor');
+      assert.equal(anchors[0].props.target, '_blank');
+      assert.equal(findAll(page, (element) => element.type === 'pre').length, 1, 'the fence renders as pre');
+      assert.equal(findAll(page, (element) => element.type === 'table').length, 1, 'the pipe table renders');
+      const image = findAll(
+        page,
+        (element) => element.type === 'img' && element.props.src === '/exp-board/asset?id=0123456789abcdef',
+      );
+      assert.equal(image.length, 1, 'the inline asset image renders at depth two');
+      assert.equal(image[0].props.alt, 'chart');
     } finally {
       board.dispose();
     }
