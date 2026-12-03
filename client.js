@@ -47,6 +47,13 @@ window.__ModuleLoader__.load({
     /** Horizontal space between two level columns, wide enough to route edges. */
     const COLUMN_GAP = 44;
     const MINI_COLUMN_WIDTH = 240;
+    /**
+     * Extra width a nested chain column gets per level. A child card loses 12px
+     * to its own indent plus 20px to its horizontal padding, so the root column
+     * grows by the same 32px per level: the deepest card keeps a readable
+     * content width instead of squeezing to `Great-grand…` (#67 review).
+     */
+    const MINI_CHAIN_STEP = 32;
     /** Horizontal space between two cards of the track map. */
     const MINI_COLUMN_GAP = 30;
     /** Vertical room between two levels: the edge bus needs to fit in it. */
@@ -190,7 +197,6 @@ window.__ModuleLoader__.load({
         board_title_default: 'Research Tracks',
         node_one: '{n} node',
         node_count: '{n} nodes',
-        sub_steps: 'Sub-steps ({n})',
         sub_steps_one: '+1 sub-step',
         sub_steps_count: '+{n} sub-steps',
         parent_of: 'Parent: {title}',
@@ -210,7 +216,6 @@ window.__ModuleLoader__.load({
         error_timeout: 'The board request timed out',
         no_summary: 'No summary yet.',
         no_next: 'No next step recorded.',
-        depends_on: 'Depends on {ids}',
         untitled_track: '(untitled track)',
         untitled_node: '(untitled node)',
         crumb_board: 'Board',
@@ -228,7 +233,6 @@ window.__ModuleLoader__.load({
         open_detail: 'Open node page',
         detail_heading: 'Detail',
         detail_empty: 'No detail recorded yet — the agent fills this with board_update { detail }.',
-        detail_badge: 'detail',
         detail_chars: '{n} / 4000 characters',
         nodes_heading: 'Nodes',
         track_one: '1 track',
@@ -353,7 +357,6 @@ window.__ModuleLoader__.load({
         board_title_default: '研究進度',
         node_one: '{n} 個節點',
         node_count: '{n} 個節點',
-        sub_steps: '子步驟 ({n})',
         sub_steps_one: '+1 子步驟',
         sub_steps_count: '+{n} 子步驟',
         parent_of: '承接自:{title}',
@@ -372,7 +375,6 @@ window.__ModuleLoader__.load({
         error_timeout: '看板請求逾時',
         no_summary: '尚無摘要。',
         no_next: '尚未記錄下一步。',
-        depends_on: '依賴 {ids}',
         untitled_track: '（未命名 track）',
         untitled_node: '（未命名節點）',
         crumb_board: '看板',
@@ -391,7 +393,6 @@ window.__ModuleLoader__.load({
         open_detail: '開啟節點頁',
         detail_heading: '詳細內容',
         detail_empty: '這個節點還沒有詳細內容 — agent 會用 board_update { detail } 補上。',
-        detail_badge: '詳細',
         detail_chars: '{n} / 4000 字元',
         nodes_heading: '節點',
         track_one: '1 條線',
@@ -477,18 +478,6 @@ window.__ModuleLoader__.load({
       onSolid: 'var(--dsw-static-neutral-bluish-00, #ffffff)',
     };
 
-    /**
-     * Chip over a solid status fill: a 36% black scrim keeps the card's colour
-     * showing through while white text clears 4.5:1 on every fill (measured:
-     * done 5.14, active 7.46, blocked 7.66). A white translucent chip cannot do
-     * this — white on `rgba(255, 255, 255, 0.18)` over the done green is 1.99:1.
-     */
-    const KIND_SOLID_STYLE = {
-      color: T.onSolid,
-      background: 'rgba(0, 0, 0, 0.36)',
-      borderColor: 'rgba(255, 255, 255, 0.55)',
-    };
-
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
     const NUM = { fontVariantNumeric: 'tabular-nums' };
 
@@ -502,11 +491,6 @@ window.__ModuleLoader__.load({
 
     /** One small stylesheet for the states inline styles cannot express. */
     const CSS = [
-      `.${PREFIX}-node:hover { filter: brightness(1.06); }`,
-      `.${PREFIX}-node-expanded { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14); }`,
-      `.${PREFIX}-node:focus-visible { outline: 2px solid var(--dsw-alias-label-primary, rgba(31, 35, 40, 0.95)); outline-offset: 2px; }`,
-      `.${PREFIX}-pulse { animation: ${PREFIX}-pulse 2.4s ease-in-out infinite; }`,
-      `@keyframes ${PREFIX}-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.74; } }`,
       `.${PREFIX}-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }`,
       `.${PREFIX}-wrap { overflow-wrap: anywhere; }`,
       `.${PREFIX}-link:hover { text-decoration: underline; }`,
@@ -516,7 +500,6 @@ window.__ModuleLoader__.load({
       `.${PREFIX}-root { scrollbar-width: thin; scrollbar-color: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.3)) transparent; }`,
       `.${PREFIX}-root::-webkit-scrollbar { width: 8px; }`,
       `.${PREFIX}-root::-webkit-scrollbar-thumb { background: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.3)); border-radius: 4px; }`,
-      `@media (prefers-reduced-motion: reduce) { .${PREFIX}-pulse { animation: none; } }`,
     ].join('\n');
 
     /** Append the stylesheet exactly once; returns a disposer for plugin unload. */
@@ -569,7 +552,11 @@ window.__ModuleLoader__.load({
       return STATUSES.indexOf(status) >= 0 ? status : 'todo';
     }
 
-    /** Solid fill for the three actionable states, a quiet chip for todo. */
+    /**
+     * Status colours for the legend dots (the only caller: node cards draw a
+     * colour bar plus the status word, and kind/status chips have their own
+     * tint branches). Kept as the one place the four status colours live.
+     */
     function statusStyle(status) {
       if (status === 'done') return { background: T.green, borderColor: T.green, color: T.onSolid };
       if (status === 'active') return { background: T.blue, borderColor: T.blue, color: T.onSolid };
@@ -603,16 +590,17 @@ window.__ModuleLoader__.load({
      * The small kind badge. A node without a legal kind renders nothing at all
      * (no empty span), and the badge stays a text label so it can be queried.
      */
-    function kindTag(t, node, onSolid) {
+    function kindTag(t, node) {
       const kind = kindOf(node);
       if (!kind) return null;
-      const palette = onSolid ? KIND_SOLID_STYLE : KIND_STYLES[kind];
+      const palette = KIND_STYLES[kind];
       const label = kindLabel(t, kind);
       return h(
         'span',
         {
           className: `${PREFIX}-kind`,
           'data-kind': kind,
+          'data-node-field': 'kind',
           title: label,
           style: {
             color: palette.color,
@@ -854,37 +842,6 @@ window.__ModuleLoader__.load({
         const previous = index > 0 ? text(nodes[index - 1].id) : '';
         return previous && previous !== text(node.id) ? [previous] : [];
       });
-    }
-
-    /**
-     * The nodes a track graph draws: a sub-step is listed on its parent's card
-     * instead of taking a level column of its own. A `parent` that names no
-     * node of the same track, a self reference or a second level is ignored
-     * here (the Host rejects those writes), so a hand-edited board never loses
-     * a card.
-     */
-    function topLevelOf(nodes) {
-      const byId = Object.create(null);
-      nodes.forEach((node) => {
-        const id = text(node.id);
-        if (id && !(id in byId)) byId[id] = node;
-      });
-      return nodes.filter((node) => {
-        const parentId = text(node.parent);
-        if (!parentId || parentId === text(node.id)) return true;
-        const parent = byId[parentId];
-        if (!parent) return true;
-        return Boolean(text(parent.parent));
-      });
-    }
-
-    /** The sub-step cards of one parent, in board order; one level only. */
-    function subStepsOf(nodes, parentId) {
-      const wanted = text(parentId);
-      if (!wanted) return [];
-      const parent = nodes.filter((node) => text(node.id) === wanted)[0];
-      if (!parent || text(parent.parent)) return [];
-      return nodes.filter((node) => text(node.parent) === wanted && text(node.id) !== wanted);
     }
 
     /**
@@ -1357,217 +1314,410 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /**
-     * One node tile inside a level column. Solid status fills carry white text,
-     * so the summary uses the on-solid colour rather than the muted secondary
-     * grey (grey on green/blue/red is what made the board hard to read). Clicking
-     * the tile opens the wider read panel below that track's graph.
+/**
+     * A track's nodes form a forest of any depth: `parent` may name any node in
+     * the same track, and a parent may itself be a child. A node whose parent
+     * is missing (or points at itself) is a root. A cycle in hand-edited data
+     * cannot be rendered recursively forever, so the ancestor walk below breaks
+     * it by treating the offending node as a root.
      */
-    function NodePill(props) {
+    function nodeForest(nodes) {
+      const entries = new Map();
+      list(nodes).filter(record).forEach((node) => {
+        const id = text(node.id);
+        if (!id || entries.has(id)) return;
+        entries.set(id, { id, node, parent: text(node.parent), children: [] });
+      });
+      const cycles = (entry, parent) => {
+        let cursor = parent;
+        let guard = 0;
+        while (cursor && guard < 256) {
+          if (cursor === entry) return true;
+          cursor = cursor.parent ? entries.get(cursor.parent) : null;
+          guard += 1;
+        }
+        return guard >= 256;
+      };
+      const roots = [];
+      entries.forEach((entry) => {
+        const parent = entry.parent && entry.parent !== entry.id ? entries.get(entry.parent) : null;
+        if (parent && !cycles(entry, parent)) parent.children.push(entry);
+        else roots.push(entry);
+      });
+      return roots;
+    }
+
+    /** Every entry of a forest, keyed by node id, for "find this node's subtree". */
+    function indexForest(forest) {
+      const index = new Map();
+      const visit = (entry) => {
+        if (!entry || index.has(entry.id)) return;
+        index.set(entry.id, entry);
+        entry.children.forEach(visit);
+      };
+      list(forest).forEach(visit);
+      return index;
+    }
+
+    /**
+     * One node, rendered by one component at every level.
+     *
+     * The field set never changes with `depth`: the status marker and its word,
+     * the kind badge (only when the node has a kind), the id, the title, the
+     * summary, the sub-step control and the time. `depth` changes presentation
+     * only — the background tier (even levels on the page, odd levels on the
+     * sunken layer), padding, radius and the left indent — never which fields
+     * are drawn. Children are the same component again at `depth + 1`, so a
+     * node tree nests to any depth with a single visual language.
+     *
+     * The card is a bordered box at every level, so "card inside a card" stays
+     * visible instead of flattening into plain text.
+     */
+    function NodeView(props) {
       const t = props.t;
-      const node = props.node;
+      const node = record(props.node) || {};
+      const depth = Math.max(0, numOr(props.depth, 0));
       const scale = props.scale || 1;
-      const px = (value) => Math.round(value * scale * 10) / 10;
-      const status = normalizeStatus(node.status);
-      const title = text(node.title) || text(node.id) || t('untitled_node');
-      const body = text(node.summary);
+      const now = props.now;
       const nodeId = text(node.id);
-      const statusText = statusWord(t, status);
-      const label = body ? `${title} — ${body}` : `${title} — ${statusText}`;
-      const dim = props.dimmed && status !== 'active' && status !== 'blocked';
-      const style = statusStyle(status);
-      const expanded = Boolean(props.expanded);
-      const solid = status !== 'todo';
-      const soft = solid ? T.onSolid : T.text2;
-      const tag = kindTag(t, node, solid);
-      const childCount = numOr(props.childCount, 0);
-      const childrenOpen = Boolean(props.childrenOpen);
-      const ellipsis = {
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-      };
+      const title = text(node.title) || nodeId || t('untitled_node');
+      const summary = text(node.summary);
+      const status = normalizeStatus(node.status);
+      const children = list(props.children).filter(record);
+      const childCount = children.length;
+      const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
+      const [expanded, setExpanded] = React.useState(props.expanded !== false && childCount > 0);
+      const wrap = props.wrap === true;
+      const tier = depth % 2 === 0 ? T.bg : T.sunken;
+      const padding = ['12px 14px 13px', '10px 12px 11px', '8px 10px 9px'][Math.min(depth, 2)];
+      const radius = [8, 7, 6][Math.min(depth, 2)];
+      const indent = Math.min(depth, 1) * 12;
+      const interactive = typeof props.onOpen === 'function';
+      const highlighted = text(props.highlightId) !== '' && text(props.highlightId) === nodeId;
+      const dimmed = Boolean(props.dimmed) && status !== 'active' && status !== 'blocked';
+      const ellipsis = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' };
+      const wrapText = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
+      const openLabel =
+        text(props.openLabel) || tpl(t('open_node'), { title });
+      // `onChildOpen` names the node the child click should open; without it a
+      // nested card inherits the root's callback unchanged.
+      const openChild =
+        typeof props.onChildOpen === 'function'
+          ? props.onChildOpen
+          : typeof props.onOpen === 'function'
+            ? () => props.onOpen()
+            : null;
 
-      const toggle = (event) => {
+      const activate = (event) => {
+        if (!interactive) return;
         if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
-        props.onToggle();
+        props.onOpen();
       };
+      const toggleChildren = (event) => {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        setExpanded((value) => !value);
+      };
+      const subStepsLabel = tpl(t(childCount === 1 ? 'sub_steps_one' : 'sub_steps_count'), {
+        n: childCount,
+      });
+      // WCAG 2.5.3: the accessible name starts with the visible "+N sub-steps".
+      const toggleAction = tpl(t(expanded ? 'collapse_sub_steps' : 'expand_sub_steps'), { title });
+      const toggleLabel = `${subStepsLabel} — ${toggleAction}`;
 
-      const tile = h(
-        'div',
+      return h(
+        'article',
         {
           ref: props.nodeRef,
-          role: 'button',
-          tabIndex: 0,
-          onClick: toggle,
-          onKeyDown: (event) => {
-            if (!event) return;
-            const key = event.key;
-            if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
-              if (typeof event.preventDefault === 'function') event.preventDefault();
-              toggle(event);
-            }
-          },
-          title: expanded
-            ? tpl(t('collapse_node'), { title })
-            : tpl(t('expand_node'), { title }),
-          'aria-label': expanded
-            ? tpl(t('collapse_node'), { title })
-            : tpl(t('expand_node'), { title }),
-          'aria-expanded': expanded ? 'true' : 'false',
-          className: `${PREFIX}-node${status === 'active' || status === 'blocked' ? ` ${PREFIX}-pulse` : ''}${expanded ? ` ${PREFIX}-node-expanded` : ''}`,
+          'data-node-view': nodeId,
+          'data-node-id': nodeId,
+          'data-depth': String(depth),
+          'data-substep-row': depth > 0 ? nodeId : undefined,
+          className: `${PREFIX}-view`,
+          // The card is a group, not one giant button: it contains its own
+          // sub-step and detail controls, and the title below is the keyboard-
+          // reachable control that opens the page (a click anywhere still does).
+          role: 'group',
+          // A group always carries a name: the open action while the card is
+          // interactive, the node title on a page whose root card is plain
+          // content (the node page). The aria-controls target below exists only
+          // while expanded, so it is omitted otherwise.
+          'aria-label': interactive ? openLabel : title,
+          onClick: interactive ? activate : undefined,
           style: {
-            font: 'inherit',
-            display: 'block',
             boxSizing: 'border-box',
-            width: '100%',
+            display: 'block',
+            // Auto width already excludes the 12px indent, so a nested card
+            // stays inside the parent's content box instead of overflowing.
+            width: 'auto',
             minWidth: 0,
             textAlign: 'left',
-            padding: childCount > 0 ? '7px 10px 25px' : '7px 10px 8px',
-            borderRadius: 7,
-            border: `${expanded ? 2 : 1}px solid ${expanded ? soft : style.borderColor}`,
-            background: style.background,
-            color: style.color,
-            cursor: 'pointer',
-            opacity: dim ? 0.3 : 1,
-            transition: 'opacity 120ms ease',
-            overflow: 'hidden',
+            font: 'inherit',
+            color: T.text,
+            background: tier,
+            border: `1px solid ${T.border}`,
+            borderRadius: radius,
+            padding,
+            marginLeft: indent,
+            opacity: dimmed ? 0.3 : 1,
+            outline: highlighted ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
+            outlineOffset: 1,
+            cursor: interactive ? 'pointer' : 'default',
+            transition: 'opacity 120ms ease, outline-color 150ms ease',
           },
         },
-        nodeId || tag
-          ? h(
-              'div',
-              {
-                style: tag
-                  ? {
-                      display: 'flex',
-                      alignItems: 'center',
-                      fontFamily: MONO,
-                      fontSize: fs('meta'),
-                      lineHeight: `${px(14)}px`,
-                      minWidth: 0,
-                    }
-                  : {
-                      fontFamily: MONO,
-                      fontSize: fs('meta'),
-                      lineHeight: `${px(14)}px`,
-                      opacity: 0.8,
-                      ...ellipsis,
-                    },
-              },
-              nodeId
-                ? tag
-                  ? h('span', { style: { opacity: 0.8, ...ellipsis, minWidth: 0 } }, nodeId)
-                  : nodeId
-                : null,
-              tag,
-            )
-          : null,
         h(
           'div',
           {
+            className: `${PREFIX}-view-meta`,
             style: {
-              fontSize: fs('title'),
-              fontWeight: 600,
-              lineHeight: `${px(20)}px`,
-              marginTop: 2,
-              maxWidth: TILE_TITLE_MAX,
-              ...ellipsis,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              flexWrap: 'wrap',
+              fontSize: fs('meta'),
+              lineHeight: 1.5,
+              color: T.text3,
+              ...NUM,
             },
           },
-          title,
+          h('span', {
+            'data-status': status,
+            'aria-hidden': 'true',
+            style: {
+              width: 3,
+              height: 13,
+              borderRadius: 2,
+              background: statusColor(status),
+              display: 'inline-block',
+              flexShrink: 0,
+            },
+          }),
+          h(
+            'span',
+            {
+              'data-node-field': 'status',
+              style: { color: T.text2, fontWeight: 600, whiteSpace: 'nowrap' },
+            },
+            statusWord(t, status),
+          ),
+          kindTag(t, node),
+          nodeId
+            ? h(
+                'span',
+                {
+                  'data-node-field': 'id',
+                  style: {
+                    fontFamily: MONO,
+                    color: T.text3,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                nodeId,
+              )
+            : null,
         ),
-        body
+        interactive
+          ? h(
+              'button',
+              {
+                type: 'button',
+                'data-node-field': 'title',
+                title: openLabel,
+                'aria-expanded':
+                  typeof props.expandedControl === 'boolean'
+                    ? props.expandedControl
+                      ? 'true'
+                      : 'false'
+                    : undefined,
+                onClick: (event) => {
+                  if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+                  props.onOpen();
+                },
+                style: {
+                  display: 'block',
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  font: 'inherit',
+                  fontSize: fs('title'),
+                  fontWeight: 600,
+                  textAlign: 'left',
+                  background: 'transparent',
+                  border: 'none',
+                  padding: 0,
+                  color: T.text,
+                  lineHeight: 1.4,
+                  marginTop: 3,
+                  cursor: 'pointer',
+                  ...(wrap ? wrapText : ellipsis),
+                },
+              },
+              title,
+            )
+          : h(
+              'div',
+              {
+                'data-node-field': 'title',
+                style: {
+                  fontSize: fs('title'),
+                  fontWeight: 600,
+                  color: T.text,
+                  lineHeight: 1.4,
+                  marginTop: 3,
+                  ...(wrap ? wrapText : ellipsis),
+                },
+              },
+              title,
+            ),
+        h(
+          'div',
+          {
+            'data-node-field': 'summary',
+            style: {
+              fontSize: fs('body'),
+              color: summary ? T.text2 : T.text3,
+              lineHeight: 1.5,
+              marginTop: 2,
+              ...(wrap ? wrapText : ellipsis),
+            },
+          },
+          summary || t('no_summary'),
+        ),
+        h(
+          'div',
+          {
+            className: `${PREFIX}-view-foot`,
+            style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 5 },
+          },
+          childCount > 0
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  'data-node-field': 'substeps',
+                  'data-substeps-toggle': nodeId,
+                  'data-substeps-count': nodeId,
+                  'aria-expanded': expanded ? 'true' : 'false',
+                  'aria-controls': expanded ? `substeps-${nodeId}` : undefined,
+                  'aria-label': toggleLabel,
+                  title: toggleLabel,
+                  onClick: toggleChildren,
+                  style: {
+                    font: 'inherit',
+                    fontSize: fs('meta'),
+                    lineHeight: '18px',
+                    padding: '0 7px',
+                    borderRadius: 5,
+                    border: `1px solid ${T.border}`,
+                    background: expanded ? T.sunken : T.bg,
+                    color: expanded ? T.text : T.text2,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    ...NUM,
+                  },
+                },
+                // The open/closed state must be visible, not only in the
+                // accessible name: main's caret was dropped by the rewrite.
+                // The glyph is decorative; the name keeps the "+N sub-steps"
+                // prefix (WCAG 2.5.3).
+                h('span', { 'aria-hidden': 'true', style: { marginRight: 5 } }, expanded ? '\u25be' : '\u25b8'),
+                subStepsLabel,
+              )
+            : null,
+          updated
+            ? h(
+                'span',
+                {
+                  'data-node-field': 'time',
+                  style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM },
+                },
+                updated,
+              )
+            : null,
+        ),
+        childCount > 0 && expanded
           ? h(
               'div',
               {
-                style: {
-                  fontSize: fs('body'),
-                  lineHeight: `${px(18)}px`,
-                  color: soft,
-                  opacity: 0.92,
-                  marginTop: 3,
-                  maxWidth: TILE_SUMMARY_MAX,
-                  ...ellipsis,
-                },
+                id: `substeps-${nodeId}`,
+                'data-substeps': nodeId,
+                'data-node-substeps': props.subStepsMarker === true ? nodeId : undefined,
+                className: `${PREFIX}-view-children`,
+                style: { marginTop: 7, display: 'flex', flexDirection: 'column', gap: 7 },
               },
-              body,
-            )
-          : null,
-        childCount > 0
-          ? h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', marginTop: 5, paddingRight: 24 } },
-              h(
-                'span',
-                { style: { fontSize: fs('meta'), fontWeight: 600, color: soft, opacity: 0.92, ...NUM } },
-                tpl(t(childCount === 1 ? 'sub_steps_one' : 'sub_steps_count'), { n: childCount }),
+              children.map((child) =>
+                h(NodeView, {
+                  key: text(child.node && child.node.id) || 'child',
+                  t,
+                  node: child.node,
+                  children: child.children,
+                  depth: depth + 1,
+                  scale,
+                  now,
+                  wrap,
+                  expanded: false,
+                  onOpen: openChild
+                    ? () => openChild(child.node)
+                    : undefined,
+                  onChildOpen: typeof props.onChildOpen === 'function' ? props.onChildOpen : undefined,
+                }),
               ),
             )
           : null,
       );
-
-      if (childCount === 0) return tile;
-
-      // The caret sits outside the clickable tile, so opening the list never
-      // also opens the read panel; the explicit stopPropagation keeps that
-      // true for any future clickable ancestor.
-      return h(
-        'div',
-        { style: { position: 'relative' } },
-        tile,
-        h(
-          'button',
-          {
-            type: 'button',
-            onClick: (event) => {
-              if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
-              if (typeof props.onToggleChildren === 'function') props.onToggleChildren();
-            },
-            title: tpl(t(childrenOpen ? 'collapse_sub_steps' : 'expand_sub_steps'), { title }),
-            'aria-label': tpl(t(childrenOpen ? 'collapse_sub_steps' : 'expand_sub_steps'), { title }),
-            'aria-expanded': childrenOpen ? 'true' : 'false',
-            'aria-controls': `substeps-${nodeId}`,
-            'data-substeps-toggle': nodeId,
-            style: {
-              position: 'absolute',
-              right: 8,
-              bottom: 5,
-              font: 'inherit',
-              fontSize: fs('meta'),
-              lineHeight: '14px',
-              minWidth: 18,
-              padding: '0 3px',
-              background: 'transparent',
-              color: solid ? T.onSolid : T.text2,
-              border: '1px solid currentColor',
-              borderRadius: 5,
-              cursor: 'pointer',
-            },
-          },
-          childrenOpen ? '\u25b4' : '\u25be',
-        ),
-      );
     }
 
     /**
-     * The read panel a clicked tile opens: full-width inside that track's card,
-     * so the text can wrap and grow without widening the graph columns (widening
-     * them forced a horizontal scroll). Summary and next step are shown in full.
+     * The board overview's node card: the same NodeView, with the board's own
+     * interaction (a click opens the read panel for that node). The board's
+     * track card is the only top-level surface allowed its own layout; the
+     * nodes inside it are still NodeView.
+     */
+    function NodePill(props) {
+      const t = props.t;
+      const node = record(props.node) || {};
+      const title = text(node.title) || text(node.id) || t('untitled_node');
+      return h(NodeView, {
+        t,
+        node,
+        children: list(props.children),
+        depth: 0,
+        scale: props.scale,
+        now: props.now,
+        expanded: false,
+        wrap: false,
+        onOpen: props.onToggle,
+        onChildOpen: (childNode) => props.onOpenNode(text(childNode.id)),
+        openLabel: tpl(t(props.expanded ? 'collapse_node' : 'expand_node'), { title }),
+        expandedControl: Boolean(props.expanded),
+        nodeRef: props.nodeRef,
+        dimmed: props.dimmed,
+        highlightId: props.highlightId,
+      });
+    }
+
+    /**
+     * The read panel a click on a board card opens. It is the same node card at
+     * full width, with its children nested, the rich detail text (code fences
+     * and pipe tables included) and the dependency/blocker chips spelled out.
      */
     function NodePeek(props) {
       const t = props.t;
-      const node = props.node;
+      const node = record(props.node) || {};
+      const scale = props.scale || 1;
+      const title = text(node.title) || text(node.id) || t('untitled_node');
+      const next = text(node.next);
+      const detail = text(node.detail);
       const dependsLinks = list(props.dependsLinks);
       const blocksLinks = list(props.blocksLinks);
-      const scale = props.scale || 1;
-      const px = (value) => Math.round(value * scale * 10) / 10;
-      const status = normalizeStatus(node.status);
-      const style = statusStyle(status);
-      const title = text(node.title) || text(node.id) || t('untitled_node');
-      const body = text(node.summary);
-      const next = text(node.next);
-      const wrap = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
+      const imageById = Object.create(null);
+      list(node.images)
+        .filter(record)
+        .forEach((image) => {
+          imageById[text(image.id)] = image;
+        });
 
       return h(
         'section',
@@ -1577,22 +1727,70 @@ window.__ModuleLoader__.load({
             position: 'relative',
             zIndex: 2,
             marginTop: 9,
-            padding: '11px 13px 12px',
+            padding: '9px 11px 11px',
             borderRadius: 8,
             border: `1px solid ${T.border}`,
             background: T.sunken,
             boxShadow: '0 6px 18px rgba(0, 0, 0, 0.12)',
           },
         },
+        h(NodeView, {
+          t,
+          node,
+          children: list(props.children),
+          depth: 0,
+          scale,
+          now: props.now,
+          expanded: true,
+          wrap: true,
+          onOpen: () => props.onOpenThis(),
+          onChildOpen: (childNode) => props.onOpenNode(text(childNode.id)),
+        }),
+        next
+          ? h(
+              'div',
+              { style: { marginTop: 9, fontSize: fs('body'), lineHeight: 1.6, color: T.text, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
+              h('span', { style: { color: T.text3 } }, `${t('next_blocker')}: `),
+              next,
+            )
+          : null,
+        dependsLinks.length || blocksLinks.length
+          ? h(
+              'div',
+              { style: { marginTop: 9, display: 'grid', gap: 5 } },
+              dependsLinks.length ? chipRow('depends_on_heading', dependsLinks) : null,
+              blocksLinks.length ? chipRow('blocks_heading', blocksLinks) : null,
+            )
+          : null,
+        detail
+          ? h(
+              'div',
+              { style: { marginTop: 9, fontSize: fs('body'), lineHeight: 1.6, color: T.text } },
+              renderRichDetail(detail, imageById, t),
+            )
+          : null,
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 } },
-          h('span', { style: dotStyle(style.background), 'aria-hidden': 'true' }),
-          h('span', { style: { fontSize: fs('body'), fontWeight: 600, color: T.text2 } }, statusWord(t, status)),
-          kindTag(t, node, false),
-          text(node.id)
-            ? h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, text(node.id))
-            : null,
+          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 9 } },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: props.onOpenThis,
+              className: `${PREFIX}-link`,
+              title: tpl(t('open_node'), { title }),
+              style: {
+                font: 'inherit',
+                fontSize: fs('body'),
+                background: 'transparent',
+                border: 'none',
+                padding: 0,
+                color: T.text2,
+                cursor: 'pointer',
+              },
+            },
+            `${t('open_detail')} \u2192`,
+          ),
           h('span', { style: { flex: 1 } }),
           h(
             'button',
@@ -1611,298 +1809,6 @@ window.__ModuleLoader__.load({
               },
             },
             t('collapse_node_short'),
-          ),
-        ),
-        h('div', { style: { fontSize: fs('heading'), fontWeight: 600, color: T.text, lineHeight: 1.4, ...wrap } }, title),
-        h(
-          'div',
-          {
-            style: {
-              fontSize: fs('title'),
-              lineHeight: 1.65,
-              color: body ? T.text : T.text3,
-              marginTop: 6,
-              ...wrap,
-            },
-          },
-          body || t('no_summary'),
-        ),
-        next
-          ? h(
-              'div',
-              { style: { marginTop: 8, fontSize: fs('body'), lineHeight: 1.6, color: T.text, ...wrap } },
-              h('span', { style: { color: T.text3 } }, `${t('next_blocker')}: `),
-              next,
-            )
-          : null,
-        dependsLinks.length || blocksLinks.length
-          ? h(
-              'div',
-              { style: { marginTop: 9, display: 'grid', gap: 5 } },
-              dependsLinks.length
-                ? chipRow('depends_on_heading', dependsLinks)
-                : null,
-              blocksLinks.length ? chipRow('blocks_heading', blocksLinks) : null,
-            )
-          : null,
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 9 } },
-          h(
-            'button',
-            {
-              type: 'button',
-              onClick: props.onOpenNode,
-              className: `${PREFIX}-link`,
-              title: tpl(t('open_node'), { title }),
-              style: {
-                font: 'inherit',
-                fontSize: fs('body'),
-                background: 'transparent',
-                border: 'none',
-                padding: 0,
-                color: T.text2,
-                cursor: 'pointer',
-              },
-            },
-            `${t('open_detail')} \u2192`,
-          ),
-          text(node.updated_at)
-            ? h('span', { style: { fontSize: fs('meta'), color: T.text3 } }, ageText(ageOf(node.updated_at, Date.now()), t))
-            : null,
-        ),
-      );
-    }
-
-    /**
-     * One row of a parent's sub-step list: status dot, id, title, one-line
-     * summary and relative time. The whole row opens that sub-step's page.
-     */
-    function SubStepRow(props) {
-      const t = props.t;
-      const node = props.node;
-      const nodeId = text(node.id);
-      const title = text(node.title) || nodeId || t('untitled_node');
-      const summary = text(node.summary);
-      const status = normalizeStatus(node.status);
-      const age = ageText(numOr(ageOf(node.updated_at, props.now), null), t);
-      return h(
-        'button',
-        {
-          type: 'button',
-          'data-substep-row': nodeId,
-          onClick: () => props.onOpen(nodeId),
-          title: tpl(t('open_node'), { title }),
-          'aria-label': tpl(t('open_node'), { title }),
-          className: `${PREFIX}-link`,
-          style: {
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 8,
-            width: '100%',
-            boxSizing: 'border-box',
-            font: 'inherit',
-            textAlign: 'left',
-            background: T.bg,
-            border: `1px solid ${T.border}`,
-            borderRadius: 6,
-            padding: '6px 9px',
-            marginTop: 5,
-            cursor: 'pointer',
-          },
-        },
-        h('span', {
-          role: 'img',
-          'aria-label': statusWord(t, status),
-          style: { ...dotStyle(statusColor(status)), marginTop: 4 },
-        }),
-        h(
-          'div',
-          { style: { minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 1 } },
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'baseline', gap: 7, minWidth: 0 } },
-            nodeId
-              ? h(
-                  'span',
-                  { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, flexShrink: 0 } },
-                  nodeId,
-                )
-              : null,
-            h(
-              'span',
-              {
-                className: `${PREFIX}-wrap`,
-                style: {
-                  fontSize: fs('body'),
-                  fontWeight: 600,
-                  color: T.text,
-                  flex: 1,
-                  minWidth: 0,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                },
-              },
-              title,
-            ),
-          ),
-          h(
-            'div',
-            {
-              className: `${PREFIX}-wrap`,
-              style: {
-                fontSize: fs('body'),
-                color: summary ? T.text2 : T.text3,
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                lineHeight: 1.35,
-              },
-            },
-            summary || t('no_summary'),
-          ),
-        ),
-        age
-          ? h('span', { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM, marginTop: 1 } }, age)
-          : null,
-      );
-    }
-
-    /**
-     * The list a parent card's caret opens, styled like NodePeek: one row per
-     * sub-step, each opening that sub-step's page. Collapsed by default.
-     */
-    function SubStepPanel(props) {
-      const t = props.t;
-      const parent = record(props.parent) || {};
-      const children = list(props.children).filter(record);
-      if (children.length === 0) return null;
-      return h(
-        'section',
-        {
-          id: `substeps-${text(parent.id)}`,
-          'data-substeps': text(parent.id),
-          'aria-label': tpl(t('sub_steps'), { n: children.length }),
-          style: {
-            position: 'relative',
-            zIndex: 2,
-            marginTop: 9,
-            padding: '9px 11px 11px',
-            borderRadius: 8,
-            border: `1px solid ${T.border}`,
-            background: T.sunken,
-            boxShadow: '0 6px 18px rgba(0, 0, 0, 0.12)',
-          },
-        },
-        h(
-          'div',
-          { style: { ...metaLabelStyle(), marginBottom: 2 } },
-          tpl(t('sub_steps'), { n: children.length }),
-        ),
-        children.map((child) =>
-          h(SubStepRow, {
-            key: `substep-${text(child.id)}`,
-            t,
-            now: props.now,
-            node: child,
-            onOpen: props.onOpenNode,
-          }),
-        ),
-      );
-    }
-
-    /**
-     * One sub-step row on the node page: the full one-line summary plus the
-     * explicit link to that sub-step's own page.
-     */
-    function SubStepArticle(props) {
-      const t = props.t;
-      const node = props.node;
-      const nodeId = text(node.id);
-      const title = text(node.title) || nodeId || t('untitled_node');
-      const summary = text(node.summary);
-      const status = normalizeStatus(node.status);
-      const age = ageText(numOr(ageOf(node.updated_at, props.now), null), t);
-      return h(
-        'div',
-        {
-          'data-substep-row': nodeId,
-          style: {
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 8,
-            border: `1px solid ${T.border}`,
-            borderRadius: 6,
-            background: T.bg,
-            padding: '7px 9px',
-            marginTop: 5,
-          },
-        },
-        h('span', {
-          role: 'img',
-          'aria-label': statusWord(t, status),
-          style: { ...dotStyle(statusColor(status)), marginTop: 4 },
-        }),
-        h(
-          'div',
-          { style: { minWidth: 0, flex: 1 } },
-          h(
-            'div',
-            { style: { display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } },
-            nodeId
-              ? h(
-                  'span',
-                  { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, flexShrink: 0 } },
-                  nodeId,
-                )
-              : null,
-            h(
-              'span',
-              { className: `${PREFIX}-wrap`, style: { fontSize: fs('body'), fontWeight: 600, color: T.text } },
-              title,
-            ),
-          ),
-          h(
-            'div',
-            {
-              className: `${PREFIX}-wrap`,
-              style: {
-                fontSize: fs('meta'),
-                lineHeight: 1.5,
-                color: summary ? T.text2 : T.text3,
-                marginTop: 2,
-              },
-            },
-            summary || t('no_summary'),
-          ),
-        ),
-        h(
-          'div',
-          { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, flexShrink: 0 } },
-          age
-            ? h('span', { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM } }, age)
-            : null,
-          h(
-            'button',
-            {
-              type: 'button',
-              onClick: () => props.onOpen(nodeId),
-              title: tpl(t('open_node'), { title }),
-              'aria-label': tpl(t('open_node'), { title }),
-              className: `${PREFIX}-link`,
-              style: {
-                font: 'inherit',
-                fontSize: fs('meta'),
-                color: T.text2,
-                background: 'transparent',
-                border: 'none',
-                padding: 0,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              },
-            },
-            `${t('open_detail')} \u2192`,
           ),
         ),
       );
@@ -2107,9 +2013,12 @@ window.__ModuleLoader__.load({
       const px = (value) => Math.round(value * scale * 10) / 10;
       const track = props.track;
       const nodes = nodesOf(track);
-      // Sub-steps are listed on their parent's card; the map draws the top
-      // level only. Counts and tallies below still cover every node.
-      const shown = topLevelOf(nodes);
+      // A track's nodes form a tree: the map draws the top level, and each
+      // card nests its own children (recursively) when expanded. Counts and
+      // tallies below still cover every node.
+      const forest = nodeForest(nodes);
+      const treeIndex = indexForest(forest);
+      const shown = forest.map((entry) => entry.node);
       const edges = edgesOf(shown);
       const graph = graphOf(shown, edges);
       // Keyed by node id because arrows are measured by id (frames re-index).
@@ -2126,7 +2035,6 @@ window.__ModuleLoader__.load({
       const tileRefs = React.useRef(Object.create(null));
       const keys = shown.map((node, index) => text(node.id) || `node-${index}`);
       const [expandedId, setExpandedId] = React.useState(null);
-      const [expandedSubSteps, setExpandedSubSteps] = React.useState(null);
       const collapsed = props.collapsed === true;
       const tally = STATUSES.map((status) => ({
         id: status,
@@ -2135,10 +2043,7 @@ window.__ModuleLoader__.load({
       // A node that left the board (or moved track) simply loses its expansion.
       const expanded = nodes.some((node) => text(node.id) === expandedId) ? expandedId : null;
       const expandedNode = expanded ? nodes.find((node) => text(node.id) === expanded) : null;
-      const subStepsParent = expandedSubSteps
-        ? shown.filter((node) => text(node.id) === expandedSubSteps)[0] || null
-        : null;
-      const subSteps = subStepsParent ? subStepsOf(nodes, text(subStepsParent.id)) : [];
+      const expandedEntry = expanded ? treeIndex.get(expanded) : null;
       // Arrows are measured by node id, not by array position: a grouped track
       // re-indexes every frame's nodes, so positions are not comparable.
       const idPairs = [];
@@ -2246,16 +2151,15 @@ window.__ModuleLoader__.load({
               // node keeps the same `node-N` fallback here and in `idPairs`.
               const tileId = keys[shown.indexOf(node)] || text(node.id);
               const nodeId = text(node.id);
-              const childCount = subStepsOf(nodes, nodeId).length;
+              const entry = treeIndex.get(nodeId);
               return h(NodePill, {
                 key: `tile-${tileId}`,
                 t,
                 scale,
+                now: Date.now(),
                 node,
-                childCount,
-                childrenOpen: Boolean(subStepsParent) && text(subStepsParent.id) === nodeId,
-                onToggleChildren: () =>
-                  setExpandedSubSteps((current) => (current === nodeId ? null : nodeId)),
+                children: entry ? entry.children : [],
+                onOpenNode: props.onOpenNode,
                 nodeRef: (element) => {
                   if (element) tileRefs.current[tileId] = element;
                   else delete tileRefs.current[tileId];
@@ -2583,28 +2487,20 @@ window.__ModuleLoader__.load({
               ),
             )
           : h('div', { style: { fontSize: fs('body'), color: T.text3 } }, t('empty_track')),
-        collapsed || !subStepsParent || subSteps.length === 0
-          ? null
-          : h(SubStepPanel, {
-              key: `substeps-${text(subStepsParent.id)}`,
-              t,
-              scale,
-              now: Date.now(),
-              parent: subStepsParent,
-              children: subSteps,
-              onOpenNode: props.onOpenNode,
-            }),
         collapsed || !expandedNode
           ? null
           : h(NodePeek, {
               key: 'peek',
               t,
               scale,
+              now: Date.now(),
               node: expandedNode,
+              children: expandedEntry ? expandedEntry.children : [],
               dependsLinks,
               blocksLinks,
               onCollapse: () => setExpandedId(null),
-              onOpenNode: () => props.onOpenNode(text(expandedNode.id)),
+              onOpenNode: props.onOpenNode,
+              onOpenThis: () => props.onOpenNode(text(expandedNode.id)),
             }),
       );
     }
@@ -2712,30 +2608,6 @@ window.__ModuleLoader__.load({
           },
         },
         t('stale'),
-      );
-    }
-
-    /** Solid status pill, shared by the node page header and the row list. */
-    function statusPill(t, status) {
-      const style = statusStyle(normalizeStatus(status));
-      return h(
-        'span',
-        {
-          style: {
-            display: 'inline-flex',
-            alignItems: 'center',
-            padding: '1px 7px',
-            borderRadius: 999,
-            border: `1px solid ${style.borderColor}`,
-            background: style.background,
-            color: style.color,
-            fontSize: fs('meta'),
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
-          },
-        },
-        statusWord(t, normalizeStatus(status)),
       );
     }
 
@@ -2886,122 +2758,20 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** One clickable node row on the track page. */
-    function NodeRow(props) {
-      const t = props.t;
-      const node = props.node;
-      const now = props.now;
-      const status = normalizeStatus(node.status);
-      const nodeId = text(node.id);
-      const title = text(node.title) || nodeId || t('untitled_node');
-      const summary = text(node.summary);
-      const next = text(node.next);
-      const detail = text(node.detail);
-      const depends = list(node.depends_on).filter((id) => typeof id === 'string' && id);
-      const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
-      const dim = props.dimmed && status !== 'active' && status !== 'blocked';
-      const highlighted = text(props.highlightId) !== '' && text(props.highlightId) === nodeId;
-
-      return h(
-        'button',
-        {
-          type: 'button',
-          ref: props.nodeRef,
-          'data-node-id': nodeId,
-          onClick: props.onOpen,
-          title: tpl(t('open_node'), { title }),
-          'aria-label': tpl(t('open_node'), { title }),
-          style: {
-            display: 'block',
-            width: '100%',
-            textAlign: 'left',
-            font: 'inherit',
-            background: 'transparent',
-            border: `1px solid ${T.border}`,
-            borderRadius: 7,
-            padding: '7px 9px',
-            marginBottom: 7,
-            cursor: 'pointer',
-            opacity: dim ? 0.3 : 1,
-            outline: highlighted ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
-            outlineOffset: 1,
-            transition: 'opacity 120ms ease, outline-color 150ms ease',
-          },
-        },
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 3 } },
-          statusPill(t, status),
-          kindTag(t, node, false),
-          h(
-            'span',
-            { className: `${PREFIX}-wrap`, style: { fontSize: fs('title'), fontWeight: 600, color: T.text, minWidth: 0 } },
-            title,
-          ),
-          nodeId
-            ? h(
-                'span',
-                { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap' } },
-                nodeId,
-              )
-            : null,
-          h('span', { style: { flex: 1 } }),
-          updated
-            ? h('span', { style: { fontSize: fs('meta'), color: T.text3, whiteSpace: 'nowrap', ...NUM } }, updated)
-            : null,
-          detail
-            ? h(
-                'span',
-                {
-                  title: tpl(t('detail_chars'), { n: detail.length }),
-                  style: {
-                    fontSize: fs('meta'),
-                    fontWeight: 700,
-                    letterSpacing: '0.04em',
-                    textTransform: 'uppercase',
-                    color: T.text2,
-                    background: T.sunken,
-                    border: `1px solid ${T.border}`,
-                    borderRadius: 4,
-                    padding: '0 4px',
-                    whiteSpace: 'nowrap',
-                  },
-                },
-                t('detail_badge'),
-              )
-            : null,
-        ),
-        h(
-          'div',
-          { className: `${PREFIX}-wrap`, style: { fontSize: fs('body'), color: summary ? T.text : T.text3, lineHeight: 1.6 } },
-          summary || t('no_summary'),
-        ),
-        next
-          ? h(
-              'div',
-              { className: `${PREFIX}-wrap`, style: { fontSize: fs('body'), color: T.text2, lineHeight: 1.55, marginTop: 3 } },
-              `→ ${next}`,
-            )
-          : null,
-        depends.length
-          ? h(
-              'div',
-              { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3, marginTop: 3, ...NUM } },
-              tpl(t('depends_on'), { ids: depends.join(', ') }),
-            )
-          : null,
-      );
-    }
-
     /** Level 2: one track — goal, tallies, node rows, then the track history. */
     /** Compact read-only dependency map: shows the branch wiring at a glance. */
     function TrackGraph(props) {
       const t = props.t;
       const now = props.now;
       const nodes = props.nodes;
-      // The mini map draws the top level only; a sub-step is named on its
-      // parent's mini card instead of taking a row of its own.
-      const shown = topLevelOf(nodes);
+      // The mini map draws the top-level nodes; every card nests its own
+      // subtree through NodeView, so a sub-step never takes a row of its own.
+      const forest = nodeForest(nodes);
+      const treeIndex = indexForest(forest);
+      const roots = text(props.kind)
+        ? forest.filter((entry) => kindOf(entry.node) === text(props.kind))
+        : forest;
+      const shown = roots.map((entry) => entry.node);
       const tileRefs = React.useRef({});
       const wrapRef = React.useRef(null);
       const edges = edgesOf(shown);
@@ -3052,6 +2822,18 @@ window.__ModuleLoader__.load({
       const openNode = (node) => {
         if (props.onOpenNode) props.onOpenNode(text(node.id));
       };
+      // How many nested levels a root's card draws when expanded. The root
+      // column widens with it so the deepest card keeps its text readable.
+      const chainDepthOf = (entry) => {
+        let deepest = 0;
+        const visit = (each, level) => {
+          if (!each) return;
+          deepest = Math.max(deepest, level);
+          list(each.children).forEach((child) => visit(child, level + 1));
+        };
+        visit(entry, 0);
+        return deepest;
+      };
       const renderRow = (column) =>
         h(
           'div',
@@ -3070,111 +2852,44 @@ window.__ModuleLoader__.load({
             const node = shown[offset];
             const nodeId = text(node.id);
             const tileKey = keys[offset] || nodeId || `node-${offset}`;
-            const status = normalizeStatus(node.status);
-            const title = text(node.title) || nodeId || t('untitled_node');
-            const childCount = subStepsOf(nodes, nodeId).length;
-                const age = ageText(numOr(ageOf(node.updated_at, now), null), t);
-                const highlighted = text(props.highlightId) !== '' && text(props.highlightId) === nodeId;
-                return h(
-                  'div',
-                  {
-                    key: `mini-node-${tileKey}`,
-                    className: `${PREFIX}-mini-node`,
-                    role: 'button',
-                    tabIndex: 0,
-                    'data-node-id': nodeId,
-                    'aria-label': tpl(t('open_node'), { title }),
-                    ref: (element) => {
-                      if (element) {
-                        tileRefs.current[tileKey] = element;
-                        if (props.nodeRefs && props.nodeRefs.current && nodeId) props.nodeRefs.current[nodeId] = element;
-                      } else {
-                        delete tileRefs.current[tileKey];
-                        if (props.nodeRefs && props.nodeRefs.current && nodeId) delete props.nodeRefs.current[nodeId];
-                      }
-                    },
-                    onClick: () => openNode(node),
-                    onKeyDown: (event) => {
-                      if (event && (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')) {
-                        if (typeof event.preventDefault === 'function') event.preventDefault();
-                        openNode(node);
-                      }
-                    },
-                    style: {
-                      width: MINI_COLUMN_WIDTH,
-                      flex: '0 0 auto',
-                      minHeight: 56,
-                      boxSizing: 'border-box',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'center',
-                      gap: 2,
-                      padding: '7px 9px 8px',
-                      border: `1px solid ${T.border}`,
-                      borderLeft: `3px solid ${statusColor(status)}`,
-                      borderRadius: 6,
-                      background: T.card,
-                      cursor: 'pointer',
-                      wordBreak: 'break-word',
-                      overflowWrap: 'anywhere',
-                      outline: highlighted ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
-                      outlineOffset: 1,
-                      transition: 'outline-color 150ms ease',
-                    },
-                  },
-                  h(
-                    'span',
-                    {
-                      style: {
-                        fontSize: fs('title'),
-                        color: T.text,
-                        fontWeight: 600,
-                        lineHeight: 1.35,
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
-                        wordBreak: 'break-word',
-                        overflowWrap: 'anywhere',
-                      },
-                    },
-                    title,
-                  ),
-                  h(
-                    'span',
-                    {
-                      style: {
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        fontSize: fs('meta'),
-                        color: T.text3,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        ...NUM,
-                      },
-                    },
-                    h('span', { style: { fontFamily: MONO, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis' } }, text(node.id)),
-                    kindTag(t, node, false),
-                    h('span', { style: { color: statusColor(status), fontWeight: 600 } }, t(status)),
-                    childCount > 0
-                      ? h(
-                          'span',
-                          {
-                            'data-substeps-count': text(node.id),
-                            title: tpl(t('sub_steps'), { n: childCount }),
-                            style: { fontWeight: 600, color: T.text2 },
-                          },
-                          `+${childCount}`,
-                        )
-                      : null,
-                    age
-                      ? h('span', { style: { marginLeft: 'auto', opacity: 0.9 } }, age)
-                      : null,
-                  ),
-                );
+            const entry = treeIndex.get(nodeId);
+            const chainDepth = chainDepthOf(entry);
+            return h(
+              'div',
+              {
+                key: `mini-node-${tileKey}`,
+                className: `${PREFIX}-mini-node`,
+                'data-chain-depth': String(chainDepth),
+                style: {
+                  width: MINI_COLUMN_WIDTH + chainDepth * MINI_CHAIN_STEP,
+                  flex: '0 0 auto',
+                },
+              },
+              h(NodeView, {
+                t,
+                node,
+                children: entry ? entry.children : [],
+                depth: 0,
+                scale: props.scale,
+                now,
+                expanded: false,
+                wrap: false,
+                highlightId: props.highlightId,
+                onOpen: () => openNode(node),
+                onChildOpen: (childNode) => openNode(childNode),
+                nodeRef: (element) => {
+                  if (element) {
+                    tileRefs.current[tileKey] = element;
+                    if (props.nodeRefs && props.nodeRefs.current && nodeId) props.nodeRefs.current[nodeId] = element;
+                  } else {
+                    delete tileRefs.current[tileKey];
+                    if (props.nodeRefs && props.nodeRefs.current && nodeId) delete props.nodeRefs.current[nodeId];
+                  }
+                },
               }),
             );
+          }),
+        );
       const foldRow = (chunk, chunkIndex, open) => {
         const tally = { done: 0, active: 0, blocked: 0, todo: 0 };
         chunk.columns.forEach((column) => {
@@ -3289,7 +3004,9 @@ window.__ModuleLoader__.load({
         ),
         h(
           'div',
-          { style: { padding: '2px 3px' } },
+          // A chain deeper than the viewport can hold scrolls sideways instead
+          // of clipping; ordinary maps keep their width and never scroll.
+          { style: { padding: '2px 3px', overflowX: 'auto' } },
           h(
             'div',
             {
@@ -3314,12 +3031,17 @@ window.__ModuleLoader__.load({
       const track = props.track;
       const now = props.now;
       const nodes = nodesOf(track);
-      // The kind filter is view-only state: it resets when the track page
-      // remounts (another track, or a page reload) and never reaches the board.
-      const [kindFilter, setKindFilter] = React.useState('');
+      // The kind filter lives in the panel so a trip to a node page and back
+      // keeps the choice; it is never written to the board.
+      const [localKind, setLocalKind] = React.useState('');
+      const kindFilter = typeof props.kindFilter === 'string' ? props.kindFilter : localKind;
+      const setKindFilter = typeof props.onKindFilter === 'function' ? props.onKindFilter : setLocalKind;
       const presentKinds = KINDS.filter((kind) => nodes.some((node) => kindOf(node) === kind));
       const activeKind = presentKinds.indexOf(kindFilter) >= 0 ? kindFilter : '';
-      const visibleNodes = activeKind ? nodes.filter((node) => kindOf(node) === activeKind) : nodes;
+      const forest = nodeForest(nodes);
+      const visibleRoots = activeKind
+        ? forest.filter((entry) => kindOf(entry.node) === activeKind)
+        : forest;
       const tally = { done: 0, active: 0, blocked: 0, todo: 0 };
       nodes.forEach((node) => {
         tally[normalizeStatus(node.status)] += 1;
@@ -3493,30 +3215,37 @@ window.__ModuleLoader__.load({
           : null,
         nodes.length === 0
           ? h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('empty_track'))
-          : nodes.length === 1
+          : visibleRoots.length === 1
             ? [
                 h('div', { key: 'heading', style: { ...metaLabelStyle(), marginBottom: 4 } }, t('nodes_heading')),
-                h(NodeRow, {
-                  key: text(visibleNodes[0].id) || 'node-0',
+                h(NodeView, {
+                  key: text(visibleRoots[0].node.id) || 'node-0',
                   t,
-                  node: visibleNodes[0],
+                  node: visibleRoots[0].node,
+                  children: visibleRoots[0].children,
+                  depth: 0,
+                  scale: props.scale,
                   now,
+                  expanded: false,
+                  wrap: false,
                   dimmed: props.actionableOnly,
                   highlightId,
+                  onOpen: () => props.onOpenNode(text(visibleRoots[0].node.id)),
+                  onChildOpen: (childNode) => props.onOpenNode(text(childNode.id)),
                   nodeRef: (element) => {
-                    const nodeId = text(visibleNodes[0].id);
+                    const nodeId = text(visibleRoots[0].node.id);
                     if (!nodeId) return;
                     if (element) nodeEls.current[nodeId] = element;
                     else delete nodeEls.current[nodeId];
                   },
-                  onOpen: () => props.onOpenNode(text(visibleNodes[0].id)),
                 }),
               ]
             : [
                 h(TrackGraph, {
                   key: 'map',
                   t,
-                  nodes: visibleNodes,
+                  nodes,
+                  kind: activeKind,
                   now,
                   highlightId,
                   nodeRefs: nodeEls,
@@ -3897,8 +3626,6 @@ window.__ModuleLoader__.load({
       const now = props.now;
       const status = normalizeStatus(node.status);
       const nodeId = text(node.id);
-      const title = text(node.title) || nodeId || t('untitled_node');
-      const summary = text(node.summary);
       const next = text(node.next);
       const detail = text(node.detail);
       const serverImages = list(node.images)
@@ -3981,11 +3708,24 @@ window.__ModuleLoader__.load({
         .map((id) => byId[id]);
       const blocks = entries.filter((entry) => list(entry.node.depends_on).indexOf(nodeId) >= 0);
       const trackId = text(track.id);
-      // One level: the cards that name this node as their parent. A same-track
-      // parent that is still in the payload gets a link; a dangling id is
-      // named as plain text instead of drawing a dead link.
+      // The node's subtree, to any depth: every child names this node as its
+      // parent, and a child may be a parent itself. A same-track parent that is
+      // still in the payload gets a link; a dangling id is named as plain text
+      // instead of drawing a dead link.
       const trackNodes = nodesOf(track);
-      const subSteps = subStepsOf(trackNodes, nodeId);
+      const forest = nodeForest(trackNodes);
+      const treeIndex = indexForest(forest);
+      const entry = treeIndex.get(nodeId);
+      const subSteps = entry ? entry.children : [];
+      const [localChildKind, setLocalChildKind] = React.useState('');
+      const kindFilter = typeof props.kindFilter === 'string' ? props.kindFilter : localChildKind;
+      const setKindFilter =
+        typeof props.onKindFilter === 'function' ? props.onKindFilter : setLocalChildKind;
+      const childKinds = KINDS.filter((kind) => subSteps.some((child) => kindOf(child.node) === kind));
+      const activeChildKind = childKinds.indexOf(kindFilter) >= 0 ? kindFilter : '';
+      const shownSubSteps = activeChildKind
+        ? subSteps.filter((child) => kindOf(child.node) === activeChildKind)
+        : subSteps;
       const parentId = text(node.parent);
       const parentNode =
         parentId && parentId !== nodeId
@@ -4242,23 +3982,43 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {},
+        childKinds.length >= 2
+          ? h(KindFilter, {
+              key: 'node-kind-filter',
+              t,
+              kinds: childKinds,
+              value: activeChildKind,
+              onChange: setKindFilter,
+            })
+          : null,
+        h(NodeView, {
+          key: `node-view-${nodeId}`,
+          t,
+          node,
+          children: shownSubSteps,
+          depth: 0,
+          scale: props.scale,
+          now,
+          expanded: true,
+          wrap: true,
+          subStepsMarker: true,
+          onOpen: undefined,
+          onChildOpen: (childNode) => props.onOpenNode(text(childNode.id)),
+        }),
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginBottom: 2 } },
-          h(
-            'span',
-            { className: `${PREFIX}-wrap`, style: { fontSize: fs('title'), fontWeight: 600, color: T.text, minWidth: 0 } },
-            title,
-          ),
-          statusPill(t, status),
-          kindTag(t, node, false),
-          nodeId ? h('span', { style: { fontFamily: MONO, fontSize: fs('meta'), color: T.text3 } }, nodeId) : null,
-        ),
-        h(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: fs('meta'), color: T.text3, marginBottom: 10 } },
+          {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              flexWrap: 'wrap',
+              fontSize: fs('meta'),
+              color: T.text3,
+              margin: '6px 0 10px',
+            },
+          },
           created ? h('span', { style: { ...NUM } }, tpl(t('created_ago'), { age: created })) : null,
-          updated ? h('span', { style: { ...NUM } }, tpl(t('updated_ago'), { age: updated })) : null,
           text(track.id)
             ? h(
                 'button',
@@ -4280,14 +4040,6 @@ window.__ModuleLoader__.load({
                 trackName,
               )
             : null,
-        ),
-        h(
-          'div',
-          {
-            className: `${PREFIX}-wrap`,
-            style: { fontSize: fs('title'), color: summary ? T.text : T.text3, lineHeight: 1.65, marginBottom: 11 },
-          },
-          summary || t('no_summary'),
         ),
         parentId
           ? h(
@@ -4329,26 +4081,6 @@ window.__ModuleLoader__.load({
                     ') \u2192',
                   )
                 : h('span', {}, tpl(t('parent_missing'), { id: parentId })),
-            )
-          : null,
-        subSteps.length
-          ? h(
-              'div',
-              { 'data-node-substeps': nodeId, style: { marginBottom: 12 } },
-              h(
-                'div',
-                { style: { ...metaLabelStyle(), marginBottom: 2 } },
-                tpl(t('sub_steps'), { n: subSteps.length }),
-              ),
-              subSteps.map((child) =>
-                h(SubStepArticle, {
-                  key: `substep-${text(child.id)}`,
-                  t,
-                  now,
-                  node: child,
-                  onOpen: props.onOpenNode,
-                }),
-              ),
             )
           : null,
         h(
@@ -5019,6 +4751,10 @@ window.__ModuleLoader__.load({
       const [fetching, setFetching] = React.useState(false);
       const [view, setView] = React.useState({ kind: 'board' });
       const [actionableOnly, setActionableOnly] = React.useState(false);
+      // One kind filter for the whole drill-down: the track page filters its
+      // top-level cards, a node page filters that node's direct sub-steps, and
+      // the choice survives the trip between the two.
+      const [kindFilter, setKindFilter] = React.useState('');
       const [density, setDensity] = React.useState(readDensity);
       const scale = DENSITIES[density] ? DENSITIES[density].scale : 1;
       // Every nested component reads the same type scale; render is synchronous
@@ -5343,6 +5079,8 @@ window.__ModuleLoader__.load({
             events,
             eventsKept,
             eventsTotal,
+            kindFilter,
+            onKindFilter: setKindFilter,
             onOpenNode: openNode,
             onOpenTrack: () => openTrack(text(currentNode.track && currentNode.track.id)),
             onRefresh: refresh,
@@ -5360,6 +5098,8 @@ window.__ModuleLoader__.load({
             eventsTotal,
             boardUpdatedAt: text(board.updated_at),
             actionableOnly,
+            kindFilter,
+            onKindFilter: setKindFilter,
             onOpenNode: openNode,
             onRefresh: refresh,
           }),

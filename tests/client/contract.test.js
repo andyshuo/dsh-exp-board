@@ -156,6 +156,36 @@ function flatKindBoard() {
   return payload;
 }
 
+/** One track whose nodes form a four-level chain, every level typed. */
+function treeBoard() {
+  const payload = fixtureBoard();
+  payload.board.tracks = [
+    {
+      id: 'track1',
+      name: 'Nested',
+      goal: 'One object, any depth',
+      nodes: [
+        node('t1-1', 'Root', 'done', { kind: 'setup', summary: 'Root summary' }),
+        node('t1-2', 'Child', 'active', { parent: 't1-1', kind: 'run', summary: 'Child summary' }),
+        node('t1-3', 'Grandchild', 'blocked', { parent: 't1-2', kind: 'sweep', summary: 'Grandchild summary' }),
+        node('t1-4', 'Great-grandchild', 'todo', { parent: 't1-3', kind: 'eval', summary: 'Great summary' }),
+      ],
+    },
+  ];
+  payload.counts = { done: 1, active: 1, blocked: 1, todo: 1 };
+  return payload;
+}
+
+/** The two children of the fixture's `tune schedule`, typed for a filter test. */
+function childKindBoard() {
+  const payload = fixtureBoard();
+  const nodes = payload.board.tracks[0].nodes;
+  nodes.filter((each) => each.id === 't1-4')[0].kind = 'run';
+  nodes.filter((each) => each.id === 't1-4a')[0].kind = 'run';
+  nodes.filter((each) => each.id === 't1-4b')[0].kind = 'eval';
+  return payload;
+}
+
 function emptyBoard() {
   return {
     ok: true,
@@ -750,41 +780,68 @@ describe('board render', () => {
       assert.equal(parentTile.length, 1);
       assert.match(textOf(parentTile[0]), /\+2 sub-steps/, 'the parent card counts its sub-steps');
 
-      const caret = labelled(card, 'Expand sub-steps — Tune schedule');
-      assert.equal(caret.length, 1, 'the caret only exists on a parent');
-      assert.equal(caret[0].props['aria-expanded'], 'false');
-      assert.equal(caret[0].props['aria-controls'], 'substeps-t1-4');
-      assert.equal(labelled(card, 'Expand sub-steps — Evaluate').length, 0);
+      const caret = findAll(
+        card,
+        (element) => element.props && element.props['data-substeps-toggle'] === 't1-4',
+      )[0];
+      assert.ok(caret, 'the parent card carries the sub-step control');
+      assert.match(caret.props['aria-label'], /^\+2 sub-steps — Expand sub-steps — Tune schedule$/u);
+      assert.equal(caret.props['aria-expanded'], 'false');
+      assert.equal(
+        caret.props['aria-controls'],
+        undefined,
+        'a collapsed toggle does not point at a container that is not rendered',
+      );
+      const collapsedToggleText = textOf(caret);
+      assert.match(collapsedToggleText, /\u25b8/u, 'a collapsed toggle shows the closed glyph');
+      assert.match(collapsedToggleText, /\+2 sub-steps/u, 'the visible count stays in the label');
+      assert.equal(
+        findAll(caret, (element) => element.props && element.props['aria-hidden'] === 'true').length,
+        1,
+        'the glyph is decorative and out of the accessible name',
+      );
+      assert.equal(
+        findAll(card, (element) => element.props && element.props['data-substeps-toggle'] === 't1-3').length,
+        0,
+        'a leaf node has no sub-step control',
+      );
 
       const edgeBox = findAll(card, (node) => node.props && typeof node.props['data-edges'] === 'string')[0];
       assert.equal(edgeBox.props['data-edges'], '1', 'a dependency on a sub-step draws no edge');
 
-      const opened = board.click(caret[0]);
-      assert.equal(labelledStarting(opened, 'Open track page — ').length, 3, 'the caret stays on the board page');
-      assert.equal(labelled(opened, 'Open node page — Tune schedule').length, 0, 'the caret does not open the peek');
+      const opened = board.click(caret);
+      assert.equal(labelledStarting(opened, 'Open track page — ').length, 3, 'the toggle stays on the board page');
+      assert.equal(labelled(opened, 'Open node page — Tune schedule').length, 0, 'the toggle does not open the peek');
       const rows = findAll(opened, (element) => element.props && element.props['data-substep-row']);
       assert.deepEqual(
         rows.map((row) => row.props['data-substep-row']),
         ['t1-4a', 't1-4b'],
-        'both sub-step rows are listed in board order',
+        'both sub-step cards are nested in board order',
       );
       assert.match(textOf(rows[0]), /Sweep LR/);
-      assert.match(textOf(rows[0]), /One sweep left before the scaling run/, 'the row carries its summary');
+      assert.match(textOf(rows[0]), /One sweep left before the scaling run/, 'the card carries its summary');
+      assert.match(textOf(rows[0]), /Active/, 'the card carries its status word');
       assert.match(textOf(rows[1]), /Warm restart/);
       assert.match(textOf(rows[1]), /Loss climbs from ep180/);
-      assert.equal(
-        findAll(rows[0], (element) => element.props && element.props['aria-label'] === 'Active').length,
-        1,
-        'the status dot is announced',
-      );
-      assert.equal(
-        findAll(rows[1], (element) => element.props && element.props['aria-label'] === 'Blocked').length,
-        1,
-      );
+      assert.match(textOf(rows[1]), /Blocked/);
+      assert.equal(kindBadges(rows[0]).length, 0, 'a kind-less sub-step draws no badge');
 
-      const openedCaret = labelled(trackCard(opened, 'Baseline'), 'Collapse sub-steps — Tune schedule');
-      assert.equal(openedCaret.length, 1);
-      assert.equal(openedCaret[0].props['aria-expanded'], 'true');
+      const openedCaret = findAll(
+        trackCard(opened, 'Baseline'),
+        (element) => element.props && element.props['data-substeps-toggle'] === 't1-4',
+      )[0];
+      assert.equal(openedCaret.props['aria-expanded'], 'true');
+      assert.equal(openedCaret.props['aria-controls'], 'substeps-t1-4', 'expanded points at the rendered list');
+      assert.match(openedCaret.props['aria-label'], /^\+2 sub-steps — Collapse sub-steps — Tune schedule$/u);
+      const expandedToggleText = textOf(openedCaret);
+      assert.match(expandedToggleText, /\u25be/u, 'the open toggle flips the glyph');
+      assert.notEqual(expandedToggleText, collapsedToggleText, 'the visible text changes with the state');
+      assert.notEqual(
+        openedCaret.props.style.background,
+        caret.props.style.background,
+        'the expanded state changes the visible fill',
+      );
+      assert.notEqual(openedCaret.props.style.color, caret.props.style.color);
 
       const childPage = board.click(rows[0]);
       const childText = textOf(childPage);
@@ -796,7 +853,7 @@ describe('board render', () => {
       const parentLink = findAll(childPage, (element) => element.props && element.props['data-node-parent'] === 't1-4');
       assert.equal(parentLink.length, 1, 'the parent line links to the parent node page');
       const parentPage = board.click(parentLink[0]);
-      assert.match(textOf(parentPage), /Sub-steps \(2\)/);
+      assert.match(textOf(parentPage), /\+2 sub-steps/);
     } finally {
       board.dispose();
     }
@@ -825,10 +882,10 @@ describe('board render', () => {
       const trackPage = board.click(labelled(board.tree, 'Open track page — Baseline')[0]);
       const nodePage = board.click(labelled(trackPage, 'Open node page — Tune schedule')[0]);
       const pageText = textOf(nodePage);
-      assert.match(pageText, /Sub-steps \(2\)/);
+      assert.match(pageText, /\+2 sub-steps/);
       assert.ok(
-        pageText.indexOf('Sub-steps (2)') < pageText.indexOf('Detail'),
-        'the sub-steps section sits above the detail block',
+        pageText.indexOf('+2 sub-steps') < pageText.indexOf('Detail'),
+        'the nested sub-step cards sit above the detail block',
       );
 
       const section = findAll(nodePage, (element) => element.props && element.props['data-node-substeps']);
@@ -841,7 +898,7 @@ describe('board render', () => {
       assert.match(textOf(rows[0]), /Sweep LR/);
       assert.match(textOf(rows[0]), /One sweep left before the scaling run/, 'the row shows the summary');
 
-      const childPage = board.click(findAll(rows[1], (element) => element.props && typeof element.props.onClick === 'function' && element.type === 'button')[0]);
+      const childPage = board.click(rows[1]);
       assert.match(textOf(childPage), /Warm restart/);
       assert.match(textOf(childPage), /t1-4b/);
 
@@ -883,7 +940,9 @@ describe('board render', () => {
     const board = await renderBoard(fixtureBoard());
     try {
       let tree = board.click(labelled(trackCard(board.tree, 'Baseline'), 'Show all 5 nodes')[0]);
-      tree = board.click(labelled(trackCard(tree, 'Baseline'), 'Expand sub-steps — Tune schedule')[0]);
+      tree = board.click(
+        findAll(trackCard(tree, 'Baseline'), (element) => element.props && element.props['data-substeps-toggle'] === 't1-4')[0],
+      );
       assert.equal(findAll(tree, (element) => element.props && element.props['data-substeps']).length, 1);
 
       // Deleted parent: the Host clears the children's `parent` when it removes
@@ -904,7 +963,7 @@ describe('board render', () => {
       const removedCard = trackCard(tree, 'Baseline');
       assert.equal(labelled(removedCard, 'Expand card — Sweep LR').length, 1);
       assert.equal(labelled(removedCard, 'Expand card — Warm restart').length, 1);
-      assert.equal(labelledStarting(removedCard, 'Expand sub-steps — ').length, 0);
+      assert.equal(findAll(removedCard, (element) => element.props && element.props['data-substeps-toggle']).length, 0);
 
       // Moved parent: the client keeps the child in its own track; a parent id
       // that does not resolve in that track is ignored and the card stays
@@ -1030,11 +1089,11 @@ describe('kind badges and the track kind filter', () => {
       assert.ok(tileBadge, 'the tile carries a badge');
       assert.equal(tileBadge.props['data-kind'], 'run');
       assert.equal(textOf(tileBadge), 'Run');
-      // The active tile is a solid blue fill, so the chip takes the solid branch:
-      // white text on a translucent scrim, keeping the card colour visible.
-      assert.equal(tileBadge.props.style.color, 'var(--dsw-static-neutral-bluish-00, #ffffff)');
-      assert.equal(tileBadge.props.style.background, 'rgba(0, 0, 0, 0.36)');
-      assert.equal(tileBadge.props.style.border, '1px solid rgba(255, 255, 255, 0.55)');
+      // Every node card is a bordered light card now, so the badge keeps its
+      // own opaque tint; the status lives in the marker and its word instead.
+      assert.equal(tileBadge.props.style.color, '#2d6bb7');
+      assert.equal(tileBadge.props.style.background, '#e6eef7');
+      assert.equal(tileBadge.props.style.border, '1px solid rgba(47, 111, 191, 0.45)');
 
       // Opening the tile adds the read panel, which carries the same badge
       // beside the status word.
@@ -1081,10 +1140,10 @@ describe('kind badges and the track kind filter', () => {
     }
   });
 
-  test('every kind badge clears 4.5:1 on both chip branches', async () => {
-    // Two surfaces for the same eight kinds: the board tiles (done / active /
-    // blocked are solid fills, todo is the light tile) and the track map (white
-    // cards), so both chip branches are measured.
+  test('every kind badge clears 4.5:1 on its card', async () => {
+    // The same eight kinds on two mounts: the board overview cards and the
+    // track map. Both are light NodeView cards now, so the badge always takes
+    // its opaque tint branch; the ratio is measured against that tint.
     const payload = fixtureBoard();
     const kinds = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
     const statuses = ['done', 'active', 'blocked', 'todo'];
@@ -1093,25 +1152,7 @@ describe('kind badges and the track kind filter', () => {
     );
     payload.board.tracks = [payload.board.tracks[0]];
 
-    const SOLID = { done: '#22c55e', active: '#3b82f6', blocked: '#ef4444' };
-    const LIGHT = '#f4f4f4'; // the todo tile, the sunken page, the white map card
     const WHITE = '#ffffff';
-
-    // Resolve a chip style to { foreground, background, composited }, where a
-    // translucent chip is composited over the surface it is painted on.
-    const resolve = (style, surface) => {
-      const foreground = style.color.startsWith('var(')
-        ? WHITE
-        : style.color;
-      const raw = style.background;
-      if (raw.startsWith('#')) return { foreground, background: raw, composited: raw };
-      const rgba = raw.match(/rgba?\(([^)]+)\)/u)[1].split(',').map(Number);
-      const alpha = rgba.length > 3 ? rgba[3] : 1;
-      const base = [1, 3, 5].map((index) => parseInt(surface.slice(index, index + 2), 16));
-      const composited = rgbToHex(rgba.slice(0, 3).map((channel, index) => channel * alpha + base[index] * (1 - alpha)));
-      return { foreground, background: raw, composited };
-    };
-
     const board = await renderBoard(payload);
     try {
       const showAll = labelled(board.tree, 'Show all 8 nodes')[0];
@@ -1119,33 +1160,15 @@ describe('kind badges and the track kind filter', () => {
       const tiles = labelledStarting(board.click(showAll), 'Expand card — ');
       assert.equal(tiles.length, 8, 'one tile per kind');
 
-      const boardRatios = {};
       tiles.forEach((tile, index) => {
         const kind = kinds[index];
         const status = statuses[index % statuses.length];
         const badge = kindBadges(tile)[0];
         assert.ok(badge, `${kind}: the tile carries a badge`);
-        const surface = SOLID[status] || LIGHT;
-        const chip = resolve(badge.props.style, surface);
-        const ratio = contrastRatio(chip.foreground, chip.composited);
+        assert.match(badge.props.style.background, /^#[0-9a-f]{6}$/u, `${kind}: opaque tint on the card`);
+        assert.ok(!badge.props.style.color.startsWith('var('), `${kind}: the tint keeps its foreground`);
+        const ratio = contrastRatio(badge.props.style.color, badge.props.style.background);
         assert.ok(ratio >= 4.5, `${kind} on ${status}: ${ratio.toFixed(2)}:1`);
-        boardRatios[kind] = { status, ratio: Number(ratio.toFixed(2)) };
-        // A solid fill gets the scrim branch, a light tile the tint branch.
-        if (SOLID[status]) {
-          assert.match(badge.props.style.background, /^rgba\(0, 0, 0, 0\./u, `${kind}: scrim on a solid fill`);
-        } else {
-          assert.match(badge.props.style.background, /^#[0-9a-f]{6}$/u, `${kind}: opaque tint on a light tile`);
-        }
-      });
-
-      // Todo tiles are the sunken tint, not white: the foreground must still read.
-      kinds.forEach((kind, index) => {
-        if (statuses[index % statuses.length] !== 'todo') return;
-        const ratio = contrastRatio(
-          resolve(kindBadges(tiles[index])[0].props.style, LIGHT).foreground,
-          resolve(kindBadges(tiles[index])[0].props.style, LIGHT).composited,
-        );
-        assert.ok(ratio >= 4.5, `${kind} on the sunken tile: ${ratio.toFixed(2)}:1`);
       });
 
       assert.deepEqual(
@@ -1153,8 +1176,9 @@ describe('kind badges and the track kind filter', () => {
         ['Setup', 'Run', 'Sweep', 'Eval', 'Compare', 'Incident', 'Decision', 'Deliverable'],
       );
 
-      // The other branch: the track page's white map cards. These eight kinds
-      // sit on a second, flat track so the map does not fold into chunks.
+      // The track page's map cards are the same NodeView, so they show the same
+      // eight tints; these eight kinds sit on a flat track so the map does not
+      // fold into chunks.
       const flat = await renderBoard(flatKindBoard());
       try {
         const trackPage = flat.click(labelled(flat.tree, 'Open track page — Flat kinds')[0]);
@@ -1164,12 +1188,9 @@ describe('kind badges and the track kind filter', () => {
           const badge = kindBadges(card)[0];
           assert.ok(badge, 'the map card carries a badge');
           const kind = badge.props['data-kind'];
-          const chip = resolve(badge.props.style, WHITE);
-          const ratio = contrastRatio(chip.foreground, chip.composited);
-          assert.ok(ratio >= 4.5, `${kind} on a white map card: ${ratio.toFixed(2)}:1`);
-          // A white card takes the opaque tint branch, never the solid scrim.
-          assert.match(badge.props.style.background, /^#[0-9a-f]{6}$/u, `${kind}: opaque tint on a light card`);
-          assert.ok(!badge.props.style.color.startsWith('var('), `${kind}: the tint branch keeps its own foreground`);
+          assert.match(badge.props.style.background, /^#[0-9a-f]{6}$/u, `${kind}: opaque tint on the card`);
+          const ratio = contrastRatio(badge.props.style.color, badge.props.style.background);
+          assert.ok(ratio >= 4.5, `${kind} on a map card: ${ratio.toFixed(2)}:1`);
         });
       } finally {
         flat.dispose();
@@ -2309,6 +2330,7 @@ describe('event log trim notice', () => {
   });
 });
 
+
 describe('action buttons (#70)', () => {
   const PRIMARY = 'var(--dsw-static-blue-600, #2563eb)';
   const SECONDARY_BG = 'var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14))';
@@ -2498,6 +2520,420 @@ describe('back history (#72)', () => {
       const returned = board.click(labelled(trackPage, BACK)[0]);
       assert.equal(labelled(returned, BACK).length, 0, 'Back from the crumb target stops at the board');
       assert.ok(trackCard(returned, 'Baseline'), 'the old node branch was truncated');
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('one recursive NodeView, any depth', () => {
+  const BG = 'var(--dsw-alias-bg-layer-2, #ffffff)';
+  const SUNKEN = 'var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14))';
+
+  /** Every NodeView root, in document order. */
+  function nodeViews(tree) {
+    return findAll(
+      tree,
+      (element) => element.props && typeof element.props['data-node-view'] === 'string',
+    );
+  }
+
+  /** One node's own fields (not its descendants'), in document order. */
+  function ownFields(view) {
+    const out = [];
+    const visit = (node) => {
+      if (!node) return;
+      if (node.props && typeof node.props['data-node-field'] === 'string') {
+        out.push(node.props['data-node-field']);
+      }
+      // A sub-step card belongs to the child, not to this node's field list.
+      if (node.props && typeof node.props['data-substeps'] === 'string') return;
+      const children = node.props && Array.isArray(node.props.children) ? node.props.children : [];
+      children.forEach(visit);
+    };
+    visit(view);
+    return out;
+  }
+
+  /** The class names and text runs of a subtree, in document order. */
+  function shapeOf(view) {
+    const classes = [];
+    const texts = [];
+    walk(view, (node) => {
+      if (node.type === '#text') texts.push(node.text);
+      if (node.props && typeof node.props.className === 'string') classes.push(node.props.className);
+    });
+    return { classes, texts };
+  }
+
+  /** The meta row of one NodeView root (status word + kind badge live there). */
+  function metaOf(view) {
+    return findAll(
+      view,
+      (element) =>
+        element.props &&
+        typeof element.props.className === 'string' &&
+        element.props.className.endsWith('-view-meta'),
+    )[0];
+  }
+
+  /** Open a track page from the board. */
+  function openTrack(board, name) {
+    const link = labelled(board.tree, `Open track page — ${name}`);
+    assert.equal(link.length, 1);
+    return board.click(link[0]);
+  }
+
+  /** The sub-step toggle of one node in the current tree. */
+  function toggleOf(tree, nodeId) {
+    const toggle = findAll(
+      tree,
+      (element) => element.props && element.props['data-substeps-toggle'] === nodeId,
+    )[0];
+    assert.ok(toggle, `the ${nodeId} sub-step control exists`);
+    return toggle;
+  }
+
+  test('a four-level tree renders four nested cards with the same fields at every level', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      // Track page: the map draws the root; expand its chain level by level.
+      let tree = openTrack(board, 'Nested');
+      tree = board.click(toggleOf(tree, 't1-1'));
+      tree = board.click(toggleOf(tree, 't1-2'));
+      tree = board.click(toggleOf(tree, 't1-3'));
+
+      const views = nodeViews(tree);
+      assert.deepEqual(
+        views.map((view) => view.props['data-node-view']),
+        ['t1-1', 't1-2', 't1-3', 't1-4'],
+        'the data supplies the depth; nothing caps it',
+      );
+
+      // Card-in-card: the background alternates so each border is visible, and
+      // every level keeps a border, a radius and padding.
+      assert.deepEqual(
+        views.map((view) => view.props.style.background),
+        [BG, SUNKEN, BG, SUNKEN],
+      );
+      // A card's real left offset from the root's border box accumulates its
+      // own 12px indent plus every ancestor's border and left padding. Summing
+      // marginLeft alone would pass even if the nesting geometry were broken.
+      const paddingLeft = (style) => {
+        const parts = String(style.padding).trim().split(/\s+/);
+        const horizontal = parts.length === 1 ? parts[0] : parts.length === 3 ? parts[1] : parts[1];
+        return Number.parseFloat(horizontal) || 0;
+      };
+      const borderLeft = (style) => Number.parseFloat(String(style.border).trim().split(/\s+/)[0]) || 0;
+      const offsets = new Map();
+      const measure = (element, parent) => {
+        const style = (element.props && element.props.style) || {};
+        const isView = Boolean(element.props && element.props['data-node-view']);
+        const offset = parent
+          ? offsets.get(parent) +
+            paddingLeft(parent.props.style) +
+            borderLeft(parent.props.style) +
+            (Number(style.marginLeft) || 0)
+          : 0;
+        if (isView) offsets.set(element, offset);
+        const children = element.props && Array.isArray(element.props.children) ? element.props.children : [];
+        children.forEach((child) => measure(child, isView ? element : parent));
+      };
+      measure(tree, null);
+      // root border box at 0; each level adds its 12px indent plus the parent's
+      // 1px border and 14/12/10px left padding.
+      assert.deepEqual(
+        views.map((view) => offsets.get(view)),
+        [0, 27, 52, 75],
+        'the four cards step inward by the measured indent + parent border + parent padding',
+      );
+      const radii = views.map((view) => view.props.style.borderRadius);
+      radii.forEach((radius, index) => {
+        assert.ok(Number(radius) > 0, `level ${index + 1} keeps a radius`);
+        assert.match(String(views[index].props.style.border), /^1px solid /u);
+        assert.ok(String(views[index].props.style.padding).length > 0, `level ${index + 1} keeps padding`);
+      });
+
+      // The field set and its order do not depend on the level.
+      assert.deepEqual(ownFields(views[0]), ['status', 'kind', 'id', 'title', 'summary', 'substeps', 'time']);
+      assert.deepEqual(ownFields(views[1]), ['status', 'kind', 'id', 'title', 'summary', 'substeps', 'time']);
+      assert.deepEqual(ownFields(views[2]), ['status', 'kind', 'id', 'title', 'summary', 'substeps', 'time']);
+      assert.deepEqual(ownFields(views[3]), ['status', 'kind', 'id', 'title', 'summary', 'time']);
+
+      // Every level carries a status word and its kind badge (not only the top).
+      const statusWords = ['Done', 'Active', 'Blocked', 'Todo'];
+      const kindLabels = ['Setup', 'Run', 'Sweep', 'Eval'];
+      views.forEach((view, index) => {
+        const meta = metaOf(view);
+        assert.ok(meta, `level ${index + 1} has a meta row`);
+        assert.match(textOf(meta), new RegExp(statusWords[index]), `level ${index + 1} names its status`);
+        assert.equal(kindBadges(meta).length, 1, `level ${index + 1} carries its kind badge`);
+        assert.equal(textOf(kindBadges(meta)[0]), kindLabels[index]);
+        assert.match(textOf(view), new RegExp(`${['Root', 'Child', 'Grandchild', 'Great'][index]} summary`));
+      });
+
+      // No leaf ever grows a "+0" counter.
+      assert.equal(
+        findAll(
+          views[3],
+          (element) => element.props && element.props['data-node-field'] === 'substeps',
+        ).length,
+        0,
+      );
+      assert.doesNotMatch(textOf(views[3]), /\+0 /u);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('expanding or collapsing one level only affects its own subtree', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const trackPage = openTrack(board, 'Nested');
+      let tree = board.click(labelledStarting(trackPage, 'Open node page — ')[0]);
+      // The node page roots the same component expanded, so the chain shows.
+      assert.deepEqual(nodeViews(tree).map((view) => view.props['data-node-view']), ['t1-1', 't1-2']);
+      tree = board.click(toggleOf(tree, 't1-2'));
+      tree = board.click(toggleOf(tree, 't1-3'));
+      assert.deepEqual(nodeViews(tree).map((view) => view.props['data-node-view']), [
+        't1-1',
+        't1-2',
+        't1-3',
+        't1-4',
+      ]);
+
+      // Collapsing the grandchild hides only its own child.
+      tree = board.click(toggleOf(tree, 't1-3'));
+      assert.deepEqual(nodeViews(tree).map((view) => view.props['data-node-view']), ['t1-1', 't1-2', 't1-3']);
+      // Collapsing the child hides its subtree; the root stays.
+      tree = board.click(toggleOf(tree, 't1-2'));
+      assert.deepEqual(nodeViews(tree).map((view) => view.props['data-node-view']), ['t1-1', 't1-2']);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the same node has the same class and text sequence on the track page and on its own page', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      // Track page: expand the root so its child card is rendered, collapsed.
+      let tree = openTrack(board, 'Nested');
+      tree = board.click(toggleOf(tree, 't1-1'));
+      const onTrack = nodeViews(tree).filter((view) => view.props['data-node-view'] === 't1-2')[0];
+      assert.ok(onTrack, 'the child card is nested under the root');
+
+      // Its own page roots at the same node; collapse it so the compared card
+      // is in the same expansion state as the nested one.
+      const childPage = board.click(onTrack);
+      const childTree = board.click(toggleOf(childPage, 't1-2'));
+      const onPage = nodeViews(childTree).filter((view) => view.props['data-node-view'] === 't1-2')[0];
+      assert.ok(onPage, 'the same node is the page root');
+
+      assert.deepEqual(shapeOf(onPage).classes, shapeOf(onTrack).classes, 'the same className sequence');
+      assert.deepEqual(shapeOf(onPage).texts, shapeOf(onTrack).texts, 'the same text-node sequence');
+      assert.deepEqual(ownFields(onPage), ownFields(onTrack));
+      // Only the size/indent differ: the page root starts one step further out.
+      assert.equal(onTrack.props.style.marginLeft, 12);
+      assert.equal(onPage.props.style.marginLeft, 0);
+      const titleOf = (view) =>
+        findAll(
+          view,
+          (element) => element.props && element.props['data-node-field'] === 'title',
+        )[0];
+      assert.equal(titleOf(onPage).props.style.fontSize, titleOf(onTrack).props.style.fontSize);
+      assert.equal(titleOf(onPage).props.style.fontSize, 15, 'no page-level enlargement');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the kind filter works on the track page and on a node page, and survives the trip', async () => {
+    const board = await renderBoard(childKindBoard());
+    try {
+      let tree = openTrack(board, 'Baseline');
+      assert.deepEqual(
+        kindChips(tree).map((chip) => chip.props['data-kind']),
+        ['', 'run', 'eval'],
+      );
+      const run = kindChips(tree).find((chip) => chip.props['data-kind'] === 'run');
+      tree = board.click(run);
+      assert.deepEqual(
+        labelledStarting(tree, 'Open node page — ').map((card) => card.props['aria-label']),
+        ['Open node page — Tune schedule'],
+      );
+
+      // The node page filters its direct sub-steps with the same choice.
+      const nodePage = board.click(labelled(tree, 'Open node page — Tune schedule')[0]);
+      const chips = kindChips(nodePage);
+      assert.deepEqual(chips.map((chip) => chip.props['data-kind']), ['', 'run', 'eval']);
+      assert.equal(
+        chips.find((chip) => chip.props['data-kind'] === 'run').props['aria-pressed'],
+        'true',
+      );
+      const rows = findAll(nodePage, (element) => element.props && element.props['data-substep-row']);
+      assert.deepEqual(rows.map((row) => row.props['data-substep-row']), ['t1-4a']);
+
+      // Back on the track page the choice is still there.
+      const back = findAll(
+        nodePage,
+        (element) => element.type === 'button' && textOf(element) === 'Baseline',
+      )[0];
+      const trackAgain = board.click(back);
+      assert.equal(
+        kindChips(trackAgain).find((chip) => chip.props['data-kind'] === 'run').props['aria-pressed'],
+        'true',
+      );
+      assert.deepEqual(
+        labelledStarting(trackAgain, 'Open node page — ').map((card) => card.props['aria-label']),
+        ['Open node page — Tune schedule'],
+        'the track page stayed filtered',
+      );
+
+      // Reopening the node page and choosing All restores both sub-steps.
+      const reopened = board.click(labelled(trackAgain, 'Open node page — Tune schedule')[0]);
+      const all = kindChips(reopened).find((chip) => chip.props['data-kind'] === '');
+      const restored = board.click(all);
+      assert.deepEqual(
+        findAll(restored, (element) => element.props && element.props['data-substep-row']).map(
+          (row) => row.props['data-substep-row'],
+        ),
+        ['t1-4a', 't1-4b'],
+      );
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a six-level chain keeps its map column readable and renders every level', async () => {
+    // A second root keeps the track page on the map (one root would take the
+    // single-row layout instead).
+    const payload = treeBoard();
+    const nodes = payload.board.tracks[0].nodes;
+    nodes.push(node('t1-5', 'Level five', 'active', { parent: 't1-4', kind: 'run', summary: 'Five summary' }));
+    nodes.push(node('t1-6', 'Level six', 'todo', { parent: 't1-5', kind: 'decision', summary: 'Six summary' }));
+    nodes.push(node('t1-7', 'Side check', 'done', { kind: 'eval', summary: 'Second root' }));
+
+    const board = await renderBoard(payload);
+    try {
+      let tree = openTrack(board, 'Nested');
+      const tiles = findAll(
+        tree,
+        (element) =>
+          element.props &&
+          typeof element.props.className === 'string' &&
+          element.props.className.endsWith('-mini-node'),
+      );
+      const chain = tiles.filter((tile) => tile.props['data-chain-depth'] === '5')[0];
+      assert.ok(chain, 'the six-level root is on the map');
+      // Every nested level costs the card 12px indent + 20px padding, so the
+      // column grows by the same 32px per level: depth six keeps 208px of text.
+      assert.equal(chain.props.style.width, 240 + 5 * 32);
+      const side = tiles.filter((tile) => tile.props['data-chain-depth'] === '0')[0];
+      assert.ok(side, 'a flat root keeps the plain column width');
+      assert.equal(side.props.style.width, 240);
+
+      // Expanding the chain level by level reaches depth six.
+      for (const id of ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5']) {
+        tree = board.click(toggleOf(tree, id));
+      }
+      assert.deepEqual(
+        nodeViews(tree).map((view) => view.props['data-node-view']),
+        ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5', 't1-6', 't1-7'],
+      );
+      const deepest = nodeViews(tree).filter((view) => view.props['data-node-view'] === 't1-6')[0];
+      assert.equal(deepest.props.style.marginLeft, 12, 'each level still indents one step inside its parent');
+      assert.equal(deepest.props['data-depth'], '5');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('every card group is named, including the plain node-page root', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const nodePage = board.click(labelled(openTrack(board, 'Nested'), 'Open node page — Root')[0]);
+      const root = nodeViews(nodePage).filter((view) => view.props['data-node-view'] === 't1-1')[0];
+      assert.equal(root.props.role, 'group');
+      assert.equal(root.props['aria-label'], 'Root', 'the page root names itself with the node title');
+
+      const nested = board.click(toggleOf(nodePage, 't1-2'));
+      const grandchild = nodeViews(nested).filter((view) => view.props['data-node-view'] === 't1-3')[0];
+      assert.equal(grandchild.props.role, 'group');
+      assert.equal(grandchild.props['aria-label'], 'Open node page — Grandchild');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('Back from a depth-two node page walks parent, track and board', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const trackPage = openTrack(board, 'Nested');
+      const rootPage = board.click(labelled(trackPage, 'Open node page — Root')[0]);
+      const childPage = board.click(labelled(rootPage, 'Open node page — Child')[0]);
+      assert.match(textOf(childPage), /Child summary/);
+      assert.equal(labelled(childPage, 'Back to the previous page').length, 1);
+
+      // The child page already shows its nested Grandchild card; walk back
+      // through the parent page, the track page and finally the board.
+      const grandchildPage = board.click(labelled(childPage, 'Open node page — Grandchild')[0]);
+      assert.match(textOf(grandchildPage), /Grandchild summary/);
+
+      const backToChild = board.click(labelled(grandchildPage, 'Back to the previous page')[0]);
+      assert.match(textOf(backToChild), /Child summary/, 'Back lands on the parent node page');
+      const backToRoot = board.click(labelled(backToChild, 'Back to the previous page')[0]);
+      assert.match(textOf(backToRoot), /Root summary/, 'Back lands on the grandparent node page');
+      const backToTrack = board.click(labelled(backToRoot, 'Back to the previous page')[0]);
+      assert.match(textOf(backToTrack), /Add a card/, 'Back lands on the track page, not another node');
+      assert.match(textOf(backToTrack), /Nested/);
+      const backToBoard = board.click(labelled(backToTrack, 'Back to the previous page')[0]);
+      assert.ok(trackCard(backToBoard, 'Nested'), 'Back lands on the board');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a depth-two node page still renders links, a fence, a table and an asset image', async () => {
+    const payload = treeBoard();
+    const target = payload.board.tracks[0].nodes.filter((each) => each.id === 't1-3')[0];
+    target.detail = [
+      'Deep note',
+      '',
+      'See [the handoff](https://example.com/handoff).',
+      '',
+      '| metric | value |',
+      '| --- | --- |',
+      '| loss | 0.42 |',
+      '',
+      '```text',
+      'level 3',
+      '```',
+      '',
+      '![chart](asset:0123456789abcdef)',
+    ].join('\n');
+    target.images = [{ id: '0123456789abcdef', label: 'chart', added_at: NOW }];
+
+    const board = await renderBoard(payload);
+    try {
+      let tree = openTrack(board, 'Nested');
+      tree = board.click(toggleOf(tree, 't1-1'));
+      tree = board.click(toggleOf(tree, 't1-2'));
+      const page = board.click(labelled(tree, 'Open node page — Grandchild')[0]);
+
+      const anchors = findAll(
+        page,
+        (element) => element.type === 'a' && element.props.href === 'https://example.com/handoff',
+      );
+      assert.equal(anchors.length, 1, 'the markdown link renders as an anchor');
+      assert.equal(anchors[0].props.target, '_blank');
+      assert.equal(findAll(page, (element) => element.type === 'pre').length, 1, 'the fence renders as pre');
+      assert.equal(findAll(page, (element) => element.type === 'table').length, 1, 'the pipe table renders');
+      const image = findAll(
+        page,
+        (element) => element.type === 'img' && element.props.src === '/exp-board/asset?id=0123456789abcdef',
+      );
+      assert.equal(image.length, 1, 'the inline asset image renders at depth two');
+      assert.equal(image[0].props.alt, 'chart');
     } finally {
       board.dispose();
     }
