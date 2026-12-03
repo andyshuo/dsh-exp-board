@@ -24,7 +24,7 @@ Track 2: Dataset B (Scaling)
 - **專案分組（track 分組）**：track 也可帶 `group`（≤40 字，例如 `C1`、`C2`）。同一個 group 的 track 會收在一個**可折疊的專案標題**下（標題顯示 group 名稱、track 數與折疊箭頭），沒設 group 的 track 落在最後的「未分組」區；整張板都沒有 group 時維持原本的平面多欄 grid，所以分組是 opt-in、不影響舊看板。
 - **節點內容分類（kind）**：節點可帶 `kind`（`setup` / `run` / `sweep` / `eval` / `comparison` / `incident` / `decision` / `deliverable`），標示「這張卡回答什麼問題」，和「現在卡在哪」的 `status` 正交——同一個 `sweep` 可以是 `done` 或 `blocked`。`board_view` 會在 id 後面印 `[sweep]`，`full: true` 多一行 `kind:`；沒設定 kind 的舊板輸出完全不變。
 - **分支與多對多連線**：一個節點可以同時指向多個節點（分支）、也可以被多個節點指向（匯合）；`depends_on` 可以指向任何 track 的節點。工具會拒絕成環的依賴（`would create a cycle`），看板永遠是單向的 DAG。
-- **子步驟（`parent`，只有一層）**：子步驟用 `parent` 表達一層，父節點必須是同一 track 的頂層節點；有子步驟的節點不能變成別人的子步驟，也不能在還有子步驟時被刪除（先刪子步驟，或用 `board_edit { target: "node", node: <child>, parent: "" }` 清掉）。`parent` 表達「這張卡屬於哪張卡」，`depends_on` 表達「依賴順序」，兩者可以並存。
+- **子步驟（`parent`，可任意遞迴）**：`parent` 指向同一 track 的任一節點，深度不限；父節點不可是自己，也不能成環（沿 ancestor 鏈檢查）。有子步驟的節點可以再當別人的子步驟，任何節點都能再長出子步驟。`board_view` 逐層縮排，每層多 2 個空白。刪一個有子步驟的節點要加 `cascade: true` 連同整棵子樹一起刪（每個節點各留一筆 `deleted` 事件）；跨 track 移動會帶著整棵子樹，子節點的 `parent` 不變。`parent` 表達「這張卡屬於哪張卡」，`depends_on` 表達「依賴順序」，兩者可以並存。（client 端「卡中有卡」的多層視覺是另一張票 #67。）
 - **三層頁面深度（breadcrumb + 返回上一層）**：
   1. **看板頁**：全部 track 的鳥瞰圖；
   2. **track 頁**（點 track 標題）：目標、狀態統計、**這條線的完整依賴關係圖**（每張mini卡有標題、狀態、更新時間），加一句提示，加上這條線的狀態變更歷史——節點列已移除，因為圖上點一張卡就能進去看全文；
@@ -39,15 +39,15 @@ Track 2: Dataset B (Scaling)
 | 工具 | 用途 |
 | --- | --- |
 | `board_view` | 讀整張板子（可只讀一個 track），回傳緊湊文字；節點有 `kind` 時 id 後印 `[kind]`，`full: true` 連 `detail`、依賴與 `kind:` 一起看 |
-| `board_check` | 只讀內容檢查：回傳「哪張卡缺什麼」的警告清單（缺 `kind`、summary 沒數字、比較依據不足、active/blocked 沒有 next、sweep detail 沒有表）；可只檢查一個 track 或一個節點 |
+| `board_check` | 只讀內容檢查：回傳「哪張卡缺什麼」的警告清單（缺 `kind`、summary 沒數字、比較依據不足、active/blocked 沒有 next、sweep detail 沒有表、`parent` 指向不存在的節點或別的 track）；可只檢查一個 track 或一個節點 |
 | `board_update` | 更新某節點的 `status` / `summary` / `next` / `detail` / `append_detail`（`detail` 覆蓋、`append_detail` 附加，上限 4000 字） |
-| `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的頂層父節點做子步驟、可一起寫入 `detail` 與 `kind`；會蓋 `created_at`） |
+| `board_add_node` | 在某個 track 新增階段節點（可指定插在誰後面、用 `parent` 指定同 track 的任一節點做父步驟（深度不限）、可一起寫入 `detail` 與 `kind`；會蓋 `created_at`） |
 | `board_add_track` | 開一條新的實驗線（可帶 `group` 專案標籤）；名稱不分大小寫（空白也算）必須唯一，撞名會回既有 track id，也不能用別條 track 的 id 當名字 |
-| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `parent`（一層子步驟，`""` 清除）、改 `detail`、改 `kind`、改 track 的專案 `group`、改節點卡片的 `group` |
+| `board_edit` | 改名（板子標題／track 名稱與目標／節點標題）、換 track（有子步驟時整棵子樹跟著走）、調順序、改 `depends_on`（可跨 track、可分支匯合、不可成環）、改 `parent`（同 track 任一節點，深度不限、不可成環，`""` 清除）、改 `detail`、改 `kind`、改 track 的專案 `group`、改節點卡片的 `group` |
 | `board_comment` | 在節點留一則留言（`body` ≤2000 字、可多行；`author` ≤40、預設 `agent`；`@名字` 解析成 mention） |
 | `board_comments` | 讀一個節點的全部留言，新到舊（`limit` 預設 20、最多 120） |
 | `board_inbox` | 全板未讀的 mention 留言（有 `@名字` 且還沒被讀），新到舊；`mark: true` 把這次回傳的標已讀 |
-| `board_delete` | 刪節點或整條 track（非空的 track 要 `cascade: true`；會清掉指向它的 `depends_on` 與該節點舊的狀態歷史，並留下一筆 `to: "deleted"` 的刪除事件；cascade 時每個被刪節點各一筆） |
+| `board_delete` | 刪節點或整條 track（有子步驟的節點、非空的 track 都要 `cascade: true`；節點 cascade 會刪整棵子樹；會清掉指向它的 `depends_on` 與該節點舊的狀態歷史，並留下一筆 `to: "deleted"` 的刪除事件；cascade 時每個被刪節點各一筆） |
 | `board_attach_image` | 把本機的一張圖掛到節點（`label` 圖說；PNG/JPEG/GIF/WebP、單檔 4 MiB、每節點最多 8 張；同 bytes 去重，`alt` 只驗證不存；`path` 絕對路徑照用，相對路徑從 Session 工作目錄解析，也可用 `cwd` 指定絕對基底）；attach 後把 `![label](asset:<id>)` 寫進 `detail` 才會內嵌 |
 | `board_detach_image` | 移除一張圖的參照（檔案留在 `assets/`，不會被刪；id 從 `board_view { full: true }` 拿） |
 
@@ -98,7 +98,7 @@ Track 2: Dataset B (Scaling)
 - **`blocked` 必須有具體 blocker**，寫在 `next`（`CUDA OOM 80GB → 調 gradient accumulation / FP8`），
   否則板子就失去意義。
 - **一個 track 建議只有一個 `active`**；出現第二個時寫入工具會回警告（不強制，因為有時真的並行）。
-- **刪除要先想一下**：`board_delete` 可以刪節點、也能 `cascade: true` 刪整條 track（會清掉指向它的 `depends_on`），沒有 undo；刪掉的節點會在歷史留下一筆 `to: "deleted"`、`summary: "Deleted: <title>"` 的事件，所以看板歷史分得出「被刪掉」與「從來沒存在過」，但真正的實驗紀錄還是優先用 `board_update` 改狀態，不要直接刪。
+- **刪除要先想一下**：`board_delete` 可以刪節點、也能 `cascade: true` 刪整條 track 或整棵子樹（會清掉指向它的 `depends_on`），沒有 undo；刪掉的節點會在歷史留下一筆 `to: "deleted"`、`summary: "Deleted: <title>"` 的事件，所以看板歷史分得出「被刪掉」與「從來沒存在過」，但真正的實驗紀錄還是優先用 `board_update` 改狀態，不要直接刪。
 
 ## 檔案
 

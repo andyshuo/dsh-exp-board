@@ -59,6 +59,10 @@ const MAX_TEXT = 280;
 const MAX_DETAIL = 4000;
 const MAX_GROUP = 40;
 const MAX_PARENT = 40;
+// A `parent` chain is recursion, not a fixed number of layers, so the only
+// ceiling is a sanity guard: real data never nests this deep, and a hand-edited
+// file that does is refused at load instead of rendering forever.
+const MAX_PARENT_DEPTH = 64;
 const MAX_TITLE = 160;
 const MAX_GOAL = 400;
 const MAX_LISTED_IDS = 40;
@@ -398,6 +402,58 @@ function normalizeEvent(raw) {
   return event;
 }
 
+/**
+ * A board file whose shape cannot be rendered safely. Unlike a dropped field
+ * (an unknown `kind`, an over-long label), this is not repairable by ignoring a
+ * value: every tool call reads the board, so the file is reported and left
+ * untouched. Today this means a `parent` chain deeper than MAX_PARENT_DEPTH.
+ */
+export class BoardDataError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BoardDataError';
+  }
+}
+
+/** The stored `parent` of one node, or `''`. */
+function storedParentId(node) {
+  return typeof node.parent === 'string' ? node.parent : '';
+}
+
+/**
+ * Ancestor ids of one node inside its own track, nearest first. A missing,
+ * self-referencing or looping parent stops the walk, so a corrupted file can
+ * never hang a read; the result is capped at MAX_PARENT_DEPTH + 1 entries,
+ * which is all the load guard needs to know.
+ */
+function ancestorIds(track, nodeId) {
+  const byId = new Map(track.nodes.map(node => [node.id, node]));
+  const seen = new Set([nodeId]);
+  const ancestors = [];
+  let current = byId.get(nodeId);
+  while (current !== undefined && ancestors.length <= MAX_PARENT_DEPTH) {
+    const parentId = storedParentId(current);
+    if (parentId === '' || parentId === current.id || seen.has(parentId)) break;
+    const parent = byId.get(parentId);
+    if (parent === undefined) break;
+    seen.add(parentId);
+    ancestors.push(parentId);
+    current = parent;
+  }
+  return ancestors;
+}
+
+/** Refuse a board whose parent chain is deeper than the sanity limit. */
+function assertParentDepth(track) {
+  for (const node of track.nodes) {
+    if (ancestorIds(track, node.id).length > MAX_PARENT_DEPTH) {
+      throw new BoardDataError(
+        `node "${node.id}" in track "${track.id}" has a "parent" chain deeper than ${MAX_PARENT_DEPTH} levels; the board refuses to load or store data that deep (fix or remove those links).`,
+      );
+    }
+  }
+}
+
 /** The parsed file, coerced to the canonical shape. Unknown keys are dropped. */
 function normalizeBoard(raw) {
   const board = {
@@ -413,12 +469,16 @@ function normalizeBoard(raw) {
     const rawTrack = tracks[index];
     if (rawTrack === null || typeof rawTrack !== 'object' || Array.isArray(rawTrack)) continue;
     const rawNodes = Array.isArray(rawTrack.nodes) ? rawTrack.nodes : [];
+    const trackId = text(rawTrack.id) || `track${index + 1}`;
+    const nodes = rawNodes.map((node, nodeIndex) => normalizeNode(node, nodeIndex));
+    // Depth is unlimited by design; this only rejects data no writer produced.
+    assertParentDepth({ id: trackId, nodes });
     board.tracks.push({
-      id: text(rawTrack.id) || `track${index + 1}`,
+      id: trackId,
       name: text(rawTrack.name) || text(rawTrack.id) || `Track ${index + 1}`,
       goal: text(rawTrack.goal),
       ...(text(rawTrack.group) ? { group: text(rawTrack.group) } : {}),
-      nodes: rawNodes.map((node, nodeIndex) => normalizeNode(node, nodeIndex)),
+      nodes,
     });
   }
   const events = Array.isArray(raw.events) ? raw.events : [];
@@ -514,6 +574,9 @@ function readBoardOrFail() {
  * @returns {{ written: object, dropped: number }}
  */
 function writeState(board) {
+  // The load guard must never be reachable from a normal write: refuse a
+  // mutation that would persist a chain the next read would reject.
+  for (const track of board.tracks) assertParentDepth(track);
   const file = boardFile();
   const directory = dirname(file);
   const kept = board.events.slice(-MAX_EVENTS);
@@ -726,7 +789,7 @@ function tallyText(tracks) {
 
 /**
  * Content lint over a normalized board (`{ title, tracks }`). Read-only and
- * deterministic: walks tracks and nodes in board order and applies exactly five
+ * deterministic: walks tracks and nodes in board order and applies exactly six
  * rules, returning one `{ level, code, track, node, message }` per problem.
  *
  * - `kind_missing`: the track already uses `kind`, but this node has none.
@@ -736,6 +799,8 @@ function tallyText(tracks) {
  * - `comparison_thin`: a comparison card has fewer than two `depends_on`.
  * - `next_empty`: an active or blocked card has an empty `next`.
  * - `sweep_no_table`: a sweep card's detail has no `|` (table heuristic).
+ * - `orphan_parent`: `parent` names no node on this board, or names one in
+ *   another track. A `parent` must stay inside the same track.
  *
  * Ordering is board → track → node, and within one node the rule order above,
  * so the same input always yields the same list.
@@ -755,6 +820,7 @@ export function checkBoard(board) {
       const detail = typeof node.detail === 'string' ? node.detail : '';
       const dependsOn = Array.isArray(node.depends_on) ? node.depends_on.length : 0;
       const status = typeof node.status === 'string' ? node.status : '';
+      const parent = storedParentId(node);
       if (trackHasKind && kind === '') {
         problems.push({
           level: 'warn',
@@ -798,6 +864,21 @@ export function checkBoard(board) {
           track: track.id,
           node: node.id,
           message: 'detail 沒有表格，掃描卡應該帶取值×指標的行',
+        });
+      }
+      if (parent !== '' && !nodes.some(candidate => candidate.id === parent && candidate !== node)) {
+        const outside = tracks.find(
+          candidate => candidate !== track && Array.isArray(candidate.nodes) && candidate.nodes.some(entry => entry.id === parent),
+        );
+        problems.push({
+          level: 'warn',
+          code: 'orphan_parent',
+          track: track.id,
+          node: node.id,
+          message:
+            outside === undefined
+              ? `parent 指向不存在的節點 "${parent}"，這條 track 沒有這個 id`
+              : `parent 指向別的 track（${outside.id}）的節點 "${parent}"，子步驟只能在同一條 track`,
         });
       }
     }
@@ -1065,26 +1146,13 @@ function parseParent(value, label) {
   return parent;
 }
 
-/** Whether one node is a sub-step (it carries a non-empty `parent`). */
-function isSubStep(node) {
-  return typeof node.parent === 'string' && node.parent !== '';
-}
-
-/** Every node on the board whose `parent` is `nodeId`, board order. */
-function subStepsOf(board, nodeId) {
-  const children = [];
-  for (const track of board.tracks) {
-    for (const node of track.nodes) if (node.parent === nodeId) children.push(node);
-  }
-  return children;
-}
-
 /**
  * Validate one `parent` argument for a node that will live in `track`.
- * `nodeId` is the child's id, used for the self-reference guard. A parent must
- * be a known node of the same track and must itself be top-level, so the
- * hierarchy stays one level deep. Returns the parent id, or `''` when the
- * empty value clears/omits the field.
+ * `nodeId` is the child's id, used for the self-reference and loop guards. A
+ * parent must be a known node of the same track; any node may own sub-steps and
+ * any node may be one, so the hierarchy nests to any depth. The new parent's
+ * ancestor chain must not reach `nodeId`, or the link would close a loop.
+ * Returns the parent id, or `''` when the empty value clears/omits the field.
  */
 function parseNodeParent(value, nodeId, track, label) {
   const parentId = parseParent(value, label);
@@ -1096,10 +1164,54 @@ function parseNodeParent(value, nodeId, track, label) {
       `Unknown "parent" node "${parentId}" in track "${track.id}". Known node ids: ${listIds(track.nodes.map(node => node.id))}.`,
     );
   }
-  if (isSubStep(parent)) {
-    throw new Error(`"${parentId}" is already a sub-step; only one level of sub-steps is allowed.`);
+  // Walk the new parent's ancestors; reaching `nodeId` means the new link would
+  // make the node its own ancestor. A stored loop or orphan stops the walk.
+  const chain = [parentId];
+  const seen = new Set([parentId]);
+  let current = parent;
+  while (chain.length <= MAX_PARENT_DEPTH) {
+    const nextId = storedParentId(current);
+    if (nextId === '') break;
+    if (nextId === nodeId) {
+      chain.push(nodeId, parentId);
+      throw new Error(`${label} "parent" would create a loop: ${chain.join(' → ')}.`);
+    }
+    if (seen.has(nextId)) break;
+    const next = track.nodes.find(node => node.id === nextId);
+    if (next === undefined) break;
+    seen.add(nextId);
+    chain.push(nextId);
+    current = next;
   }
   return parentId;
+}
+
+/**
+ * The node and every descendant under it inside `track`, parent before child in
+ * board order. Sub-steps are recursion, not one fixed layer: this walks the
+ * whole subtree. Stored loops and cross-track orphans stop the walk, and the
+ * depth guard keeps bad data from recursing forever.
+ */
+function subtreeOf(track, nodeId) {
+  const children = new Map();
+  for (const node of track.nodes) {
+    const parentId = storedParentId(node);
+    if (parentId === '' || parentId === node.id) continue;
+    if (!children.has(parentId)) children.set(parentId, []);
+    children.get(parentId).push(node);
+  }
+  const root = track.nodes.find(node => node.id === nodeId);
+  if (root === undefined) return [];
+  const ordered = [];
+  const seen = new Set();
+  const visit = (node, depth) => {
+    if (seen.has(node.id) || depth > MAX_PARENT_DEPTH) return;
+    seen.add(node.id);
+    ordered.push(node);
+    for (const child of children.get(node.id) ?? []) visit(child, depth + 1);
+  };
+  visit(root, 0);
+  return ordered;
 }
 
 /** A status value; missing/empty/null -> `undefined`. */
@@ -1507,7 +1619,7 @@ function boardViewTool() {
   return {
     name: 'board_view',
     description:
-      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, content kinds, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. A node with a content kind shows it in brackets after its id, e.g. "t1-2 [sweep]". Sub-steps are indented under their parent and the parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s kind, depends_on and deep notes. Keep at most 200 status/image events: once more have happened, the oldest are dropped and the line "History: 200 of 243 events (43 oldest trimmed)" appears under the board header.',
+      'Experiment board: read the current experiment board as compact plain text — tracks, node ids, statuses, content kinds, and the one-sentence summary plus next step of each node. Read it before updating so you reuse the existing node ids. A node with a content kind shows it in brackets after its id, e.g. "t1-2 [sweep]". Sub-steps are indented under their parent (two more spaces per level, to any depth) and every parent line ends with "(N sub-steps)". Pass "track" to read a single track, and "full" to also print each node\'s kind, depends_on and deep notes. Keep at most 200 status/image events: once more have happened, the oldest are dropped and the line "History: 200 of 243 events (43 oldest trimmed)" appears under the board header.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1539,7 +1651,7 @@ function boardCheckTool() {
   return {
     name: 'board_check',
     description:
-      'Experiment board: check the live board for missing or thin card content without changing anything. Returns one line per warning — kind_missing, summary_no_number, comparison_thin, next_empty or sweep_no_table — then a "Checked: …" summary line. Pass "track" to check one track (id or exact name), or "node" to check one node.',
+      'Experiment board: check the live board for missing or thin card content without changing anything. Returns one line per warning — kind_missing, summary_no_number, comparison_thin, next_empty, sweep_no_table or orphan_parent — then a "Checked: …" summary line. Pass "track" to check one track (id or exact name), or "node" to check one node.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1591,18 +1703,41 @@ function boardCheckTool() {
   };
 }
 
-/** One level of sub-steps: children by parent id, and which nodes render as children. */
+/**
+ * The sub-step forest of one track: direct children by parent id, in board
+ * order, plus the set of nodes that render as children. A stored link that is
+ * missing, self-referencing, points outside the track or closes a loop is
+ * treated as "no parent" for that node, so every node still renders exactly
+ * once as a top-level row.
+ */
 function subStepTree(track) {
   const byId = new Map(track.nodes.map(node => [node.id, node]));
+  const parentOf = new Map();
+  for (const node of track.nodes) {
+    const parentId = storedParentId(node);
+    parentOf.set(node.id, parentId === '' || parentId === node.id || !byId.has(parentId) ? '' : parentId);
+  }
+  // Break stored loops: every node on a parent cycle becomes a top-level row.
+  const onLoop = new Set();
+  for (const node of track.nodes) {
+    const path = [];
+    const index = new Map();
+    let current = node.id;
+    while (current !== '' && !onLoop.has(current)) {
+      if (index.has(current)) {
+        for (const id of path.slice(index.get(current))) onLoop.add(id);
+        break;
+      }
+      index.set(current, path.length);
+      path.push(current);
+      current = parentOf.get(current) ?? '';
+    }
+  }
   const children = new Map();
   const childIds = new Set();
   for (const node of track.nodes) {
-    const parentId = typeof node.parent === 'string' ? node.parent : '';
-    if (parentId === '' || parentId === node.id) continue;
-    const parent = byId.get(parentId);
-    if (parent === undefined) continue;
-    // A sub-step cannot own sub-steps; a deeper reference renders top-level.
-    if (isSubStep(parent) && parent.parent !== parent.id) continue;
+    const parentId = onLoop.has(node.id) ? '' : (parentOf.get(node.id) ?? '');
+    if (parentId === '') continue;
     if (!children.has(parentId)) children.set(parentId, []);
     children.get(parentId).push(node);
     childIds.add(node.id);
@@ -1671,18 +1806,26 @@ function formatView(board, filter, full = false) {
     const { children, childIds } = subStepTree(track);
     for (const node of track.nodes) {
       if (childIds.has(node.id)) continue;
-      const images = imagesOf(node);
-      const subSteps = children.get(node.id) ?? [];
-      lines.push(`${nodeLine(node, full ? 0 : images.length)}${subStepSuffix(subSteps.length)}`);
-      if (full) appendDetailLines(lines, node, '  ', images);
-      for (const child of subSteps) {
-        const childImages = imagesOf(child);
-        lines.push(`  ${nodeLine(child, full ? 0 : childImages.length)}`);
-        if (full) appendDetailLines(lines, child, '    ', childImages);
-      }
+      appendViewNode(lines, node, 0, children, full);
     }
   }
   return lines.join('\n');
+}
+
+/**
+ * One node and its whole sub-step subtree: the node line indented two spaces
+ * per depth level, then its children below it, recursively. In `full` the
+ * detail lines sit one more indent than the node they describe. Compact image
+ * counts stay on top-level rows only, as they always have.
+ */
+function appendViewNode(lines, node, depth, children, full) {
+  const indent = '  '.repeat(depth);
+  const images = imagesOf(node);
+  const subSteps = children.get(node.id) ?? [];
+  const imageCount = depth === 0 && !full ? images.length : 0;
+  lines.push(`${indent}${nodeLine(node, imageCount)}${subStepSuffix(subSteps.length)}`);
+  if (full) appendDetailLines(lines, node, `${indent}  `, images);
+  for (const child of subSteps) appendViewNode(lines, child, depth + 1, children, full);
 }
 
 /**
@@ -1861,7 +2004,7 @@ function boardAddNodeTool() {
   return {
     name: 'board_add_node',
     description:
-      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "kind" optionally names the content kind — the question this card answers (setup, run, sweep, eval, comparison, incident, decision or deliverable) — and is orthogonal to status. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "parent" optionally names a top-level node in the same track to make this node one of its sub-steps (max 40 characters); sub-steps render indented under the parent, only one level is allowed, and a node that already has sub-steps cannot become one. "depends_on" optionally names node ids anywhere on the board, including other tracks.',
+      'Experiment board: add one node to an existing track. Omit "id" to let the host assign the next id. Use "after" to insert after an existing node id (default: append). Status defaults to todo; give a one-sentence summary (max 280 characters, never logs) and the next step when you know them. "kind" optionally names the content kind — the question this card answers (setup, run, sweep, eval, comparison, incident, decision or deliverable) — and is orthogonal to status. "detail" holds multi-line deep notes for the node page (max 4000 characters, still no raw logs). "group" is an optional short group label — cards sharing a group are framed together in the UI (max 40 characters). "parent" optionally names any node in the same track to make this node one of its sub-steps (max 40 characters); sub-steps nest to any depth and render indented under their parent, and a link that would close a loop is refused. "depends_on" optionally names node ids anywhere on the board, including other tracks.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1890,7 +2033,7 @@ function boardAddNodeTool() {
         parent: {
           type: 'string',
           description:
-            'Optional top-level node id in the same track; this node becomes one of its sub-steps (max 40 characters, one level only). Empty is ignored.',
+            'Optional node id in the same track; this node becomes one of its sub-steps (max 40 characters, any depth). Empty is ignored.',
         },
         depends_on: {
           type: 'array',
@@ -1978,7 +2121,7 @@ function boardEditTool() {
   return {
     name: 'board_edit',
     description:
-      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track, moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), sets or clears its "parent" (one level of sub-steps, same track only, empty clears), or rewrites its deep notes, short group label and content kind. Status, summary and next step belong to board_update.',
+      'Experiment board: change something that already exists without recreating it. target=board renames the board title; target=track renames a track, rewrites its goal or sets its project group; target=node renames a node, moves it into another track (its whole sub-step subtree moves with it), moves it before/after another node, replaces its depends_on list (ids may point at nodes in any track), sets or clears its "parent" (any node in the same track, nesting to any depth; a loop is refused; empty clears), or rewrites its deep notes, short group label and content kind. Status, summary and next step belong to board_update.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -2000,7 +2143,7 @@ function boardEditTool() {
         parent: {
           type: 'string',
           description:
-            'target=node: make this node a sub-step of this top-level node in the same track (max 40 characters, one level only). Empty string clears it.',
+            'target=node: make this node a sub-step of that node in the same track (max 40 characters; any depth, a loop is refused). Empty string clears it.',
         },
         depends_on: {
           type: 'array',
@@ -2097,26 +2240,19 @@ function boardEditTool() {
 
       const parentSupplied = supplied(input, 'parent');
       const changingTrack = moving && destination !== found.track;
-      const childrenBefore = parentSupplied || changingTrack ? subStepsOf(board, nodeId) : [];
       let nextParent;
-      if (parentSupplied) {
-        nextParent = parseNodeParent(input.parent, nodeId, destination, label);
-        if (nextParent !== '' && childrenBefore.length > 0) {
-          throw new Error(`"${nodeId}" has sub-steps and cannot become a sub-step itself.`);
+      if (parentSupplied) nextParent = parseNodeParent(input.parent, nodeId, destination, label);
+      if (changingTrack && nextParent === undefined) {
+        const currentParent = storedParentId(node);
+        if (currentParent !== '' && !destination.nodes.some(other => other.id === currentParent)) {
+          throw new Error(
+            `"${nodeId}" is a sub-step in track "${found.track.id}"; clear its parent or set a "parent" in the destination track before moving it.`,
+          );
         }
-      }
-      if (changingTrack) {
-        if (childrenBefore.length > 0) {
-          throw new Error(`"${nodeId}" has sub-steps; delete them or clear their parent before moving it to another track.`);
-        }
-        if (nextParent === undefined) {
-          const currentParent = typeof node.parent === 'string' ? node.parent : '';
-          if (currentParent !== '' && !destination.nodes.some(other => other.id === currentParent)) {
-            throw new Error(
-              `"${nodeId}" is a sub-step in track "${found.track.id}"; clear its parent or set a "parent" in the destination track before moving it.`,
-            );
-          }
-        }
+        // The kept parent now sits in the destination track, so its chain must
+        // not lead back to this node: a cross-track stored cycle must not turn
+        // into a real same-track cycle just because the node changed tracks.
+        if (currentParent !== '') parseNodeParent(currentParent, nodeId, destination, label);
       }
 
       if (supplied(input, 'title')) node.title = requireText(input, 'title', label, MAX_TITLE);
@@ -2155,8 +2291,15 @@ function boardEditTool() {
       }
 
       const reposition = moving || beforeId !== '' || afterId !== '';
+      // Moving a node moves its whole sub-step subtree with it; the children
+      // keep their `parent` and arrive as one contiguous block under the node.
+      const subtree = reposition ? subtreeOf(found.track, nodeId) : [node];
+      const subtreeIds = new Set(subtree.map(entry => entry.id));
       if (reposition) {
-        const destinationIds = destination.nodes.map(other => other.id).filter(id => id !== nodeId);
+        if (subtreeIds.has(beforeId) || subtreeIds.has(afterId)) {
+          throw new Error('board_edit cannot place a node relative to a node in its own sub-steps.');
+        }
+        const destinationIds = destination.nodes.map(other => other.id).filter(id => !subtreeIds.has(id));
         if (beforeId !== '' && !destinationIds.includes(beforeId)) {
           throw new Error(`Unknown "before" node "${beforeId}" in track "${destination.id}". Known node ids: ${listIds(destinationIds)}.`);
         }
@@ -2164,11 +2307,11 @@ function boardEditTool() {
           throw new Error(`Unknown "after" node "${afterId}" in track "${destination.id}". Known node ids: ${listIds(destinationIds)}.`);
         }
         const origin = found.track;
-        origin.nodes.splice(nodeIndex(origin, nodeId), 1);
+        origin.nodes = origin.nodes.filter(entry => !subtreeIds.has(entry.id));
         let index = destination.nodes.length;
         if (beforeId !== '') index = nodeIndex(destination, beforeId);
         if (afterId !== '') index = nodeIndex(destination, afterId) + 1;
-        destination.nodes.splice(index, 0, node);
+        destination.nodes.splice(index, 0, ...subtree);
       }
 
       const onBoard = new Set();
@@ -2183,12 +2326,31 @@ function boardEditTool() {
       }
       if (kept.length > 0) node.depends_on = kept;
       else delete node.depends_on;
+      if (changingTrack) {
+        // A cross-track move drops the moved nodes' edges back into the track
+        // they left; the edges into their new home (or any third track) stay.
+        const stayed = new Set(found.track.nodes.map(entry => entry.id));
+        for (const moved of subtree) {
+          if (!Array.isArray(moved.depends_on)) continue;
+          const stale = moved.depends_on.filter(id => stayed.has(id));
+          if (stale.length === 0) continue;
+          const remaining = moved.depends_on.filter(id => !stayed.has(id));
+          if (remaining.length > 0) moved.depends_on = remaining;
+          else delete moved.depends_on;
+          notes.push(`Dropped depends_on entries pointing into ${found.track.id}: ${stale.join(', ')}.`);
+        }
+      }
       assertNewDependencyCycle(dependencyEdgesBefore, board);
       node.updated_at = nowIso();
       const { dropped: eventsDropped } = writeState(board);
 
       const lines = [nodeLine(node), `Track: ${destination.name} — ${tallyText([destination])}`];
-      if (destination !== found.track) lines.push(`Moved ${node.id} from ${found.track.name}.`);
+      if (destination !== found.track) {
+        lines.push(`Moved ${node.id} from ${found.track.name}.`);
+        if (subtree.length > 1) {
+          lines.push(`Moved ${subtree.length - 1} sub-step${subtree.length === 2 ? '' : 's'} with it.`);
+        }
+      }
       lines.push(...notes);
       const trimmed = trimLine(eventsDropped);
       if (trimmed !== '') lines.push(trimmed);
@@ -2352,14 +2514,18 @@ function boardDeleteTool() {
   return {
     name: 'board_delete',
     description:
-      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it, but a node that still has sub-steps cannot be deleted until they are deleted or re-parented; deleting a non-empty track requires "cascade": true. Each removed node leaves one "deleted" history event (a cascade leaves one per node) after its older events are pruned, so the log distinguishes a deleted card from one that never existed. There is no undo, so retire work that really happened with board_update instead of deleting it.',
+      'Experiment board: delete one node or one track. Deleting a node also strips depends_on references to it; a node that still has sub-steps is refused unless "cascade": true removes its whole subtree (one "deleted" history event per node, as for a track cascade); deleting a non-empty track requires "cascade": true. Each removed node leaves one "deleted" history event after its older events are pruned, so the log distinguishes a deleted card from one that never existed. There is no undo, so retire work that really happened with board_update instead of deleting it.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         node: { type: 'string', description: 'Node id to delete, e.g. "t1-3".' },
         track: { type: 'string', description: 'Track id or exact name to delete.' },
-        cascade: { type: 'boolean', description: 'Allow deleting a track together with its nodes. Defaults to false.' },
+        cascade: {
+          type: 'boolean',
+          description:
+            'Allow deleting a track together with its nodes, or a node together with its whole sub-step subtree. Defaults to false.',
+        },
       },
     },
     output: CONTENT_OUTPUT,
@@ -2391,26 +2557,33 @@ function boardDeleteTool() {
       if (hasNode) {
         const nodeId = requireText(input, 'node', label, 120);
         const { track, node } = findNode(board, nodeId);
-        const children = subStepsOf(board, nodeId);
-        if (children.length > 0) {
+        const subtree = subtreeOf(track, nodeId);
+        const children = subtree.slice(1);
+        const cascade = input.cascade === true;
+        if (children.length > 0 && !cascade) {
           throw new Error(
-            `"${nodeId}" still has sub-steps: ${listIds(children.map(child => child.id))}. Delete them first with board_delete { node, ... } or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`,
+            `"${nodeId}" still has sub-steps: ${listIds(children.map(child => child.id))}. Delete them first with board_delete { node, ... }, pass "cascade": true to remove the whole subtree, or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`,
           );
         }
-        const deletedEvent = deletionEvent(track.id, node);
-        track.nodes.splice(nodeIndex(track, nodeId), 1);
-        const pruned = stripDependency(nodeId);
+        const removed = new Set(subtree.map(entry => entry.id));
+        const deletedAt = nowIso();
+        track.nodes = track.nodes.filter(entry => !removed.has(entry.id));
+        let pruned = 0;
+        for (const id of removed) pruned += stripDependency(id);
         const eventsBefore = board.events.length;
-        board.events = board.events.filter(event => event.node !== nodeId);
+        board.events = board.events.filter(event => !removed.has(event.node));
         const prunedEvents = eventsBefore - board.events.length;
         // Deliberately removed entries leave the log's own count too, so the
         // only difference `events_total` - `events` ever reports is the cap.
         board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
-        pushEvent(board, deletedEvent);
+        pushEvent(board, ...subtree.map(entry => deletionEvent(track.id, entry, deletedAt)));
         const { dropped } = writeState(board);
         const lines = [`Deleted ${node.id} ${node.title} from ${track.name}`];
-        if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${node.id}.`);
-        if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for ${node.id}.`);
+        if (subtree.length > 1) {
+          lines.push(`Deleted ${children.length} sub-step${children.length === 1 ? '' : 's'} with it: ${listIds(children.map(child => child.id))}.`);
+        }
+        if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${subtree.length === 1 ? node.id : 'its nodes'}.`);
+        if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for ${subtree.length === 1 ? node.id : 'its nodes'}.`);
         lines.push(`Track: ${track.name} — ${tallyText([track])}`);
         const trimmed = trimLine(dropped);
         if (trimmed !== '') lines.push(trimmed);

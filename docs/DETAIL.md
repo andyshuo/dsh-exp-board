@@ -149,7 +149,7 @@ and every failure throws a plain `Error` whose message names the offending field
 | Tool | Required | Optional |
 | --- | --- | --- |
 | `board_view` | — | `track` (id or exact name), `full` (adds `group`, `depends_on`, `kind`, `images`, `comments` + full `detail`) |
-| `board_check` | — | `track`, `node` (read-only content lint; no notify fields) |
+| `board_check` | — | `track`, `node` (read-only content lint — `kind_missing`, `summary_no_number`, `comparison_thin`, `next_empty`, `sweep_no_table`, `orphan_parent`) |
 | `board_update` | `node` | `status`, `summary`, `next`, `detail`, `append_detail` (at least one) |
 | `board_add_node` | `track`, `title` | `id`, `after`, `status`, `kind`, `summary`, `next`, `depends_on[]`, `detail`, `group`, `parent` |
 | `board_add_track` | `name` | `goal`, `group` (project label), `id` |
@@ -187,22 +187,32 @@ the existing notes with a newline and rejects the write when the merged text wou
 
 `depends_on` ids may name nodes in any track (cross-track edges are stored and the node page resolves both
 directions; the flow graph only draws same-track pairs and falls back to sequential order otherwise), so
-`board_edit` keeps them across a move and only drops ids that no longer exist on the board, with a note.
+`board_edit` keeps them across a move and only drops ids that no longer exist on the board, with a note. A
+cross-track move additionally drops the moved nodes' edges back into the track they left (the track they join,
+and any third track, still resolve), reported as `Dropped depends_on entries pointing into <track>: <ids>.`
 `depends_on` may express a **branch** (several nodes pointing at one parent), a **merge** (one node
 pointing at several parents) or a **cross-track** edge, but never a cycle: a host-side DFS over the whole
 board graph rejects it with `Error: "depends_on" would create a cycle: t1-1 → t1-2 → t1-1.` and leaves the
 state file untouched (the check runs before `writeState`).
-`parent` is the separate one-level sub-step link: it must name a top-level node in the same track; a sub-step
-cannot itself have sub-steps, and a node that already has sub-steps cannot become a sub-step or be deleted until
-its sub-steps are deleted or re-parented (`parent: ""` clears it). `board_view` prints sub-steps indented under
-their parent and adds ` (N sub-steps)` to the parent line, so consumers must not assume a flat list.
+`parent` is the separate recursive sub-step link (#74): any node may name any node of the same track, and the
+hierarchy nests to any depth. `parent` cannot name the node itself, and the new parent node must not already carry
+the node in its ancestor chain — a loop is refused with
+`Error: board_edit "parent" would create a loop: t1-3 → t1-2 → t1-3.` A chain deeper than 64 levels is
+refused at load with a `BoardDataError` before anything renders, and `writeState` applies the same check so a
+tool call cannot persist a chain the next load would reject; that guard is a sanity check on absurd data, not a
+depth limit on real boards. `board_view` prints sub-steps indented two more spaces per level and
+adds ` (N sub-steps)` to every line with children, so consumers must not assume one fixed layer or a flat list.
+Moving a node carries its whole subtree as one contiguous block (children keep their `parent`); reordering is
+refused when the anchor is inside that subtree. A sub-step still needs its own parent cleared or replaced when
+it changes track, exactly like a bare move to an unknown parent.
 `board_edit` renames the board, a track (name/goal) or a node, moves a node into another track, and moves it
-before/after a sibling. `board_delete` removes one node or one track (`cascade: true` when the track still
-has nodes) and strips every `depends_on` reference to the removed ids, reporting the count. Each removed node
-first loses its older `events` entries (a cascaded track takes every removed node's events with it), reported as
-`Removed N history entries …`, and then leaves one `{ at, node, track, from: <old status>, to: 'deleted',
-summary: 'Deleted: <title>', kind: 'removed' }` event; a cascade appends one per removed node and an empty track
-appends none. History therefore distinguishes a card that was deleted from one that never existed.
+before/after a sibling. `board_delete` removes one node or one track; a node that still has sub-steps and a
+non-empty track both require `cascade: true` (deleting a node cascades its whole subtree), and every removed id
+has its `depends_on` references stripped, reporting the count. Each removed node first loses its older `events`
+entries (a cascade takes every removed node's events with it), reported as `Removed N history entries …`, and
+then leaves one `{ at, node, track, from: <old status>, to: 'deleted', summary: 'Deleted: <title>',
+kind: 'removed' }` event; a cascade appends one per removed node and an empty track appends none. History
+therefore distinguishes a card that was deleted from one that never existed.
 
 ## Comments and the inbox (v1.18)
 
