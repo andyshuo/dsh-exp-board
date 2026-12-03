@@ -458,6 +458,17 @@ function trackCard(tree, name) {
   )[0];
 }
 
+/**
+ * The overview opens with every track folded, so a test that reads inside a
+ * card presses the header's `Expand all` first — the same path a person takes.
+ */
+function expandBoard(board, tree = board.tree, label = 'Expand all') {
+  const button = findAll(tree, (node) => node.type === 'button' && textOf(node) === label);
+  assert.equal(button.length, 1, `the folded overview offers ${label}`);
+  assert.equal(button[0].props['aria-pressed'], 'true', 'the folded overview reports itself pressed');
+  return board.click(button[0]);
+}
+
 /** `#rrggbb` for an [r, g, b] triple. */
 function rgbToHex(rgb) {
   return `#${rgb.map((value) => Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, '0')).join('')}`;
@@ -600,8 +611,16 @@ describe('board render', () => {
       const text = textOf(board.tree);
       assert.match(text, /Fixture board/);
 
+      // The overview starts with every track folded to its header + tallies.
+      const folded = trackCard(board.tree, 'Baseline');
+      assert.ok(folded, 'the Baseline card exists');
+      assert.equal(labelledStarting(folded, 'Expand card — ').length, 0, 'a folded card draws no graph');
+      assert.match(textOf(folded), /7 nodes hidden/);
+
+      const tree = expandBoard(board);
+
       // five nodes, but the default view shows only the latest done + current.
-      const baseline = trackCard(board.tree, 'Baseline');
+      const baseline = trackCard(tree, 'Baseline');
       assert.ok(baseline, 'the Baseline card exists');
       const tiles = labelledStarting(baseline, 'Expand card — ');
       assert.deepEqual(
@@ -639,7 +658,8 @@ describe('board render', () => {
   test('a two-node track stays unfocused and an empty track still renders', async () => {
     const board = await renderBoard(fixtureBoard());
     try {
-      const scaling = trackCard(board.tree, 'Scaling');
+      const tree = expandBoard(board);
+      const scaling = trackCard(tree, 'Scaling');
       assert.ok(scaling, 'the Scaling card exists');
       const scalingTiles = labelledStarting(scaling, 'Expand card — ');
       assert.deepEqual(
@@ -648,7 +668,7 @@ describe('board render', () => {
         'both nodes of a two-node track render',
       );
 
-      const archive = trackCard(board.tree, 'Archive');
+      const archive = trackCard(tree, 'Archive');
       assert.ok(archive, 'the empty Archive card exists');
       assert.match(textOf(archive), /No nodes in this track yet/);
     } finally {
@@ -717,7 +737,8 @@ describe('board render', () => {
   test('sub-steps stay out of the graph and the parent caret opens their list', async () => {
     const board = await renderBoard(fixtureBoard());
     try {
-      const baseline = trackCard(board.tree, 'Baseline');
+      const unfolded = expandBoard(board);
+      const baseline = trackCard(unfolded, 'Baseline');
       const showAll = labelled(baseline, 'Show all 5 nodes');
       assert.equal(showAll.length, 1);
 
@@ -841,7 +862,8 @@ describe('board render', () => {
     track.nodes = track.nodes.filter((each) => each.id !== 't1-4');
     const board = await renderBoard(payload);
     try {
-      const showAll = labelled(trackCard(board.tree, 'Baseline'), 'Show all 6 nodes');
+      const unfolded = expandBoard(board);
+      const showAll = labelled(trackCard(unfolded, 'Baseline'), 'Show all 6 nodes');
       assert.equal(showAll.length, 1, 'a dangling parent does not hide its children');
       const tree = board.click(showAll[0]);
       assert.equal(labelled(tree, 'Expand card — Sweep LR').length, 1);
@@ -864,7 +886,8 @@ describe('board render', () => {
   test('a removed or moved parent closes the child list and promotes its cards', async () => {
     const board = await renderBoard(fixtureBoard());
     try {
-      let tree = board.click(labelled(trackCard(board.tree, 'Baseline'), 'Show all 5 nodes')[0]);
+      const unfolded = expandBoard(board);
+      let tree = board.click(labelled(trackCard(unfolded, 'Baseline'), 'Show all 5 nodes')[0]);
       tree = board.click(labelled(trackCard(tree, 'Baseline'), 'Expand sub-steps — Tune schedule')[0]);
       assert.equal(findAll(tree, (element) => element.props && element.props['data-substeps']).length, 1);
 
@@ -920,11 +943,12 @@ describe('board render', () => {
   test('an all-todo board renders without throwing and still offers the full graph', async () => {
     const board = await renderBoard(allTodoBoard());
     try {
-      const tiles = labelledStarting(board.tree, 'Expand card — ');
+      const tree = expandBoard(board);
+      const tiles = labelledStarting(tree, 'Expand card — ');
       assert.equal(tiles.length, 1, 'only the first todo is in the focused view');
       assert.equal(tiles[0].props['aria-label'], 'Expand card — First');
 
-      const showAll = labelled(board.tree, 'Show all 3 nodes');
+      const showAll = labelled(tree, 'Show all 3 nodes');
       assert.equal(showAll.length, 1);
 
       const expanded = board.click(showAll[0]);
@@ -939,7 +963,8 @@ describe('kind badges and the track kind filter', () => {
   test('a kind renders as a localized badge on the tile, peek, track map and node page', async () => {
     const board = await renderBoard(kindBoard());
     try {
-      const baseline = trackCard(board.tree, 'Baseline');
+      const tree = expandBoard(board);
+      const baseline = trackCard(tree, 'Baseline');
       const tile = labelled(baseline, 'Expand card — Tune schedule')[0];
       assert.ok(tile, 'the active node tile is on the board');
       const tileBadge = kindBadges(tile)[0];
@@ -979,13 +1004,14 @@ describe('kind badges and the track kind filter', () => {
   test('the zh dictionary localizes every badge', async () => {
     const board = await renderBoard(kindBoard(), { locale: 'zh' });
     try {
-      const baseline = trackCard(board.tree, 'Baseline');
+      const tree = expandBoard(board, board.tree, '全部展開');
+      const baseline = trackCard(tree, 'Baseline');
       const zh = board.dicts['exp-board'].zh;
       const tile = labelled(baseline, zh.expand_node.replace('{title}', 'Tune schedule'))[0];
       assert.equal(textOf(kindBadges(tile)[0]), '單次 run');
 
       const trackPage = board.click(
-        labelled(board.tree, zh.open_track.replace('{name}', 'Baseline'))[0],
+        labelled(tree, zh.open_track.replace('{name}', 'Baseline'))[0],
       );
       const sweep = labelled(trackPage, zh.open_node.replace('{title}', 'Evaluate'))[0];
       assert.equal(textOf(kindBadges(sweep)[0]), '掃描');
@@ -1030,7 +1056,8 @@ describe('kind badges and the track kind filter', () => {
 
     const board = await renderBoard(payload);
     try {
-      const showAll = labelled(board.tree, 'Show all 8 nodes')[0];
+      const tree = expandBoard(board);
+      const showAll = labelled(tree, 'Show all 8 nodes')[0];
       assert.ok(showAll, 'the kind track renders its reveal control');
       const tiles = labelledStarting(board.click(showAll), 'Expand card — ');
       assert.equal(tiles.length, 8, 'one tile per kind');
@@ -1121,7 +1148,8 @@ describe('kind badges and the track kind filter', () => {
       const back = findAll(trackPage, (node) => node.type === 'button' && textOf(node) === 'Board')[0];
       assert.ok(back, 'the breadcrumb returns to the board');
       const boardPage = board.click(back);
-      const showAll = labelled(trackCard(boardPage, 'Baseline'), 'Show all 5 nodes')[0];
+      const unfolded = expandBoard(board, boardPage);
+      const showAll = labelled(trackCard(unfolded, 'Baseline'), 'Show all 5 nodes')[0];
       assert.ok(showAll, 'the reveal control exists');
       const expanded = board.click(showAll);
       const tile = labelled(trackCard(expanded, 'Baseline'), 'Expand card — Train baseline')[0];
@@ -2219,6 +2247,204 @@ describe('event log trim notice', () => {
     try {
       const trackPage = openTrackPage(board);
       assert.equal(trimFooter(trackPage), '');
+    } finally {
+      board.dispose();
+    }
+  });
+});
+
+describe('the overview opens folded (#69)', () => {
+  /** `count` single-node tracks, so the board's track count is what varies. */
+  function trackCountBoard(count) {
+    const payload = fixtureBoard();
+    payload.board.tracks = Array.from({ length: count }, (_, index) => ({
+      id: `track-${index + 1}`,
+      name: `Track ${index + 1}`,
+      goal: `Goal ${index + 1}`,
+      nodes: [node(`n-${index + 1}`, `Step ${index + 1}`, 'active')],
+    }));
+    payload.counts = { done: 0, active: count, blocked: 0, todo: 0 };
+    return payload;
+  }
+
+  /** The per-card chevron of a track, which folds just that one card. */
+  function cardChevron(tree, name, label = 'Expand this track') {
+    const card = trackCard(tree, name);
+    assert.ok(card, `the ${name} card exists`);
+    return findAll(card, (element) => element.props && element.props['aria-label'] === label)[0];
+  }
+
+  /** The header's whole-board fold control, by its visible label. */
+  function foldAllButton(tree, label) {
+    return findAll(tree, (element) => element.type === 'button' && textOf(element) === label);
+  }
+
+  test('a board of 1, 4 or 8 tracks opens with every card folded', async () => {
+    for (const count of [1, 4, 8]) {
+      const board = await renderBoard(trackCountBoard(count));
+      try {
+        assert.equal(labelledStarting(board.tree, 'Open track page — ').length, count, `${count} tracks render`);
+        for (let index = 1; index <= count; index += 1) {
+          const card = trackCard(board.tree, `Track ${index}`);
+          assert.ok(card, `${count} tracks: card ${index} exists`);
+          assert.equal(
+            labelledStarting(card, 'Expand card — ').length,
+            0,
+            `${count} tracks: card ${index} starts folded`,
+          );
+          assert.match(textOf(card), /1 nodes hidden/, `${count} tracks: card ${index} shows its tally`);
+        }
+        const expandAll = foldAllButton(board.tree, 'Expand all');
+        assert.equal(expandAll.length, 1, `${count} tracks: the header offers Expand all`);
+        assert.equal(expandAll[0].props['aria-pressed'], 'true', `${count} tracks: it reports itself pressed`);
+        assert.equal(foldAllButton(board.tree, 'Collapse all').length, 0);
+      } finally {
+        board.dispose();
+      }
+    }
+  });
+
+  test('Expand all opens every card and Collapse all folds them back', async () => {
+    const board = await renderBoard(trackCountBoard(4));
+    try {
+      const opened = expandBoard(board);
+      assert.equal(labelledStarting(opened, 'Expand card — ').length, 4, 'every card draws its node');
+      assert.equal(foldAllButton(opened, 'Collapse all').length, 1, 'the label flips to Collapse all');
+      assert.equal(foldAllButton(opened, 'Collapse all')[0].props['aria-pressed'], 'false');
+
+      const folded = board.click(foldAllButton(opened, 'Collapse all')[0]);
+      assert.equal(labelledStarting(folded, 'Expand card — ').length, 0, 'Collapse all folds every card');
+      assert.equal(foldAllButton(folded, 'Expand all').length, 1);
+      assert.equal(foldAllButton(folded, 'Expand all')[0].props['aria-pressed'], 'true');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a single card chevron overrides the folded overview for that card only', async () => {
+    const board = await renderBoard(trackCountBoard(4));
+    try {
+      const chevron = cardChevron(board.tree, 'Track 2');
+      assert.ok(chevron, 'the folded card still carries its chevron');
+      assert.equal(chevron.props['aria-expanded'], 'false');
+
+      const tree = board.click(chevron);
+      assert.equal(labelledStarting(tree, 'Expand card — ').length, 1, 'only one card opened');
+      assert.equal(
+        labelledStarting(trackCard(tree, 'Track 2'), 'Expand card — ').length,
+        1,
+        'the opened card is Track 2',
+      );
+      for (const name of ['Track 1', 'Track 3', 'Track 4']) {
+        assert.equal(labelledStarting(trackCard(tree, name), 'Expand card — ').length, 0, `${name} stays folded`);
+      }
+      assert.equal(cardChevron(tree, 'Track 2', 'Collapse this track').props['aria-expanded'], 'true');
+      // The whole-board control still reports the collapsed default it holds.
+      assert.equal(foldAllButton(tree, 'Expand all')[0].props['aria-pressed'], 'true');
+
+      const refolded = board.click(cardChevron(tree, 'Track 2', 'Collapse this track'));
+      assert.equal(labelledStarting(refolded, 'Expand card — ').length, 0, 'the chevron folds it back');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('a remount opens folded again and never reads or writes exp-board-collapsed-all', async () => {
+    const store = new Map();
+    const writes = [];
+    globalThis.localStorage = {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => {
+        writes.push(key);
+        store.set(key, String(value));
+      },
+      removeItem: (key) => {
+        writes.push(key);
+        store.delete(key);
+      },
+    };
+    try {
+      const first = await renderBoard(trackCountBoard(4));
+      try {
+        // Folding is view state: a reload must not restore the expanded board.
+        const opened = expandBoard(first);
+        assert.equal(labelledStarting(opened, 'Expand card — ').length, 4);
+      } finally {
+        first.dispose();
+      }
+
+      const reloaded = await renderBoard(trackCountBoard(4));
+      try {
+        assert.equal(labelledStarting(reloaded.tree, 'Expand card — ').length, 0, 'the reload is folded again');
+        assert.equal(foldAllButton(reloaded.tree, 'Expand all')[0].props['aria-pressed'], 'true');
+      } finally {
+        reloaded.dispose();
+      }
+
+      assert.equal(store.has('exp-board-collapsed-all'), false, 'the key is never written');
+      assert.equal(
+        writes.filter((key) => key === 'exp-board-collapsed-all').length,
+        0,
+        'no setItem or removeItem touches it',
+      );
+    } finally {
+      globalThis.localStorage = undefined;
+    }
+  });
+
+  test('an unrelated stored preference still persists, so the fold removal is targeted', async () => {
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value)),
+      removeItem: (key) => store.delete(key),
+    };
+    try {
+      const board = await renderBoard(trackCountBoard(2));
+      try {
+        const large = findAll(board.tree, (element) => element.type === 'button' && textOf(element) === 'Large')[0];
+        assert.ok(large, 'the text-size control exists');
+        board.click(large);
+        assert.equal(store.get('exp-board-density'), 'large', 'the density choice still persists');
+      } finally {
+        board.dispose();
+      }
+      assert.equal(store.has('exp-board-collapsed-all'), false, 'the fold choice still writes nothing');
+    } finally {
+      globalThis.localStorage = undefined;
+    }
+  });
+
+  test('project headings stay expanded while their cards start folded', async () => {
+    const payload = trackCountBoard(3);
+    payload.board.tracks[0].group = 'Phase 1';
+    payload.board.tracks[1].group = 'Phase 1';
+    payload.board.tracks[2].group = 'Phase 2';
+
+    const board = await renderBoard(payload);
+    try {
+      const group = (name) =>
+        findAll(
+          board.tree,
+          (element) => element.type === 'section' && element.props && element.props['aria-label'] === name,
+        )[0];
+
+      const phase1 = group('Phase 1');
+      assert.ok(phase1, 'the Phase 1 group frame exists');
+      assert.equal(phase1.props['aria-expanded'], 'true', 'a project heading starts expanded');
+      assert.equal(labelledStarting(phase1, 'Open track page — ').length, 2, 'its track headers are still visible');
+
+      const phase2 = group('Phase 2');
+      assert.equal(phase2.props['aria-expanded'], 'true', 'every project heading starts expanded');
+
+      // The cards inside are folded: the group is a shelf, not a card.
+      for (const name of ['Track 1', 'Track 2', 'Track 3']) {
+        assert.equal(labelledStarting(trackCard(board.tree, name), 'Expand card — ').length, 0, `${name} is folded`);
+        assert.equal(labelled(trackCard(board.tree, name), 'Expand this track').length, 1, `${name} keeps its chevron`);
+      }
+
+      const opened = expandBoard(board);
+      assert.equal(labelledStarting(opened, 'Expand card — ').length, 3, 'Expand all reaches cards inside groups');
     } finally {
       board.dispose();
     }

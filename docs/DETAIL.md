@@ -311,9 +311,9 @@ mutation paths, and a hand-edited file is normalized on read.
 - Tiles stay compact but readable: title 15 px/600, summary 13 px, mono id 11.5 px, one line each with
   `maxWidth` (312 / 376 px) + `text-overflow: ellipsis`, so a long summary can never grow the card. Columns
   are `COLUMN_WIDTH = 332` px with a 44 px gap (wide enough that a typical summary is not cut mid-word).
-- Big boards open *folded*, not shrunk: on the first visit every track starts as a header + status tallies
-  (`exp-board-collapsed-all` in `localStorage` remembers an explicit expand/collapse-all choice), so a
-  50-node board still fits one screen at readable type; expand one track when you want its graph.
+- The board opens *folded*, not shrunk: the overview always starts with every track as a header + status
+  tallies, so a 50-node board still fits one screen at readable type; expand one track (or all of them) when
+  you want the graphs. Folding is view state only — a reload always comes back folded.
   The summary colour is the **on-solid** colour on the filled `done`/`active`/`blocked` tiles — the muted
   secondary grey on a green/blue/red fill was unreadable, which is why the board used to be hard to read;
   `todo` tiles (quiet `sunken` fill) use the secondary text colour.
@@ -474,9 +474,12 @@ part of the Host or Client module — it adds no runtime code.
   scales the board's type (`DENSITIES` = 0.86 / 1 / 1.15). The choice is remembered in `localStorage`
   under `exp-board-density`; a board with six or more tracks starts **Compact** on the first visit so the
   whole thing fits on screen, and an explicit pick always wins.
-- **Collapsible track cards.** Every track card has a chevron next to its node count: collapsing hides that
-  card's graph and shows a one-line tally (`12 nodes hidden · 9 Done · 2 Active · 1 Blocked`), so a long
-  board can be scanned as a list. Clicking the track name still opens the track page; the chevron only
-  folds the card. The header's `Collapse all` / `Expand all` button folds or restores every card at once
-  (per-card chevrons still win for the cards you touch afterwards).
+- **Collapsible track cards, folded by default.** Every track card has a chevron next to its node count:
+  collapsing hides that card's graph and shows a one-line tally (`12 nodes hidden · 9 Done · 2 Active ·
+  1 Blocked`), so a long board can be scanned as a list. The overview starts with every card folded, for
+  any number of tracks, and the choice is never stored — a reload returns to the folded overview. Clicking
+  the track name still opens the track page; the chevron only folds the card. The header's `Collapse all` /
+  `Expand all` button folds or restores every card at once (per-card chevrons still win for the cards you
+  touch afterwards). Project headings are independent: they start expanded so the track headers stay
+  visible, and only the cards inside them start folded.
 

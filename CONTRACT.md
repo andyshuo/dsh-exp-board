@@ -1561,3 +1561,48 @@ shows `4 個節點` with t1-6 at y 291 carrying `rgb(37, 99, 235) solid 2px`. No
 
 **Verification** — `node --check client.js`; `node --test` on Node v26.3.0 from `3f97cfa`: **298 pass, 0 fail**
 (296 on `main` + 2 new client cases).
+
+## v1.19: the overview always opens folded (#69) (2026-12-03)
+
+The overview used to open expanded unless it was both large and never touched: `autoCollapsed` folded every
+track only when nothing was stored **and** the board had ≥ 5 tracks, and the header toggle wrote the choice
+to `localStorage['exp-board-collapsed-all']`. Anyone who pressed `Expand all` once kept an expanded board on
+every later visit, and a board with fewer than 5 tracks never folded at all. The requirement is the plain
+one: **every board opens with every track folded**, whatever its size and whatever came before.
+
+**Client** — three deletions in `BoardPanel`, nothing else moves:
+- `collapsedAll` starts at `true` (`React.useState(true)`) instead of `false`.
+- The `autoCollapsed` effect is gone entirely, so neither the `stored` early return nor the
+  `tracksOf(boardOf(payload)).length < 5` gate survives. There is no longer any "first payload" fold pass.
+- The header toggle is `setCollapsedAll((current) => !current)` plus `setCollapsedMap({})`; its
+  `localStorage.setItem('exp-board-collapsed-all', …)` block is removed. `exp-board-collapsed-all` has no
+  reader and no writer left in `client.js`, so the fold is pure view state: a reload re-mounts to folded.
+
+Unchanged by design: an individual card's chevron still overrides the board-wide state
+(`collapsedMap[trackId] ?? collapsedAll`), the toggle still clears those overrides, the header button still
+carries `aria-pressed` and swaps `collapse_all` / `expand_all` (so it reads `Expand all`, pressed, on mount),
+project headings still default to expanded (`collapsedProjects` stays `{}`), and the unrelated
+`exp-board-density` preference still persists.
+
+**Tests** — `tests/client/contract.test.js` gains a `the overview opens folded (#69)` suite (6 cases):
+1/4/8 tracks all open folded with the `Expand all`/`aria-pressed="true"` header and a tally per card;
+`Expand all` opens all four and `Collapse all` folds them back; a single card chevron opens only that card
+while the board toggle keeps reporting folded; a remount opens folded again with `localStorage` writing
+nothing and never holding `exp-board-collapsed-all`; a saved `exp-board-density` still persists (the negative
+control that pins the removal to the fold, not to persistence in general); and project headings stay
+`aria-expanded="true"` with their cards still folded.
+
+Board-page cases that used to read inside an always-expanded card now press `Expand all` first through a new
+`expandBoard(board, tree, label)` helper — the same path a person takes, not a skipped or weakened
+assertion. The locale-blind helper takes the label so the zh cases press `全部展開`.
+
+**Red→green** — restoring the old `useState(false)` and the `exp-board-collapsed-all` write makes 5 of the
+6 new cases fail (`the overview opens folded` suite: 1 pass / 5 fail, the density control being the
+pass, and 15 failures board-wide counting the adjusted card-body cases); the changed client is
+**304 pass / 0 fail** on Node v26.3.0 (298 on `main` b6fc0cb + 6 new).
+
+**Visual evidence** — `docs/evidence/board-default-collapsed-{before,after}.png`: the real `client.js` from
+`main` b6fc0cb and from this branch, rendered with the committed stub React into static HTML and
+screenshotted in headless Chrome at 1280×900 (light theme, DPR 2) with the clock frozen. Same fixture
+(a 6-track board, the case the old `>= 5` gate folded), so before shows every graph expanded and after shows
+six headers + tallies with the `Expand all` button pressed.

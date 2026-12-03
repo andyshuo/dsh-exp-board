@@ -4909,7 +4909,10 @@ window.__ModuleLoader__.load({
         setDensity(index);
         writeDensity(index);
       };
-      const [collapsedAll, setCollapsedAll] = React.useState(false);
+      // The overview opens folded for every board: one header + tallies per
+      // track, whatever the track count. It is view state only — never stored —
+      // so a reload (or a fresh mount) always comes back collapsed.
+      const [collapsedAll, setCollapsedAll] = React.useState(true);
       const [collapsedMap, setCollapsedMap] = React.useState({});
       // Project headings are folded independently of the track cards inside
       // them; the state is keyed by the group label ('' is "Ungrouped").
@@ -4920,26 +4923,6 @@ window.__ModuleLoader__.load({
       const [notifyOpen, setNotifyOpen] = React.useState(false);
       const [notifySaving, setNotifySaving] = React.useState(false);
       const [notifyError, setNotifyError] = React.useState('');
-      const autoCollapsed = React.useRef(false);
-
-      // A big board should fit one screen without shrinking the type: on the
-      // first look every track starts folded to its header + tallies, and an
-      // explicit "expand/collapse all" choice is remembered.
-      React.useEffect(() => {
-        if (autoCollapsed.current || !payload) return;
-        autoCollapsed.current = true;
-        let stored = '';
-        try {
-          if (typeof localStorage !== 'undefined' && localStorage) {
-            stored = localStorage.getItem('exp-board-collapsed-all') || '';
-          }
-        } catch (error) {
-          stored = '';
-        }
-        if (stored) return;
-        if (tracksOf(boardOf(payload)).length < 5) return;
-        setCollapsedAll(true);
-      }, [payload]);
       const payloadRef = React.useRef(null);
       const loadRef = React.useRef(null);
       const now = useNow(CLOCK_MS);
@@ -5413,18 +5396,7 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               onClick: () => {
-                setCollapsedAll((current) => {
-                  const next = !current;
-                  try {
-                    if (typeof localStorage !== 'undefined' && localStorage) {
-                      localStorage.setItem('exp-board-collapsed-all', next ? '1' : '0');
-                    }
-                  } catch (error) {
-                    // storage may be unavailable; the choice then lasts one visit
-                  }
-                  setCollapsedMap({});
-                  return next;
-                });
+                setCollapsedAll((current) => !current);
                 setCollapsedMap({});
               },
               'aria-pressed': collapsedAll ? 'true' : 'false',
