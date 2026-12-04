@@ -1903,8 +1903,8 @@ Full suite: `npm test` (Node v26.3.0) → **355 pass / 0 fail** (baseline 338).
 
 **Visual evidence.** `docs/evidence/node-edit-before.png` is `origin/main` `c203a87`; the other three are
 this change, same fixture (node `t1-2` "Tune schedule", track "Baseline"), same light theme and viewport
-(980×1000 CSS px, 2×), rendered from the real `client.js` through the committed stub React in headless
-Chrome. `node-edit-form-after.png` is the form open, `node-edit-status-after.png` after choosing
+(980×1000 CSS px, 2×), rendered from the real `client.js` with the existing React 17.0.2 production build
+in headless Chrome. `node-edit-form-after.png` is the form open, `node-edit-status-after.png` after choosing
 Done + Sweep and typing the new title (Save now enabled), and `node-edit-saved-after.png` after Save:
 the header, card and History show Done / SWEEP / "Tune schedule v2" with the `Active → Done` event.
 The baseline has no field-editor entry at all; only the detail `Edit` exists.
