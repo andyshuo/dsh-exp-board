@@ -28,6 +28,29 @@ Reference implementations to copy patterns from (local, plain-JS, proven in this
   (use `.scratch/` inside the repo if truly needed — prefer no files at all).
 - Tests: this plugin has no test suite; the verifier checks behavior through real tool calls and the GUI.
 
+## Evidence rules (screenshots)
+
+Committed before/after screenshots are review evidence and repository bytes forever, so their budget is
+checked before a capture is added.
+
+- One `docs/evidence/*.png` ≤ 200 KiB; one PR's evidence ≤ 1 MiB in total.
+- Capture at a width ≤ 1400 px. Resize with macOS's built-in `sips -Z 1400 in.png --out out.png`; not a new
+  dependency.
+- One behaviour: at most one `-before` and one `-after` image. A third image for the same behaviour has to
+  explain in the PR why the pair is not enough.
+- Experiment numbers are the only data a capture may expose. No local paths, tokens, account names, other
+  people's repositories or unrelated personal data; retake or crop instead of blurring.
+- `node scripts/evidence-check.mjs` lists every `docs/evidence/*.png` over 200 KiB with its size and fails when
+  the PNG total exceeds 4 MiB. `--max-file <KiB>` / `--max-total <KiB>` change the thresholds (1 KiB = 1024
+  bytes). It only reads the directory; it never creates, rewrites or deletes a file.
+- The captures that predate the rule are left untouched (no history rewrite, no deletion in this change), so
+  the check reports that legacy backlog on `main` until a separate cleanup change removes or re-encodes it.
+  The budget applies to the files a PR adds.
+
+PR checklist:
+
+- [ ] scripts/evidence-check.mjs passes
+
 ## Board data model (single source of truth)
 
 File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`.
