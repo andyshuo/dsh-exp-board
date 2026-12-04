@@ -206,6 +206,13 @@ window.__ModuleLoader__.load({
         filter_all: 'Filter: All',
         filter_actionable: 'Actionable only',
         filter_hint: 'Show only active and blocked nodes in full strength',
+        search_label: 'Search the board',
+        search_placeholder: 'Search id, title, summary, next, detail, kind, group, comments',
+        search_hits: '“{query}” → {n} nodes',
+        search_hits_one: '“{query}” → 1 node',
+        search_track_matches: '{n} matches',
+        search_track_match_one: '1 match',
+        search_no_result: 'No matches for “{query}”',
         density: 'Text size',
         density_compact: 'Compact',
         density_standard: 'Standard',
@@ -394,6 +401,13 @@ window.__ModuleLoader__.load({
         filter_all: '篩選：全部',
         filter_actionable: '只看待處理',
         filter_hint: '僅以正常亮度顯示 active 與 blocked 節點',
+        search_label: '搜尋看板',
+        search_placeholder: '搜尋 id、標題、摘要、下一步、detail、kind、group、留言',
+        search_hits: '「{query}」→ {n} 個節點',
+        search_hits_one: '「{query}」→ 1 個節點',
+        search_track_matches: '{n} 個匹配',
+        search_track_match_one: '1 個匹配',
+        search_no_result: '找不到「{query}」',
         density: '字級',
         density_compact: '緊湊',
         density_standard: '標準',
@@ -1604,6 +1618,138 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Search (#77): a case-insensitive substring match over every text field a
+     * card carries. The query never leaves the client and never reaches the
+     * board file; the index is rebuilt from the polled payload on each render,
+     * so it always covers the whole board, not just the open track.
+     */
+    const SEARCH_FIELDS = ['id', 'title', 'summary', 'next', 'detail', 'kind', 'group'];
+
+    function nodeMatchesQuery(node, needle) {
+      if (!needle) return false;
+      for (let index = 0; index < SEARCH_FIELDS.length; index += 1) {
+        const field = text(node && node[SEARCH_FIELDS[index]]);
+        if (field && field.toLowerCase().indexOf(needle) >= 0) return true;
+      }
+      const comments = list(node && node.comments);
+      for (let index = 0; index < comments.length; index += 1) {
+        const comment = record(comments[index]);
+        const body = text(comment && comment.body);
+        if (body && body.toLowerCase().indexOf(needle) >= 0) return true;
+      }
+      return false;
+    }
+
+    /**
+     * One track's hits. `matches` is the matching ids; `keep` adds every
+     * ancestor so a nested hit is never hidden behind a filtered-out parent.
+     */
+    function searchTrack(track, needle) {
+      const nodes = nodesOf(track);
+      const byId = Object.create(null);
+      nodes.forEach((node) => {
+        const id = text(node.id);
+        if (id && !byId[id]) byId[id] = node;
+      });
+      const matches = Object.create(null);
+      let count = 0;
+      Object.keys(byId).forEach((id) => {
+        if (!nodeMatchesQuery(byId[id], needle)) return;
+        matches[id] = true;
+        count += 1;
+      });
+      const keep = Object.create(null);
+      const keepAncestors = (id, guard) => {
+        if (!id || guard > 256 || keep[id]) return;
+        keep[id] = true;
+        const node = byId[id];
+        const parent = text(node && node.parent);
+        if (parent && parent !== id) keepAncestors(parent, guard + 1);
+      };
+      Object.keys(matches).forEach((id) => keepAncestors(id, 0));
+      return { matches, keep, count };
+    }
+
+    /**
+     * The whole-board result: per-track hits, the first hit in board order
+     * (track order, then a depth-first walk of that track's forest), and the
+     * total the header reports. An empty query returns an inert result.
+     */
+    function searchBoard(tracks, query) {
+      const needle = text(query).toLowerCase();
+      const result = {
+        query: text(query),
+        needle,
+        matches: Object.create(null),
+        keep: Object.create(null),
+        byTrack: Object.create(null),
+        total: 0,
+        firstId: '',
+      };
+      if (!needle) return result;
+      list(tracks)
+        .filter(record)
+        .forEach((track) => {
+          const hits = searchTrack(track, needle);
+          if (hits.count === 0) return;
+          result.byTrack[text(track.id) || ''] = hits;
+          result.total += hits.count;
+          Object.keys(hits.matches).forEach((id) => {
+            result.matches[id] = true;
+          });
+          Object.keys(hits.keep).forEach((id) => {
+            result.keep[id] = true;
+          });
+          if (result.firstId) return;
+          // Depth-first in payload order is the board order the issue names:
+          // the track list first, then each tree from its root down.
+          const visit = (entry) => {
+            if (result.firstId || !entry) return;
+            if (hits.matches[entry.id]) {
+              result.firstId = entry.id;
+              return;
+            }
+            entry.children.forEach(visit);
+          };
+          nodeForest(nodesOf(track)).forEach(visit);
+        });
+      return result;
+    }
+
+    /** The `「query」→ N 個節點` line above the cards or the track grid. */
+    function searchHitsLine(t, query, count) {
+      return h(
+        'div',
+        {
+          'data-search-hits': String(count),
+          style: { fontSize: fs('body'), color: T.text2, marginBottom: 8, ...NUM },
+        },
+        tpl(t(count === 1 ? 'search_hits_one' : 'search_hits'), { query, n: count }),
+      );
+    }
+
+    /** The empty state a query with no hits gets instead of a blank board. */
+    function searchEmptyState(t, query) {
+      return h(
+        'div',
+        {
+          'data-search-empty': 'true',
+          role: 'status',
+          style: {
+            fontSize: fs('body'),
+            color: T.text2,
+            background: T.sunken,
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            padding: '12px 14px',
+            marginBottom: 12,
+          },
+        },
+        tpl(t('search_no_result'), { query }),
+      );
+    }
+
+    /**
      * One node, rendered by one component at every level.
      *
      * The field set never changes with `depth`: the status marker and its word,
@@ -1628,13 +1774,24 @@ window.__ModuleLoader__.load({
       const summary = text(node.summary);
       const status = normalizeStatus(node.status);
       const children = list(props.children).filter(record);
-      const childCount = children.length;
+      // #77: a query narrows the cards around its hits. `searchKeep` is the
+      // matches plus their ancestors, so exactly the path to a hit is drawn;
+      // `searchMatches` runs the outline and the data attribute tests read.
+      const searchKeep = record(props.searchKeep);
+      const searchMatches = record(props.searchMatches);
+      const visibleChildren = searchKeep
+        ? children.filter((child) => searchKeep[text(child.node && child.node.id)] === true)
+        : children;
+      const childCount = visibleChildren.length;
+      const searchMatched = Boolean(searchMatches && searchMatches[nodeId] === true);
       const updated = ageText(numOr(ageOf(node.updated_at, now), null), t);
       // A layer may own the expansion state (so it can count the visible cards
       // and their edges); everywhere else the card keeps its own.
       const controlled = typeof props.isExpanded === 'function';
       const [localExpanded, setLocalExpanded] = React.useState(props.expanded !== false && childCount > 0);
-      const expanded = controlled ? props.isExpanded(nodeId) && childCount > 0 : localExpanded;
+      const expanded =
+        (controlled ? props.isExpanded(nodeId) && childCount > 0 : localExpanded) ||
+        Boolean(searchKeep && childCount > 0);
       const wrap = props.wrap === true;
       const tier = depth % 2 === 0 ? T.bg : T.sunken;
       const padding = ['12px 14px 13px', '10px 12px 11px', '8px 10px 9px'][Math.min(depth, 2)];
@@ -1682,6 +1839,7 @@ window.__ModuleLoader__.load({
           ref: props.nodeRef,
           'data-node-view': nodeId,
           'data-node-id': nodeId,
+          'data-search-match': searchMatched ? 'true' : undefined,
           'data-depth': String(depth),
           'data-substep-row': depth > 0 ? nodeId : undefined,
           className: `${PREFIX}-view`,
@@ -1713,7 +1871,7 @@ window.__ModuleLoader__.load({
             padding,
             marginLeft: indent,
             opacity: dimmed ? 0.3 : 1,
-            outline: highlighted ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
+            outline: highlighted || searchMatched ? '2px solid var(--dsw-static-blue-600, #2563eb)' : 'none',
             outlineOffset: 1,
             cursor: interactive ? 'pointer' : 'default',
             transition: 'opacity 120ms ease, outline-color 150ms ease',
@@ -1903,7 +2061,7 @@ window.__ModuleLoader__.load({
                 className: `${PREFIX}-view-children`,
                 style: { marginTop: LAYER_INNER_GAP, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: LAYER_INNER_GAP },
               },
-              children.map((child) => {
+              visibleChildren.map((child) => {
                 const childId = text(child.node && child.node.id);
                 // A layer measures every visible card and the foot row of the
                 // card it hangs from; elsewhere both refs stay unused.
@@ -1918,6 +2076,8 @@ window.__ModuleLoader__.load({
                   now,
                   wrap,
                   expanded: false,
+                  searchKeep: searchKeep || undefined,
+                  searchMatches: searchMatches || undefined,
                   onOpen: openChild
                     ? () => openChild(child.node)
                     : undefined,
@@ -1960,6 +2120,8 @@ window.__ModuleLoader__.load({
         nodeRef: props.nodeRef,
         dimmed: props.dimmed,
         highlightId: props.highlightId,
+        searchKeep: props.searchKeep,
+        searchMatches: props.searchMatches,
       });
     }
 
@@ -2010,6 +2172,8 @@ window.__ModuleLoader__.load({
           wrap: true,
           onOpen: () => props.onOpenThis(),
           onChildOpen: (childNode) => props.onOpenNode(text(childNode.id)),
+          searchKeep: props.searchKeep,
+          searchMatches: props.searchMatches,
         }),
         next
           ? h(
@@ -2278,12 +2442,21 @@ window.__ModuleLoader__.load({
       const px = (value) => Math.round(value * scale * 10) / 10;
       const track = props.track;
       const nodes = nodesOf(track);
+      // #77: while a query is live the card only draws the roots on a path to
+      // a hit, states how many hits this track has, and never folds down to
+      // the focus pair — the hit has to stay visible.
+      const searchKeep = record(props.searchKeep);
+      const searchMatches = record(props.searchMatches);
+      const searching = Boolean(searchKeep);
+      const searchCount = numOr(props.searchCount, 0);
       // A track's nodes form a tree: the map draws the top level, and each
       // card nests its own children (recursively) when expanded. Counts and
       // tallies below still cover every node.
       const forest = nodeForest(nodes);
       const treeIndex = indexForest(forest);
-      const shown = forest.map((entry) => entry.node);
+      const shown = forest
+        .filter((entry) => !searching || searchKeep[entry.id] === true)
+        .map((entry) => entry.node);
       const edges = edgesOf(shown);
       const graph = graphOf(shown, edges);
       // Keyed by node id because arrows are measured by id (frames re-index).
@@ -2432,6 +2605,8 @@ window.__ModuleLoader__.load({
                 dimmed: props.actionableOnly,
                 expanded: nodeId === expanded,
                 onToggle: () => setExpandedId((current) => (current === nodeId ? null : nodeId)),
+                searchKeep: searchKeep || undefined,
+                searchMatches: searchMatches || undefined,
               });
             }),
           ),
@@ -2446,7 +2621,9 @@ window.__ModuleLoader__.load({
         );
 
       const renderFrame = (frame) => {
-        const frameCollapsed = collapsedGroups[frame.key] === true;
+        // A folded scan group reopens while a query is live: its hits must not
+        // stay behind a fold the reader set before searching.
+        const frameCollapsed = !searching && collapsedGroups[frame.key] === true;
         return h(
           'section',
           {
@@ -2559,7 +2736,8 @@ window.__ModuleLoader__.load({
       [lastDone, current].forEach((node) => {
         if (node && focused.indexOf(node) < 0) focused.push(node);
       });
-      const focusMode = !showAll && !hasGroups && shown.length > 2 && focused.length > 0 && focused.length < shown.length;
+      const focusMode =
+        !searching && !showAll && !hasGroups && shown.length > 2 && focused.length > 0 && focused.length < shown.length;
       const focusButton = {
         font: 'inherit',
         fontSize: fs('meta'),
@@ -2601,7 +2779,9 @@ window.__ModuleLoader__.load({
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             frameBody(shown),
-            shown.length > 2
+            // The focus toggle belongs to the unfolded overview, not to a
+            // query result the reader asked to be narrowed.
+            !searching && shown.length > 2
               ? h(
                   'button',
                   {
@@ -2666,6 +2846,16 @@ window.__ModuleLoader__.load({
             ),
             h('span', { style: { flex: 1 } }),
           ),
+          searchCount > 0
+            ? h(
+                'span',
+                {
+                  'data-search-matches': String(searchCount),
+                  style: { fontSize: fs('meta'), color: T.text2, whiteSpace: 'nowrap', ...NUM },
+                },
+                tpl(t(searchCount === 1 ? 'search_track_match_one' : 'search_track_matches'), { n: searchCount }),
+              )
+            : null,
           h(
             'button',
             {
@@ -2766,6 +2956,8 @@ window.__ModuleLoader__.load({
               onCollapse: () => setExpandedId(null),
               onOpenNode: props.onOpenNode,
               onOpenThis: () => props.onOpenNode(text(expandedNode.id)),
+              searchKeep: searchKeep || undefined,
+              searchMatches: searchMatches || undefined,
             }),
       );
     }
@@ -3583,9 +3775,50 @@ window.__ModuleLoader__.load({
       const shownFirstLevel = activeKind
         ? firstLevel.filter((entry) => kindOf(entry.node) === activeKind)
         : firstLevel;
+      // #77: one query for the whole board, narrowed on this page to the hits
+      // plus their ancestors (the path to a nested hit). The kind filter above
+      // still applies first, so the two compose instead of overriding.
+      const searchQuery = text(props.searchQuery).trim();
+      const needle = searchQuery.toLowerCase();
+      const trackHits = needle ? searchTrack(track, needle) : null;
+      const insideRoot = Object.create(null);
+      if (isNode && rootEntry) {
+        const mark = (entry) => {
+          if (!entry) return;
+          insideRoot[entry.id] = true;
+          entry.children.forEach(mark);
+        };
+        mark(rootEntry);
+      }
+      const searchMatches = Object.create(null);
+      const searchKeep = Object.create(null);
+      let searchCount = 0;
+      if (trackHits) {
+        Object.keys(trackHits.matches).forEach((id) => {
+          if (isNode && !insideRoot[id]) return;
+          searchMatches[id] = true;
+          searchCount += 1;
+        });
+        const keepPath = (id, guard) => {
+          if (!id || guard > 256 || searchKeep[id]) return;
+          if (isNode && !insideRoot[id]) return;
+          searchKeep[id] = true;
+          if (isNode && id === rootNodeId) return;
+          const entry = treeIndex.get(id);
+          const parent = entry ? text(entry.parent) : '';
+          if (parent && parent !== id) keepPath(parent, guard + 1);
+        };
+        Object.keys(searchMatches).forEach((id) => keepPath(id, 0));
+      }
+      const searching = Boolean(trackHits);
+      const keepEntry = (entry) => !searching || searchKeep[entry.id] === true;
       // The tree root is the only thing this branch picks: a track starts from
       // its forest, a node from itself.
-      const roots = isNode ? (rootEntry ? [rootEntry] : []) : shownFirstLevel;
+      const roots = isNode
+        ? rootEntry && keepEntry(rootEntry)
+          ? [rootEntry]
+          : []
+        : shownFirstLevel.filter(keepEntry);
       const rootIds = roots.map((entry) => entry.id);
       // Roots open one level on arrival — exactly what the node page has always
       // shown — and the rest of the chain is one click away, so a deep track does
@@ -3612,12 +3845,18 @@ window.__ModuleLoader__.load({
         );
 
       // Walk exactly what the cards draw: a collapsed card hides its subtree, so
-      // no arrow is ever routed to a card that is not on the page.
-      const childrenFor = (entry) => (isNode && entry === rootEntry ? shownFirstLevel : entry.children);
+      // no arrow is ever routed to a card that is not on the page. Under a
+      // query every card on a path to a hit is open, and only that path is kept.
+      const childrenFor = (entry) => {
+        const base = isNode && entry === rootEntry ? shownFirstLevel : entry.children;
+        return searching ? base.filter((child) => searchKeep[child.id] === true) : base;
+      };
+      const isOpenEntry = (entry) =>
+        searching ? childrenFor(entry).length > 0 : expandedIds.indexOf(entry.id) >= 0;
       const visible = [];
       const visit = (entry, parentId, depth) => {
         visible.push({ entry, parentId, depth });
-        if (expandedIds.indexOf(entry.id) < 0) return;
+        if (!isOpenEntry(entry)) return;
         childrenFor(entry).forEach((child) => visit(child, entry.id, depth + 1));
       };
       roots.forEach((entry) => visit(entry, '', 0));
@@ -3944,8 +4183,11 @@ window.__ModuleLoader__.load({
 
       /* -------------------------------- the tree ------------------------------- */
 
-      const tree = visible.length
-        ? h(
+      const tree =
+        searching && searchCount === 0
+          ? searchEmptyState(t, searchQuery)
+          : visible.length
+          ? h(
             'div',
             {
               ref: treeRef,
@@ -3978,12 +4220,17 @@ window.__ModuleLoader__.load({
                 depth: 0,
                 scale: props.scale,
                 now,
-                expanded: expandedIds.indexOf(entry.id) >= 0,
-                isExpanded: (nodeId) => expandedIds.indexOf(nodeId) >= 0,
+                expanded: isOpenEntry(entry),
+                isExpanded: (nodeId) => {
+                  const nested = treeIndex.get(nodeId);
+                  return nested ? isOpenEntry(nested) : false;
+                },
                 onToggleExpanded: toggleExpanded,
                 wrap: true,
                 dimmed: Boolean(props.actionableOnly),
                 highlightId,
+                searchKeep: searching ? searchKeep : undefined,
+                searchMatches: searching ? searchMatches : undefined,
                 subStepsMarker: isNode && entry === rootEntry,
                 onOpen:
                   isNode || typeof props.onOpenNode !== 'function'
@@ -4158,6 +4405,7 @@ window.__ModuleLoader__.load({
         presentKinds.length >= 2
           ? h(KindFilter, { key: 'kind-filter', t, kinds: presentKinds, value: activeKind, onChange: setKindFilter })
           : null,
+        searching && searchCount > 0 ? searchHitsLine(t, searchQuery, searchCount) : null,
         tree,
         sections,
         deleteOpen && deleteTarget
@@ -5711,6 +5959,11 @@ window.__ModuleLoader__.load({
       // top-level cards, a node page filters that node's direct sub-steps, and
       // the choice survives the trip between the two.
       const [kindFilter, setKindFilter] = React.useState('');
+      // #77: one query for the whole board. It is view state only — nothing
+      // about it reaches the host, a route or the board file.
+      const [search, setSearch] = React.useState('');
+      // Where Escape returns to: the page the first keystroke left behind.
+      const searchReturn = React.useRef(null);
       const [density, setDensity] = React.useState(readDensity);
       const scale = DENSITIES[density] ? DENSITIES[density].scale : 1;
       // Every nested component reads the same type scale; render is synchronous
@@ -5873,6 +6126,15 @@ window.__ModuleLoader__.load({
 
       const board = boardOf(payload);
       const tracks = tracksOf(board);
+      // The whole-box index: every track, every node, every field a card can
+      // show. It is rebuilt from the polled payload, so a refresh re-filters.
+      const searchQuery = text(search).trim();
+      const searchResult = searchQuery ? searchBoard(tracks, searchQuery) : null;
+      const searching = Boolean(searchResult);
+      const searchTotal = searching ? searchResult.total : 0;
+      const visibleTracks = searching
+        ? tracks.filter((track) => Boolean(searchResult.byTrack[text(track.id) || '']))
+        : tracks;
       const counts = countsOf(payload, board);
       const total = STATUSES.reduce((sum, status) => sum + counts[status], 0);
       const title = text(board.title) || t('board_title_default');
@@ -6084,6 +6346,38 @@ window.__ModuleLoader__.load({
         setView({ kind: 'board' });
       };
 
+      // The search box (#77): Enter opens the first hit in board order; Escape
+      // clears the query and returns to the page the search started from.
+      const clearSearch = (restore) => {
+        if (search.trim() === '') return;
+        setSearch('');
+        const back = searchReturn.current;
+        searchReturn.current = null;
+        if (restore && back) setView(back);
+      };
+      const onSearchChange = (event) => {
+        const next = text(event && event.target && event.target.value);
+        if (searchReturn.current === null && search.trim() === '' && next.trim() !== '') {
+          searchReturn.current = view;
+        }
+        if (next.trim() === '') searchReturn.current = null;
+        setSearch(next);
+      };
+      const onSearchKeyDown = (event) => {
+        if (!event) return;
+        if (event.key === 'Enter') {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          if (!searchResult || !searchResult.firstId) return;
+          if (searchReturn.current === null) searchReturn.current = view;
+          openNode(searchResult.firstId);
+          return;
+        }
+        if (event.key === 'Escape') {
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          clearSearch(true);
+        }
+      };
+
       // The breadcrumb follows what is open, not the page depth: board, then the
       // track, then the node. Every part but the last navigates.
       const trail = [{ label: t('crumb_board'), onClick: breadcrumbTrack ? openBoard : undefined }];
@@ -6104,6 +6398,12 @@ window.__ModuleLoader__.load({
         body.push(
           h('div', { key: 'loading', style: { fontSize: fs('body'), color: T.text3, padding: '6px 0' } }, t('loading')),
         );
+      } else if (depth === 1 && searching && searchTotal === 0) {
+        // #77: a query with no hits gets a named empty state, never a blank
+        // board. Only the overview is replaced: a track or node page keeps its
+        // own header, sections and open editors, and LayerView states the empty
+        // result inside that page instead.
+        body.push(searchEmptyState(t, searchQuery));
       } else if (payload && tracks.length === 0 && !payloadError && !degraded) {
         body.push(h(EmptyState, { key: 'empty', t }));
       } else if (atNode || atTrack) {
@@ -6127,6 +6427,7 @@ window.__ModuleLoader__.load({
             actionableOnly,
             kindFilter,
             onKindFilter: setKindFilter,
+            searchQuery: searching ? searchQuery : '',
             onOpenNode: openNode,
             onOpenTrack: () => openTrack(text((layerObject.track && layerObject.track.id) || '')),
             onRefresh: refresh,
@@ -6140,11 +6441,22 @@ window.__ModuleLoader__.load({
           : { display: 'block' };
         const renderCard = (track, index) => {
           const trackId = text(track.id) || `track-${index}`;
+          const hits = searching ? searchResult.byTrack[text(track.id) || ''] : null;
           return h(TrackCard, {
             key: trackId,
             t,
             scale,
-            collapsed: Object.prototype.hasOwnProperty.call(collapsedMap, trackId) ? collapsedMap[trackId] : collapsedAll,
+            // A hit must stay visible: while a query is live the card opens
+            // regardless of the folded default or the per-card override.
+            collapsed: searching
+              ? false
+              : Object.prototype.hasOwnProperty.call(collapsedMap, trackId)
+                ? collapsedMap[trackId]
+                : collapsedAll,
+            searchQuery: searching ? searchQuery : '',
+            searchCount: hits ? hits.count : 0,
+            searchKeep: hits ? hits.keep : undefined,
+            searchMatches: hits ? hits.matches : undefined,
             onToggleCollapse: () =>
               setCollapsedMap((current) => {
                 const next = { ...current };
@@ -6167,7 +6479,7 @@ window.__ModuleLoader__.load({
         const projects = [];
         const projectIndex = Object.create(null);
         let ungroupedProject = null;
-        tracks.forEach((track, index) => {
+        visibleTracks.forEach((track, index) => {
           const label = text(track.group).trim();
           if (label === '') {
             if (ungroupedProject === null) ungroupedProject = { key: '', label: '', items: [] };
@@ -6184,13 +6496,15 @@ window.__ModuleLoader__.load({
         if (grouped && ungroupedProject !== null) projects.push(ungroupedProject);
 
         if (!grouped) {
-          body.push(h('div', { key: 'tracks', style: gridStyle }, tracks.map(renderCard)));
+          body.push(h('div', { key: 'tracks', style: gridStyle }, visibleTracks.map(renderCard)));
         } else {
           const projectNodes = [];
           projects.forEach((project) => {
-            const collapsed = Object.prototype.hasOwnProperty.call(collapsedProjects, project.key)
-              ? collapsedProjects[project.key] === true
-              : false;
+            const collapsed = searching
+              ? false
+              : Object.prototype.hasOwnProperty.call(collapsedProjects, project.key)
+                ? collapsedProjects[project.key] === true
+                : false;
             const label = project.label || t('ungrouped');
             const projectKey = project.key === '' ? 'ungrouped' : `group-${project.key}`;
             const heading = h(
@@ -6294,6 +6608,37 @@ window.__ModuleLoader__.load({
               )
             : null,
           h(Breadcrumb, { t, trail }),
+          h(
+            'div',
+            {
+              key: 'search',
+              role: 'search',
+              'aria-label': t('search_label'),
+              style: { display: 'inline-flex', alignItems: 'center', minWidth: 0, flex: '0 1 240px' },
+            },
+            h('input', {
+              type: 'search',
+              value: search,
+              placeholder: t('search_placeholder'),
+              'aria-label': t('search_label'),
+              'data-board-search': 'true',
+              onChange: onSearchChange,
+              onKeyDown: onSearchKeyDown,
+              style: {
+                font: 'inherit',
+                fontSize: fs('body'),
+                lineHeight: '20px',
+                boxSizing: 'border-box',
+                width: '100%',
+                minWidth: 120,
+                padding: '2px 8px',
+                borderRadius: 6,
+                border: `1px solid ${T.border}`,
+                background: T.bg,
+                color: T.text,
+              },
+            }),
+          ),
           h('span', { style: { flex: 1 } }),
           page && typeof closePanel === 'function'
             ? h(
@@ -6434,6 +6779,7 @@ window.__ModuleLoader__.load({
           : null,
         h(ErrorBanner, { key: 'banner', t, payloadError, fetchError, degraded }),
         depth === 1 ? h(Legend, { key: 'legend', t, counts, scale }) : null,
+        depth === 1 && searching && searchTotal > 0 ? searchHitsLine(t, searchQuery, searchTotal) : null,
         body,
       );
     }

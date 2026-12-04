@@ -1,0 +1,377 @@
+{
+  "ticket": "#77 board search",
+  "fixture": "3 tracks / 10 nodes, synthetic (search-fixture.json)",
+  "viewport": "900 CSS px, deviceScaleFactor 2",
+  "baseline": "origin/main b055be8",
+  "branch": "agent/board-search-c7acc8a614b1",
+  "captures": {
+    "before": {
+      "hasSearch": false,
+      "typingMs": null,
+      "consoleErrors": [],
+      "pages": {
+        "board": {
+          "searchLandmark": false,
+          "searchBox": null,
+          "hitsLine": null,
+          "hitsCount": null,
+          "trackMatchCounts": [],
+          "renderedTrackCards": [
+            "Open track page — Vision baseline",
+            "Open track page — Language run",
+            "Open track page — Archive"
+          ],
+          "trackCardsOnPage": 3,
+          "matchedCards": [],
+          "outlineColor": null,
+          "outlineWidth": null,
+          "outlineStyle": null,
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": null,
+          "emptyState": null,
+          "visibleNodeCards": [
+            "t1-1",
+            "t1-2",
+            "t2-1",
+            "t2-2",
+            "t3-1"
+          ]
+        },
+        "track": {
+          "searchLandmark": false,
+          "searchBox": null,
+          "hitsLine": null,
+          "hitsCount": null,
+          "trackMatchCounts": [],
+          "renderedTrackCards": [],
+          "trackCardsOnPage": 0,
+          "matchedCards": [],
+          "outlineColor": null,
+          "outlineWidth": null,
+          "outlineStyle": null,
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": 7,
+          "emptyState": null,
+          "visibleNodeCards": [
+            "t1-1",
+            "t1-2",
+            "t1-2a",
+            "t1-2b",
+            "t1-3",
+            "t1-4",
+            "t1-4a"
+          ]
+        },
+        "node": {
+          "searchLandmark": false,
+          "searchBox": null,
+          "hitsLine": null,
+          "hitsCount": null,
+          "trackMatchCounts": [],
+          "renderedTrackCards": [],
+          "trackCardsOnPage": 0,
+          "matchedCards": [],
+          "outlineColor": null,
+          "outlineWidth": null,
+          "outlineStyle": null,
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": 3,
+          "emptyState": null,
+          "visibleNodeCards": [
+            "t1-2",
+            "t1-2a",
+            "t1-2b"
+          ]
+        },
+        "nodeEdit": {
+          "viewportWidth": 900,
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          },
+          "searchBox": null,
+          "editFieldsButton": null,
+          "title": {
+            "left": 20,
+            "top": 73,
+            "right": 774,
+            "bottom": 99,
+            "width": 754,
+            "height": 26
+          },
+          "form": {
+            "left": 20,
+            "top": 134,
+            "right": 880,
+            "bottom": 479,
+            "width": 860,
+            "height": 345
+          },
+          "formInputs": 3,
+          "titleFullyVisible": true,
+          "horizontalOverflow": false,
+          "overflowing": [
+            {
+              "tag": "DIV",
+              "text": "DoneSweept1-2aep300 lr sweep3 arms; 2e-4 wins by 0",
+              "scrollWidth": 542,
+              "clientWidth": 530
+            }
+          ],
+          "editFieldsButtonBeforeOpen": {
+            "left": 690,
+            "top": 73,
+            "right": 776,
+            "bottom": 101,
+            "width": 86
+          },
+          "deleteCardButtonBeforeOpen": {
+            "left": 784,
+            "top": 73,
+            "right": 880,
+            "bottom": 101,
+            "width": 96
+          }
+        }
+      }
+    },
+    "after": {
+      "hasSearch": true,
+      "typingMs": [
+        {
+          "key": "e",
+          "ms": 3.4
+        },
+        {
+          "key": "ep",
+          "ms": 1.2
+        },
+        {
+          "key": "ep3",
+          "ms": 2.2
+        },
+        {
+          "key": "ep30",
+          "ms": 1.2
+        },
+        {
+          "key": "ep300",
+          "ms": 0.8
+        }
+      ],
+      "consoleErrors": [],
+      "pages": {
+        "board": {
+          "searchLandmark": true,
+          "searchBox": {
+            "type": "search",
+            "value": "ep300",
+            "ariaLabel": "Search the board",
+            "placeholder": "Search id, title, summary, next, detail, kind, group, comments"
+          },
+          "hitsLine": "“ep300” → 6 nodes",
+          "hitsCount": 6,
+          "trackMatchCounts": [
+            "4 matches",
+            "2 matches"
+          ],
+          "renderedTrackCards": [
+            "Open track page — Vision baseline",
+            "Open track page — Language run"
+          ],
+          "trackCardsOnPage": 2,
+          "matchedCards": [
+            "t1-2",
+            "t1-2a",
+            "t1-4a",
+            "t1-3",
+            "t2-1",
+            "t2-2"
+          ],
+          "outlineColor": "rgb(37, 99, 235)",
+          "outlineWidth": "2px",
+          "outlineStyle": "solid",
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": null,
+          "emptyState": null,
+          "visibleNodeCards": [
+            "t1-2",
+            "t1-2a",
+            "t1-4",
+            "t1-4a",
+            "t1-3",
+            "t2-1",
+            "t2-2"
+          ]
+        },
+        "track": {
+          "searchLandmark": true,
+          "searchBox": {
+            "type": "search",
+            "value": "ep300",
+            "ariaLabel": "Search the board",
+            "placeholder": "Search id, title, summary, next, detail, kind, group, comments"
+          },
+          "hitsLine": "“ep300” → 4 nodes",
+          "hitsCount": 4,
+          "trackMatchCounts": [],
+          "renderedTrackCards": [],
+          "trackCardsOnPage": 0,
+          "matchedCards": [
+            "t1-2",
+            "t1-2a",
+            "t1-3",
+            "t1-4a"
+          ],
+          "outlineColor": "rgb(37, 99, 235)",
+          "outlineWidth": "2px",
+          "outlineStyle": "solid",
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": 5,
+          "emptyState": null,
+          "visibleNodeCards": [
+            "t1-2",
+            "t1-2a",
+            "t1-3",
+            "t1-4",
+            "t1-4a"
+          ]
+        },
+        "node": {
+          "searchLandmark": true,
+          "searchBox": {
+            "type": "search",
+            "value": "ep300",
+            "ariaLabel": "Search the board",
+            "placeholder": "Search id, title, summary, next, detail, kind, group, comments"
+          },
+          "hitsLine": "“ep300” → 2 nodes",
+          "hitsCount": 2,
+          "trackMatchCounts": [],
+          "renderedTrackCards": [],
+          "trackCardsOnPage": 0,
+          "matchedCards": [
+            "t1-2",
+            "t1-2a"
+          ],
+          "outlineColor": "rgb(37, 99, 235)",
+          "outlineWidth": "2px",
+          "outlineStyle": "solid",
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": 2,
+          "emptyState": null,
+          "visibleNodeCards": [
+            "t1-2",
+            "t1-2a"
+          ]
+        },
+        "empty": {
+          "searchLandmark": true,
+          "searchBox": {
+            "type": "search",
+            "value": "zzz-no-such-node",
+            "ariaLabel": "Search the board",
+            "placeholder": "Search id, title, summary, next, detail, kind, group, comments"
+          },
+          "hitsLine": null,
+          "hitsCount": null,
+          "trackMatchCounts": [],
+          "renderedTrackCards": [],
+          "trackCardsOnPage": 0,
+          "matchedCards": [],
+          "outlineColor": null,
+          "outlineWidth": null,
+          "outlineStyle": null,
+          "ancestorCardsWithoutOutline": [],
+          "layerNodes": null,
+          "emptyState": "No matches for “zzz-no-such-node”",
+          "visibleNodeCards": []
+        },
+        "nodeEdit": {
+          "viewportWidth": 900,
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          },
+          "searchBox": {
+            "left": 376,
+            "top": 16,
+            "right": 616,
+            "bottom": 42,
+            "width": 240,
+            "height": 26
+          },
+          "editFieldsButton": null,
+          "title": {
+            "left": 20,
+            "top": 75,
+            "right": 774,
+            "bottom": 101,
+            "width": 754,
+            "height": 26
+          },
+          "form": {
+            "left": 20,
+            "top": 136,
+            "right": 880,
+            "bottom": 481,
+            "width": 860,
+            "height": 345
+          },
+          "formInputs": 3,
+          "titleFullyVisible": true,
+          "horizontalOverflow": false,
+          "overflowing": [
+            {
+              "tag": "DIV",
+              "text": "DoneSweept1-2aep300 lr sweep3 arms; 2e-4 wins by 0",
+              "scrollWidth": 542,
+              "clientWidth": 530
+            }
+          ],
+          "editFieldsButtonBeforeOpen": {
+            "left": 690,
+            "top": 75,
+            "right": 776,
+            "bottom": 103,
+            "width": 86
+          },
+          "deleteCardButtonBeforeOpen": {
+            "left": 784,
+            "top": 75,
+            "right": 880,
+            "bottom": 103,
+            "width": 96
+          }
+        }
+      }
+    }
+  },
+  "perf": {
+    "board": "generated 13 tracks / 97 nodes",
+    "nodeCount": 97,
+    "samplesMs": [
+      8.2,
+      3.3,
+      3.5,
+      0.9,
+      0.8,
+      6.9,
+      2.4,
+      3.7,
+      0.9,
+      0.8,
+      5.6,
+      2.2,
+      3.7,
+      0.6,
+      0.7
+    ],
+    "medianMs": 2.4,
+    "maxMs": 8.2,
+    "debounce": "none (immediate scan)",
+    "hits": 14,
+    "outlineColor": "rgb(37, 99, 235)",
+    "consoleErrors": []
+  }
+}
