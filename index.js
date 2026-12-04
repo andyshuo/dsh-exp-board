@@ -39,6 +39,7 @@ const NODE_ROUTE_PATH = '/exp-board/node';
 const NODE_UPDATE_ROUTE_PATH = '/exp-board/node/update';
 const DETAIL_ROUTE_PATH = '/exp-board/detail';
 const COMMENT_ROUTE_PATH = '/exp-board/comment';
+const COMMENT_REMOVE_ROUTE_PATH = '/exp-board/comment/remove';
 const NOTIFY_TARGET_ROUTE_PATH = '/exp-board/notify-target';
 const IMAGE_ROUTE_PATH = '/exp-board/image';
 const IMAGE_REMOVE_ROUTE_PATH = '/exp-board/image/remove';
@@ -3472,6 +3473,55 @@ function commentRouteMutation(board, input) {
 }
 
 /**
+ * `POST /exp-board/comment/remove` -> `{ ok:true, node, removed, count }`.
+ * The one browser way to drop a comment, and only a human comment: an agent's
+ * message is part of the conversation record and the interface cannot delete it
+ * (there is no tool either). The comment is removed outright — no tombstone — so
+ * `board_inbox` stops listing it and `comments: N` falls by one. Removing
+ * cannot wake a session; it only appends one `updated` history event.
+ */
+function commentRemoveRouteMutation(board, input) {
+  const label = 'comment_remove';
+  const nodeId = requireText(input, 'node', label, 120);
+  const { track, node } = findNode(board, nodeId);
+  if (supplied(input, 'track')) {
+    const wanted = findTrack(board, requireText(input, 'track', label, 120));
+    if (wanted.id !== track.id) {
+      throw httpError(400, 'invalid', `Node ${node.id} is in track ${track.id}, not "${wanted.id}".`);
+    }
+  }
+  const id = requireText(input, 'id', label, 64);
+  if (!COMMENT_ID_PATTERN.test(id)) {
+    throw new Error(`${label} "id" must be a comment id like "c12".`);
+  }
+  const comments = Array.isArray(node.comments) ? node.comments : [];
+  const index = comments.findIndex(comment => comment.id === id);
+  if (index < 0) throw httpError(404, 'not_found', `Node ${node.id} has no comment "${id}".`);
+  if (comments[index].kind === 'agent') {
+    throw httpError(
+      403,
+      'forbidden',
+      `Comment ${id} was written by an agent; agent comments cannot be deleted from the interface.`,
+    );
+  }
+  comments.splice(index, 1);
+  if (comments.length > 0) node.comments = comments;
+  else delete node.comments;
+  const at = nowIso();
+  node.updated_at = at;
+  pushEvent(board, {
+    at,
+    node: node.id,
+    track: track.id,
+    from: '',
+    to: '',
+    summary: `Removed comment ${id}`,
+    kind: 'updated',
+  });
+  return { node: node.id, removed: id, count: comments.length };
+}
+
+/**
  * `POST /exp-board/notify-target` -> `{ ok:true, notifyTarget }` or `{ ok:true }`
  * for `{ clear: true }`. This route does not touch mention validation, tools or
  * `comment_seq`; it only records which session a later @agent comment wakes.
@@ -3583,6 +3633,12 @@ export function apply(ctx) {
       label: 'exp-board: comment route',
       keys: ['node', 'body', 'author'],
       mutate: commentRouteMutation,
+    },
+    {
+      path: COMMENT_REMOVE_ROUTE_PATH,
+      label: 'exp-board: comment remove route',
+      keys: ['track', 'node', 'id'],
+      mutate: commentRemoveRouteMutation,
     },
     {
       path: NOTIFY_TARGET_ROUTE_PATH,

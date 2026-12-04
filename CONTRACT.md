@@ -928,6 +928,11 @@ A node may carry `comments[]`; the board carries the global `comment_seq` that n
   when any unread mention exists (scoped to the filtered track when `track` is set). `full: true` adds
   `comments: N (M unread)` under the node. Read bodies with
   `board_comments` (newest first, total in the header) or `board_inbox` (unread mentioning only, board-wide).
+- **Removal (v1.29)**: `POST /exp-board/comment/remove` drops one human comment outright (no tombstone) and
+  appends one `kind: "updated"` history event; an agent comment answers `403 forbidden`. There is deliberately
+  **no edit route** — a comment is the conversation record, so deleting and reposting is honest where silently
+  rewriting what the agent already read is not. `board_comment` / `board_inbox` semantics are unchanged. See
+  "v1.29: delete one of your own comments (#82)" below for the full contract and the reason for the no-edit rule.
 
 ### Write routes
 
@@ -2275,3 +2280,94 @@ the `Eval` chip is selected, the box reads `ep300`, `Large` is pressed, the boar
 `#track=track4&size=standard&collapsed=1`; the report keeps both `replaceState` calls.
 `docs/evidence/view-state-report.json` records the requested and canonical hash, the breadcrumb,
 rendered cards, hash calls, the 900 px document width and zero console errors for every capture.
+## v1.29: delete one of your own comments (#82) (2026-12-04)
+
+Comments were append-only: a typo, a wrong node or a double send could only be answered with another comment,
+and junk stayed in `node.comments` (the newest 120) where `board_view` / `board_comments` read it for the agent.
+This adds one Host route and one client action. The stored comment shape is unchanged, `comment_seq` is never
+rolled back (an id is not reused while stored), and nothing is pushed or woken by a removal.
+
+**Route.** `POST /exp-board/comment/remove` (`COMMENT_REMOVE_ROUTE_PATH`), registered through the existing
+`createWriteHandler`, so it inherits the connection-policy gate, the `405`/`415`/`413` answers, the 64 KiB body
+cap and the synchronous `readBoardOrFail()` → validate/mutate → `writeState()` block (no `await` in between):
+
+| Item | Value |
+| --- | --- |
+| Body | `node`, `id`; `track` may repeat the node's own track as a redundant locator |
+| `node` | required; an unknown node is `404 not_found` through the shared `findNode` |
+| `id` | required comment id matching `^c[1-9]\d*$`; anything else is `400 invalid` |
+| `track` | when supplied it must equal the node's track, otherwise `400 invalid` naming both |
+| `200` | `{ ok:true, node:<node id>, removed:<comment id>, count:<comments left> }` |
+| Error | `400 invalid` (missing/blank field, bad id, wrong track), `403 forbidden` (an agent comment), `404 not_found` (unknown node or comment), plus the shared `403`/`405`/`413`/`415` |
+| Allow-list | `node`, `id`, `track` only |
+
+**Only a human comment may go.** `kind` is the writer's, not a request field, so a stored
+`kind: "agent"` comment answers `403` with
+`Comment c5 was written by an agent; agent comments cannot be deleted from the interface.` The interface never
+offers the action on an agent row. The route does not delete a node; that stays `POST /exp-board/delete`.
+
+**Removal is a real deletion.** The entry is spliced out of `node.comments` (the field is dropped when the last
+one goes), `node.updated_at` is set to the write's timestamp, and exactly one history event is appended:
+`{ at, node, track, from: "", to: "", summary: "Removed comment c5", kind: "updated" }`. There is no tombstone
+and no soft-delete flag, so `board_inbox` stops listing an unread removal on the next read and `board_view`'s
+`comments: N (M unread)` and the board's ` · N unread mention(s)` suffix both fall by one. An unread `@agent`
+comment is ordinary to delete; it simply never reaches an agent.
+
+**No edit route — a written decision.** A comment is the conversation record between a reader and an agent.
+Editing it would silently rewrite what the agent may already have read against; deleting and posting a corrected
+comment leaves both versions in `board_comments` order and is honest about the mistake. This section records the
+decision so a later change does not "fix" the missing edit route by accident. `board_comment`, `board_comments`
+and `board_inbox` keep their semantics; the payload needs no client read-state write (only the agent's
+`board_inbox { mark: true }` stamps `agent_read_at`).
+
+**Client.** Each of the node page's comments is a row (`data-comment-id`, `data-comment-unread` when it is an
+unread mention of a human comment). A human row gets a small `Delete` action (`aria-label` "Delete this
+comment" / "刪除這則留言") that the injected sheet keeps at `opacity: 0` until the row is hovered or something
+inside it has focus (`:focus-within`); a touch screen without hover keeps it visible. The agent's rows have no
+button at all. Clicking it opens a custom modal (`role="dialog"`, `aria-modal="true"`, `aria-labelledby`), not
+`window.confirm`: the title asks "Delete this comment?" / 「刪除這則留言？」, the body states that the agent will
+not see the comment again, and an unread `@agent` comment adds one warning line
+("This @agent mention has not been read yet." / 「這則 @agent 提醒還沒被讀取」). Cancel is focused on open and
+Escape cancels; Tab is trapped between Cancel and Delete, which is the solid red `dangerButton()` (#86).
+While the POST is in flight both the row's action and the dialog's Delete are `disabled`, so a double click
+cannot send twice. A success drops the row locally at once (the comments count and the derived unread count in
+the section header fall with it) and asks for the normal refresh, which brings the Host's shorter list; a failure
+keeps the dialog open with the Host's `{ ok:false, error:{ message } }` text and removes nothing. The delete
+request is `{ node, id }` only.
+
+**Coexistence with #79.** #79 (per-comment `agent_read_at` labels and the `N 則未讀` header count) is not in
+`main`: `grep agent_read_at client.js` is empty there. This change therefore renders no read labels of its own
+and adds no second read-state counter; it reads `agent_read_at` only to pick the confirmation warning and tags
+each row with the unread marker it derives (`data-comment-unread`). A future #79 counter that derives from
+`node.comments` will decrement on deletion with no extra code, because the row/list state is already the source
+of truth.
+
+**Tests.** `tests/host/route-comment-remove.test.js` (9): a human removal rewrites `comments`/`updated_at`, keeps
+`comment_seq`, drops the id from the stored file and appends exactly the one documented event with a consistent
+`events_total`; `board_view` goes `comments: 5 (2 unread)` → `comments: 4 (1 unread)` and `board_inbox`
+`2 unread comments` → `1 unread comment` without the removed body; the last comment drops the `comments` field;
+the redundant `track` locator matches, mismatches (`400`) and is unknown (`404`); an agent comment is `403` with
+the exact message; an unknown comment and an unknown node are `404`; `c0` / `c01` / `1c` / `c` / `C1` / `c1x`
+and a missing id are `400`; `PUT` is `405` with `allow: POST` and `text/plain` is `415`. Every refusal compares
+`readBytes(stateFile)` before and after, so a failed write is byte-identical (no tombstones, no `updated_at`
+bump, no event). `tests/client/comment-delete.test.js` (8): the action appears on the three human rows (right
+`aria-label`, visible text inside it, red token, `-comment-del` class) and never on the agent row; the dialog
+names the consequence and shows the unread warning only for the unread `@agent` row; Cancel and Escape write
+nothing; confirming posts `{ node: "t1-2", id: "c4" }`, removes the row in place, drops the section count
+4 → 3, the derived unread count 2 → 1 and the card badge 3 after the refresh; a `403` keeps the dialog open
+with the Host message and all four rows; a pending request disables the row action and a second click sends
+nothing; the Chinese locale uses the issue's wording. Full suite: `npm test` (Node v26.3.0) → **447 pass /
+0 fail** (baseline 430 on `main` `4eba841`; 17 new). Red→green: `if (false && comments[index].kind ===
+'agent')` in `commentRemoveRouteMutation` turns the `403` test red and leaves the other eight green; it is
+restored here.
+
+**Visual evidence.** Real headless Chrome, same fixture (one "Baseline: camera-only WM" track whose
+`t1-1 Train baseline` node carries three comments: an unread `@agent` request, a plain note and an agent
+reply), same light theme, same 980×1000 CSS px viewport at 2×, rendered from the real `client.js` with the
+React 17.0.2 production build. `docs/evidence/comment-delete-before-node.png` is `main` `4eba841` (the
+comments section has no delete action). `comment-delete-after-node.png` is this change: hovering the unread
+`@agent` row reveals its `Delete` action while the agent row has none; `comment-delete-after-idle.png` shows the
+untouched rest state, which is visually identical to the baseline. `comment-delete-after-dialog.png` is the
+confirmation with the unread warning (Cancel focused, Delete solid red), and `comment-delete-after-dialog-zh.png`
+the same dialog in the Chinese locale. `comment-delete-after-deleted.png` is after confirming: the row is gone,
+`COMMENTS` is 2, the node card's comment badge is 2, and History carries `Removed comment c2`.

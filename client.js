@@ -32,6 +32,9 @@ window.__ModuleLoader__.load({
     /** Write route removing one card (with its subtree) or one track (#86). */
     const DELETE_ROUTE = '/exp-board/delete';
 
+    /** Write route removing one of the reader's own comments (#82). */
+    const COMMENT_REMOVE_ROUTE = '/exp-board/comment/remove';
+
     /** A one-sentence summary stays at or under this many characters. */
     const MAX_SUMMARY = 280;
 
@@ -466,6 +469,12 @@ window.__ModuleLoader__.load({
         delete_no_undo: 'There is no undo.',
         delete_confirm: 'Delete',
         delete_failed: 'Could not delete: {message}',
+        delete_comment: 'Delete',
+        delete_comment_label: 'Delete this comment',
+        delete_comment_dialog: 'Delete this comment?',
+        delete_comment_body: 'The agent will not see this comment again after it is deleted.',
+        delete_comment_unread: 'This @agent mention has not been read yet.',
+        delete_comment_failed: 'Could not delete the comment: {message}',
         deleted_notice: 'Deleted {id}',
         save: 'Save',
         cancel: 'Cancel',
@@ -663,6 +672,12 @@ window.__ModuleLoader__.load({
         delete_no_undo: '刪除後無法復原。',
         delete_confirm: '刪除',
         delete_failed: '刪除失敗：{message}',
+        delete_comment: '刪除',
+        delete_comment_label: '刪除這則留言',
+        delete_comment_dialog: '刪除這則留言？',
+        delete_comment_body: '刪除後 agent 不會再看到這則留言。',
+        delete_comment_unread: '這則 @agent 提醒還沒被讀取',
+        delete_comment_failed: '留言刪除失敗：{message}',
         deleted_notice: '已刪除 {id}',
         save: '儲存',
         cancel: '取消',
@@ -724,6 +739,12 @@ window.__ModuleLoader__.load({
       `.${PREFIX}-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }`,
       `.${PREFIX}-wrap { overflow-wrap: anywhere; }`,
       `.${PREFIX}-link:hover { text-decoration: underline; }`,
+      // #82: a comment's own delete action stays out of the reading line until
+      // the row is hovered or something inside it has focus; a touch screen
+      // (no hover) keeps it visible so the action is reachable.
+      `.${PREFIX}-comment-del { opacity: 0; transition: opacity 120ms ease; }`,
+      `.${PREFIX}-comment:hover .${PREFIX}-comment-del, .${PREFIX}-comment:focus-within .${PREFIX}-comment-del { opacity: 1; }`,
+      `@media (hover: none) { .${PREFIX}-comment-del { opacity: 1; } }`,
       `.${PREFIX}-kind { display: inline-flex; align-items: center; margin-left: 6px; padding: 0 4px; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 15px; white-space: nowrap; flex-shrink: 0; vertical-align: middle; }`,
       `.${PREFIX}-error { background: var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14)); }`,
       `@supports (background: color-mix(in srgb, currentColor 10%, transparent)) { .${PREFIX}-error { background: color-mix(in srgb, var(--dsw-static-red-500, rgba(239, 68, 68, 1)) 12%, transparent); } }`,
@@ -3773,6 +3794,156 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * #82: the confirmation for one comment. The same modal rules as the card
+     * dialog (#86) — Escape cancels, focus starts on Cancel, Tab cycles between
+     * the two buttons — plus one extra line when the comment is an unread
+     * `@agent` reminder, so deleting it also warns that the agent has not seen
+     * it yet. A failed request keeps the dialog open with the Host's message.
+     */
+    function CommentDeleteDialog(props) {
+      const t = props.t;
+      const comment = record(props.comment) || {};
+      const id = text(comment.id);
+      const busy = props.busy === true;
+      const cancelRef = React.useRef(null);
+      const confirmRef = React.useRef(null);
+
+      React.useEffect(() => {
+        const element = cancelRef.current;
+        if (element && typeof element.focus === 'function') element.focus();
+      }, []);
+
+      React.useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const onKeyDown = (event) => {
+          if (!event) return;
+          if (event.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (!busy && typeof props.onCancel === 'function') props.onCancel();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          const items = [cancelRef.current, confirmRef.current].filter(Boolean);
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          if (items.length === 0) return;
+          const active = typeof document.activeElement === 'undefined' ? null : document.activeElement;
+          const current = items.indexOf(active);
+          const step = event.shiftKey ? -1 : 1;
+          const next = items[(current + step + items.length) % items.length];
+          if (next && typeof next.focus === 'function') next.focus();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [busy, props.onCancel]);
+
+      const error = text(props.error);
+
+      return h(
+        'div',
+        {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': `${PREFIX}-comment-delete-title`,
+          'data-comment-delete-dialog': id,
+          style: {
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            background: 'rgba(0, 0, 0, 0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            boxSizing: 'border-box',
+          },
+        },
+        h('div', {
+          key: 'backdrop',
+          'aria-hidden': 'true',
+          onClick: () => {
+            if (!busy && typeof props.onCancel === 'function') props.onCancel();
+          },
+          style: { position: 'absolute', inset: 0 },
+        }),
+        h(
+          'div',
+          {
+            key: 'panel',
+            style: {
+              position: 'relative',
+              width: 'min(440px, 100%)',
+              background: T.bg,
+              color: T.text,
+              border: `1px solid ${T.border}`,
+              borderRadius: 10,
+              boxShadow: '0 14px 40px rgba(0, 0, 0, 0.28)',
+              padding: '16px 18px 14px',
+              boxSizing: 'border-box',
+              display: 'grid',
+              gap: 9,
+            },
+          },
+          h(
+            'div',
+            { id: `${PREFIX}-comment-delete-title`, style: { fontSize: fs('heading'), fontWeight: 600 } },
+            t('delete_comment_dialog'),
+          ),
+          h('div', { style: { fontSize: fs('body'), color: T.text2, lineHeight: 1.5 } }, t('delete_comment_body')),
+          props.unread === true
+            ? h(
+                'div',
+                {
+                  'data-comment-delete-warning': 'true',
+                  style: { fontSize: fs('meta'), color: T.text2, lineHeight: 1.5, fontWeight: 600 },
+                },
+                t('delete_comment_unread'),
+              )
+            : null,
+          error
+            ? h(
+                'div',
+                { role: 'alert', 'data-comment-delete-error': 'true', style: { fontSize: fs('meta'), color: T.danger } },
+                tpl(t('delete_comment_failed'), { message: error }),
+              )
+            : null,
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+            h(
+              'button',
+              {
+                ref: cancelRef,
+                autoFocus: true,
+                type: 'button',
+                onClick: () => {
+                  if (!busy && typeof props.onCancel === 'function') props.onCancel();
+                },
+                disabled: busy,
+                style: actionButton('secondary', busy),
+                ...ACTION_FOCUS,
+              },
+              t('cancel'),
+            ),
+            h(
+              'button',
+              {
+                ref: confirmRef,
+                type: 'button',
+                onClick: () => {
+                  if (!busy && typeof props.onConfirm === 'function') props.onConfirm();
+                },
+                disabled: busy,
+                style: dangerButton(busy),
+                ...ACTION_FOCUS,
+              },
+              t('delete_confirm'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    /**
      * The header every layer below the overview draws: the object's name, its own
      * actions, and one meta line whose slots always keep the same order — status
      * summary, count, age, staleness and, for a node, the track it belongs to.
@@ -5262,8 +5433,13 @@ window.__ModuleLoader__.load({
         .filter((image) => ASSET_ID.test(text(image.id)));
       // Newest first; a missing or unparseable timestamp keeps array order and
       // a newer array index wins so equal-timestamp comments stay newest-first.
+      // #82: a comment deleted from this page is dropped locally right away, so
+      // the row and the section's count disappear without waiting for the poll;
+      // the next refresh brings the Host's list, which no longer has it either.
+      const [removedComments, setRemovedComments] = React.useState([]);
       const comments = list(node.comments)
         .filter(record)
+        .filter((comment) => removedComments.indexOf(text(comment.id)) < 0)
         .map((comment, index) => ({ comment, index }))
         .sort((left, right) => {
           const leftAt = Date.parse(text(left.comment.at));
@@ -5282,6 +5458,11 @@ window.__ModuleLoader__.load({
       const [commentDraft, setCommentDraft] = React.useState('');
       const [postingComment, setPostingComment] = React.useState(false);
       const [commentError, setCommentError] = React.useState('');
+      // #82: the comment whose confirmation is open, the one being deleted, and
+      // the Host's refusal. All page state: nothing is written until Confirm.
+      const [confirmingComment, setConfirmingComment] = React.useState(null);
+      const [deletingComment, setDeletingComment] = React.useState('');
+      const [deleteCommentError, setDeleteCommentError] = React.useState('');
       const commentRef = React.useRef(null);
       const detailRef = React.useRef(null);
       // #92: the inline image currently open in the full-screen view, plus the
@@ -5594,6 +5775,45 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** A human comment nobody has read yet: the confirmation warns about it. */
+      const commentUnread = (comment) => {
+        const holder = record(comment) || {};
+        if (text(holder.kind) === 'agent') return false;
+        if (text(holder.agent_read_at) !== '') return false;
+        return list(holder.mentions).indexOf('agent') >= 0;
+      };
+
+      const openCommentDelete = (comment) => {
+        if (deletingComment) return;
+        setConfirmingComment(record(comment) || {});
+        setDeleteCommentError('');
+      };
+
+      const closeCommentDelete = () => {
+        if (deletingComment) return;
+        setConfirmingComment(null);
+        setDeleteCommentError('');
+      };
+
+      const confirmCommentDelete = () => {
+        const target = record(confirmingComment) || {};
+        const id = text(target.id);
+        if (deletingComment || !nodeId || id === '') return;
+        setDeletingComment(id);
+        setDeleteCommentError('');
+        postJson(COMMENT_REMOVE_ROUTE, { node: nodeId, id })
+          .then(() => {
+            setDeletingComment('');
+            setConfirmingComment(null);
+            setRemovedComments((current) => (current.indexOf(id) >= 0 ? current : current.concat(id)));
+            if (typeof props.onRefresh === 'function') props.onRefresh();
+          })
+          .catch((error) => {
+            setDeletingComment('');
+            setDeleteCommentError(text(error && error.message) || String(error));
+          });
+      };
+
       return h(
         'div',
         {},
@@ -5862,10 +6082,20 @@ window.__ModuleLoader__.load({
                   comments.map((comment, index) => {
                     const author = text(comment.author) || t('comment_author_you');
                     const at = ageText(numOr(ageOf(comment.at, now), null), t);
+                    const id = text(comment.id);
+                    // #82: the interface may delete only a human's own comment;
+                    // an agent's message is not offered the action at all.
+                    const canDelete = id !== '' && text(comment.kind) !== 'agent';
+                    // Read-state marker the confirmation and later read UI share;
+                    // it carries no layout, so a row's height never changes.
+                    const unread = commentUnread(comment);
                     return h(
                       'div',
                       {
-                        key: `comment-${text(comment.id) || 'id'}-${index}`,
+                        key: `comment-${id || 'id'}-${index}`,
+                        className: `${PREFIX}-comment`,
+                        'data-comment-id': id || undefined,
+                        'data-comment-unread': unread ? 'true' : undefined,
                         style: {
                           background: T.bg,
                           border: `1px solid ${T.border}`,
@@ -5874,41 +6104,82 @@ window.__ModuleLoader__.load({
                           marginBottom: 6,
                         },
                       },
-                      h(
-                        'div',
-                        {
-                          style: {
-                            display: 'flex',
-                            alignItems: 'baseline',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                            marginBottom: 3,
+                      [
+                        h(
+                          'div',
+                          {
+                            key: 'meta',
+                            style: {
+                              display: 'flex',
+                              alignItems: 'baseline',
+                              gap: 8,
+                              flexWrap: 'wrap',
+                              marginBottom: 3,
+                            },
                           },
-                        },
-                        h('span', { style: { fontSize: fs('meta'), fontWeight: 600, color: T.text } }, author),
-                        at ? h('span', { style: { fontSize: fs('meta'), color: T.text3, ...NUM } }, at) : null,
-                      ),
-                      h(
-                        'div',
-                        {
-                          className: `${PREFIX}-wrap`,
-                          style: { whiteSpace: 'pre-wrap', fontSize: fs('body'), lineHeight: 1.6, color: T.text },
-                        },
-                        mentionParts(text(comment.body)).map((part, partIndex) =>
-                          part.mention
-                            ? h(
-                                'span',
-                                {
-                                  key: `part-${partIndex}`,
-                                  className: `${PREFIX}-mention`,
-                                  'data-mention': part.text,
-                                  style: { fontWeight: 600, color: T.text },
-                                },
-                                part.text,
-                              )
-                            : h('span', { key: `part-${partIndex}` }, part.text),
+                          [
+                            h(
+                              'span',
+                              { key: 'author', style: { fontSize: fs('meta'), fontWeight: 600, color: T.text } },
+                              author,
+                            ),
+                            at
+                              ? h(
+                                  'span',
+                                  { key: 'at', style: { fontSize: fs('meta'), color: T.text3, ...NUM } },
+                                  at,
+                                )
+                              : null,
+                            h('span', { key: 'spacer', style: { flex: 1 } }),
+                            canDelete
+                              ? h(
+                                  'button',
+                                  {
+                                    key: 'delete',
+                                    type: 'button',
+                                    className: `${PREFIX}-comment-del`,
+                                    'data-delete-comment': id,
+                                    title: t('delete_comment_label'),
+                                    'aria-label': t('delete_comment_label'),
+                                    disabled: deletingComment === id,
+                                    onClick: () => openCommentDelete(comment),
+                                    style: {
+                                      ...buttonStyle(false),
+                                      color: deletingComment === id ? T.text3 : T.danger,
+                                      padding: '0 6px',
+                                      lineHeight: '18px',
+                                      cursor: deletingComment === id ? 'default' : 'pointer',
+                                    },
+                                    ...ACTION_FOCUS,
+                                  },
+                                  t('delete_comment'),
+                                )
+                              : null,
+                          ].filter(Boolean),
                         ),
-                      ),
+                        h(
+                          'div',
+                          {
+                            key: 'body',
+                            className: `${PREFIX}-wrap`,
+                            style: { whiteSpace: 'pre-wrap', fontSize: fs('body'), lineHeight: 1.6, color: T.text },
+                          },
+                          mentionParts(text(comment.body)).map((part, partIndex) =>
+                            part.mention
+                              ? h(
+                                  'span',
+                                  {
+                                    key: `part-${partIndex}`,
+                                    className: `${PREFIX}-mention`,
+                                    'data-mention': part.text,
+                                    style: { fontWeight: 600, color: T.text },
+                                  },
+                                  part.text,
+                                )
+                              : h('span', { key: `part-${partIndex}` }, part.text),
+                          ),
+                        ),
+                      ],
                     );
                   }),
                 )
@@ -6036,6 +6307,18 @@ window.__ModuleLoader__.load({
             emptyKey: 'history_empty_node',
           }),
         ),
+        confirmingComment
+          ? h(CommentDeleteDialog, {
+              key: `comment-delete-${text(confirmingComment.id)}`,
+              t,
+              comment: confirmingComment,
+              unread: commentUnread(confirmingComment),
+              busy: deletingComment !== '',
+              error: deleteCommentError,
+              onCancel: closeCommentDelete,
+              onConfirm: confirmCommentDelete,
+            })
+          : null,
         zoomedImage && text(zoomedImage.id)
           ? h(ImageOverlay, {
               key: `image-zoom-${text(zoomedImage.id)}`,
