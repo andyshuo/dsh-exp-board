@@ -261,6 +261,10 @@ window.__ModuleLoader__.load({
         orphan_count: '{n} images not embedded',
         remove_image: 'Remove image — {label}',
         open_image: 'Open the original image',
+        zoom_image: 'Enlarge image',
+        close_image: 'Close',
+        image_generic: 'Image',
+        image_added_ago: 'added {age}',
         comments: 'Comments',
         no_comments: 'No comments yet — write one below to leave a note for the agent.',
         comment_placeholder: 'Write a comment; type @agent to ask the agent to look.',
@@ -416,6 +420,10 @@ window.__ModuleLoader__.load({
         orphan_count: '未嵌入的圖：{n} 張',
         remove_image: '移除圖片 — {label}',
         open_image: '開啟原始圖片',
+        zoom_image: '放大圖片',
+        close_image: '關閉',
+        image_generic: '圖片',
+        image_added_ago: '加入於 {age}',
         comments: '留言',
         no_comments: '還沒有留言 — 在下面寫一則，留話給 Agent。',
         comment_placeholder: '寫留言；輸入 @agent 讓 Agent 來看。',
@@ -3440,7 +3448,11 @@ window.__ModuleLoader__.load({
      * newlines and indentation included — stays text inside a pre-wrap chunk.
      * No HTML string is built.
      */
-    function renderRichDetail(value, imageById, t) {
+    function renderRichDetail(value, imageById, t, options) {
+      // #92: the node page opens its inline images in a full-screen view. The
+      // caller passes the opener; without one (a card's detail peek) the image
+      // keeps its old new-tab behaviour.
+      const opener = options && typeof options.onZoom === 'function' ? options.onZoom : null;
       // The host normalizes line endings, but a hand-edited state file must not
       // leave a stray \r at the end of a fence line or a block.
       const source = text(value).replace(/\r\n?/g, '\n');
@@ -3679,24 +3691,42 @@ window.__ModuleLoader__.load({
             );
           } else {
             const label = text(image.label) || id;
+            // #92: on the node page the image is its own control — focusable,
+            // with Enter/Space as well as a click — and it hands the element
+            // back so closing the view can return focus to this spot.
+            const imageProps = {
+              src: `/exp-board/asset?id=${id}`,
+              alt: alt || label,
+              title: opener ? t('zoom_image') : t('open_image'),
+              loading: 'lazy',
+              onClick: (event) => {
+                if (opener) opener(image, event && event.currentTarget);
+                else openAsset(id);
+              },
+              style: {
+                display: 'block',
+                maxWidth: '100%',
+                height: 'auto',
+                margin: '10px 0',
+                cursor: 'zoom-in',
+              },
+            };
+            if (opener) {
+              imageProps.tabIndex = 0;
+              imageProps.role = 'button';
+              imageProps['aria-label'] = t('zoom_image');
+              imageProps.onKeyDown = (event) => {
+                if (!event) return;
+                if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+                if (typeof event.preventDefault === 'function') event.preventDefault();
+                opener(image, event.currentTarget);
+              };
+            }
             parts.push(
               h(
                 'figure',
                 { key: `detail-image-${blockIndex}-${id}-${imageKey}`, style: { margin: 0 } },
-                h('img', {
-                  src: `/exp-board/asset?id=${id}`,
-                  alt: alt || label,
-                  title: t('open_image'),
-                  loading: 'lazy',
-                  onClick: () => openAsset(id),
-                  style: {
-                    display: 'block',
-                    maxWidth: '100%',
-                    height: 'auto',
-                    margin: '10px 0',
-                    cursor: 'zoom-in',
-                  },
-                }),
+                h('img', imageProps),
                 alt
                   ? h('figcaption', { style: { fontSize: fs('meta'), color: T.text2, marginTop: 3 } }, alt)
                   : null,
@@ -3782,6 +3812,143 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * #92: one inline image, full screen. A fixed dialog over the page with the
+     * dark backdrop, the image capped to the viewport, one meta line (label ·
+     * node id · relative time) and a close button. Clicking the backdrop, the
+     * close button or pressing Escape closes it; the caller restores the focus
+     * it took from the image that opened the view.
+     */
+    function ImageOverlay(props) {
+      const t = props.t;
+      const image = record(props.image) || {};
+      const id = text(image.id);
+      const label = text(image.label) || t('image_generic');
+      const added = ageText(numOr(ageOf(image.added_at, props.now), null), t);
+      const meta = [label === id ? '' : label, id, added ? tpl(t('image_added_ago'), { age: added }) : '']
+        .filter(Boolean)
+        .join(' \u00b7 ');
+      const onClose = props.onClose;
+      const closeRef = React.useRef(null);
+
+      // Put focus inside the modal as it opens; closing returns it to the image
+      // that opened the view (the caller owns that half).
+      React.useEffect(() => {
+        const element = closeRef.current;
+        if (element && typeof element.focus === 'function') element.focus();
+      }, []);
+
+      React.useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const onKeyDown = (event) => {
+          if (!event || event.key !== 'Escape') return;
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          onClose();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [onClose]);
+
+      return h(
+        'div',
+        {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': label,
+          'data-image-zoom': id,
+          style: {
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1000,
+            background: 'rgba(0, 0, 0, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+            boxSizing: 'border-box',
+          },
+        },
+        h('div', {
+          key: 'backdrop',
+          'data-image-zoom-backdrop': 'true',
+          'aria-hidden': 'true',
+          onClick: onClose,
+          style: { position: 'absolute', inset: 0, cursor: 'zoom-out' },
+        }),
+        h(
+          'div',
+          {
+            key: 'content',
+            style: {
+              position: 'relative',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+              maxWidth: '100%',
+              maxHeight: '100%',
+            },
+          },
+          h('img', {
+            src: `/exp-board/asset?id=${id}`,
+            alt: label,
+            loading: 'eager',
+            style: {
+              display: 'block',
+              maxWidth: '92vw',
+              maxHeight: '88vh',
+              objectFit: 'contain',
+              background: 'transparent',
+            },
+          }),
+          meta
+            ? h(
+                'div',
+                {
+                  style: {
+                    fontSize: fs('meta'),
+                    color: T.onSolid,
+                    textAlign: 'center',
+                    overflowWrap: 'anywhere',
+                    opacity: 0.86,
+                  },
+                },
+                meta,
+              )
+            : null,
+        ),
+        h(
+          'button',
+          {
+            key: 'close',
+            ref: closeRef,
+            type: 'button',
+            onClick: onClose,
+            'aria-label': t('close_image'),
+            title: t('close_image'),
+            style: {
+              position: 'absolute',
+              top: 14,
+              right: 16,
+              width: 34,
+              height: 34,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 17,
+              border: '1px solid rgba(255, 255, 255, 0.32)',
+              background: 'rgba(255, 255, 255, 0.14)',
+              color: T.onSolid,
+              fontSize: 18,
+              lineHeight: 1,
+              cursor: 'pointer',
+            },
+          },
+          '\u2715',
+        ),
+      );
+    }
+
+    /**
      * The node object's own sections: detail (with its editor), comments, the
      * next step, its relations and its history. Every one of them is a
      * `SectionCard`, so a section looks the same on a node page as a track's
@@ -3824,6 +3991,20 @@ window.__ModuleLoader__.load({
       const [commentError, setCommentError] = React.useState('');
       const commentRef = React.useRef(null);
       const detailRef = React.useRef(null);
+      // #92: the inline image currently open in the full-screen view, plus the
+      // element that opened it — closing returns focus to that exact image.
+      const [zoomedImage, setZoomedImage] = React.useState(null);
+      const zoomOrigin = React.useRef(null);
+      const openZoom = (image, element) => {
+        zoomOrigin.current = element || null;
+        setZoomedImage(record(image) || null);
+      };
+      const closeZoom = () => {
+        const element = zoomOrigin.current;
+        zoomOrigin.current = null;
+        setZoomedImage(null);
+        if (element && typeof element.focus === 'function') element.focus();
+      };
 
       // The editor opens at minHeight and then grows to the full draft size, so
       // a long detail never scrolls inside the textarea.
@@ -4294,7 +4475,7 @@ window.__ModuleLoader__.load({
                       color: detail ? T.text : T.text3,
                     },
                   },
-                  detail ? renderRichDetail(detail, imageById, t) : t('detail_empty'),
+                  detail ? renderRichDetail(detail, imageById, t, { onZoom: openZoom }) : t('detail_empty'),
                 ),
             orphanImages.length
               ? h(
@@ -4562,6 +4743,15 @@ window.__ModuleLoader__.load({
             emptyKey: 'history_empty_node',
           }),
         ),
+        zoomedImage && text(zoomedImage.id)
+          ? h(ImageOverlay, {
+              key: `image-zoom-${text(zoomedImage.id)}`,
+              t,
+              image: zoomedImage,
+              now,
+              onClose: closeZoom,
+            })
+          : null,
       );
     }
 
