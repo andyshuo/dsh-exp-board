@@ -1,0 +1,69 @@
+[
+  {
+    "label": "main 744f18b node header",
+    "lang": "en",
+    "viewport": 900,
+    "documentScrollWidth": 900,
+    "bodyScrollWidth": 900,
+    "actions": [
+      {
+        "text": "Edit fields",
+        "left": 794,
+        "right": 880,
+        "top": 73,
+        "bottom": 101,
+        "width": 86
+      }
+    ]
+  },
+  {
+    "label": "this branch node header",
+    "lang": "en",
+    "viewport": 900,
+    "documentScrollWidth": 900,
+    "bodyScrollWidth": 900,
+    "actions": [
+      {
+        "text": "Edit fields",
+        "left": 690,
+        "right": 776,
+        "top": 73,
+        "bottom": 101,
+        "width": 86
+      },
+      {
+        "text": "Delete card",
+        "left": 784,
+        "right": 880,
+        "top": 73,
+        "bottom": 101,
+        "width": 96
+      }
+    ]
+  },
+  {
+    "label": "this branch track header",
+    "lang": "en",
+    "viewport": 900,
+    "documentScrollWidth": 900,
+    "bodyScrollWidth": 900,
+    "actions": [
+      {
+        "text": "+ Add a card",
+        "left": 657,
+        "right": 747,
+        "top": 45,
+        "bottom": 69,
+        "width": 90
+      },
+      {
+        "text": "Delete this track",
+        "left": 755,
+        "right": 880,
+        "top": 43,
+        "bottom": 71,
+        "width": 125
+      }
+    ]
+  }
+]
