@@ -99,7 +99,7 @@ test('board_view shows the per-track empty-node hint', async t => {
 /* board_update                                                               */
 /* -------------------------------------------------------------------------- */
 
-test('board_update changes status, summary and next, and records an event', async t => {
+test('board_update changes status, summary and next, and records status + edited events', async t => {
   const box = setup(t);
   const seeded = readBoard(box.stateFile);
   const result = await box.call('board_update', {
@@ -119,25 +119,88 @@ test('board_update changes status, summary and next, and records an event', asyn
   assert.equal(node.summary, 'new summary');
   assert.equal(node.next, 'go');
   assert.ok(Date.parse(node.updated_at) > Date.parse('2026-11-30T00:00:00.000Z'));
-  assert.equal(board.events.length, 2);
-  const event = board.events.at(-1);
-  assert.equal(event.node, 't1-1');
-  assert.equal(event.track, 'track1');
-  assert.equal(event.from, 'done');
-  assert.equal(event.to, 'active');
-  assert.equal(event.summary, 'new summary');
-  assert.ok(Date.parse(event.at) > Date.parse(seeded.events.at(-1).at));
+  assert.equal(board.events.length, 3);
+  // The status event keeps its old shape and position; the edited event follows
+  // it in the same write.
+  const statusEvent = board.events.at(-2);
+  assert.equal(statusEvent.node, 't1-1');
+  assert.equal(statusEvent.track, 'track1');
+  assert.equal(statusEvent.from, 'done');
+  assert.equal(statusEvent.to, 'active');
+  assert.equal(statusEvent.summary, 'new summary');
+  assert.equal(statusEvent.kind, undefined);
+  assert.ok(Date.parse(statusEvent.at) > Date.parse(seeded.events.at(-1).at));
+
+  const edited = board.events.at(-1);
+  assert.equal(edited.node, 't1-1');
+  assert.equal(edited.track, 'track1');
+  assert.equal(edited.from, '');
+  assert.equal(edited.to, '');
+  assert.equal(edited.kind, 'edited');
+  assert.deepEqual(edited.fields, ['next', 'summary']);
+  assert.equal(edited.summary, 'Edited: next, summary');
+  assert.ok(Date.parse(edited.at) >= Date.parse(statusEvent.at));
   assert.ok(Date.parse(board.updated_at) > Date.parse(seeded.updated_at));
 });
 
-test('board_update summary-only keeps status and appends no event', async t => {
+test('board_update summary-only appends one edited event and keeps the status', async t => {
   const box = setup(t);
   const before = readBoard(box.stateFile);
   await box.call('board_update', { node: 't1-1', summary: '  only   the   summary  ' });
   const after = readBoard(box.stateFile);
   assert.equal(nodeOf(after, 't1-1').status, 'done');
   assert.equal(nodeOf(after, 't1-1').summary, 'only the summary');
-  assert.equal(after.events.length, before.events.length);
+  assert.equal(after.events.length, before.events.length + 1);
+  const event = after.events.at(-1);
+  assert.equal(event.node, 't1-1');
+  assert.equal(event.track, 'track1');
+  assert.equal(event.from, '');
+  assert.equal(event.to, '');
+  assert.equal(event.kind, 'edited');
+  assert.deepEqual(event.fields, ['summary']);
+  assert.equal(event.summary, 'Edited: summary');
+});
+
+test('board_update names every stored field it really changed', async t => {
+  const box = setup(t);
+  const lastEvent = () => readBoard(box.stateFile).events.at(-1);
+
+  await box.call('board_update', { node: 't1-2', next: 'new next' });
+  assert.deepEqual(lastEvent().fields, ['next']);
+
+  await box.call('board_update', { node: 't1-2', detail: 'deep notes' });
+  assert.deepEqual(lastEvent().fields, ['detail']);
+
+  await box.call('board_update', { node: 't1-2', append_detail: 'more notes' });
+  assert.deepEqual(lastEvent().fields, ['detail']);
+
+  await box.call('board_update', { node: 't1-2', group: 'Phase 2' });
+  assert.deepEqual(lastEvent().fields, ['group']);
+});
+
+test('a no-op content write appends no event and keeps the log byte-identical', async t => {
+  const box = setup(t);
+  const before = readBoard(box.stateFile);
+  const eventsBytes = JSON.stringify(before.events);
+
+  await box.call('board_update', { node: 't1-2', summary: 'val 0.42' });
+  await box.call('board_edit', {
+    target: 'node',
+    node: 't1-2',
+    title: 'Train Baseline',
+    group: 'Phase 1',
+    depends_on: ['t1-1'],
+  });
+
+  const after = readBoard(box.stateFile);
+  assert.equal(JSON.stringify(after.events), eventsBytes);
+  assert.equal(after.events_total, before.events.length);
+
+  // A no-op after a real edit re-serializes the very same edited bytes too.
+  await box.call('board_edit', { target: 'node', node: 't1-2', kind: 'run' });
+  const editedBytes = JSON.stringify(readBoard(box.stateFile).events);
+  await box.call('board_update', { node: 't1-2', summary: 'val 0.42' });
+  assert.equal(JSON.stringify(readBoard(box.stateFile).events), editedBytes);
 });
 
 test('board_update clears next with an empty string', async t => {
@@ -604,13 +667,69 @@ test('board_edit drops stale depends_on entries with a note', async t => {
   const result = await box.call('board_edit', { target: 'node', node: 't1-2', title: 'Renamed' });
   assert.match(result.content, /^Dropped depends_on entries that are no longer on the board: ghost-1\.$/m);
   assert.deepEqual(nodeOf(readBoard(box.stateFile), 't1-2').depends_on, ['t1-1']);
+  // The write really changed depends_on too, so the event names both fields.
+  assert.deepEqual(readBoard(box.stateFile).events.at(-1).fields, ['depends_on', 'title']);
 });
 
-test('board_edit does not append a status event', async t => {
+test('board_edit names kind, depends_on, track and order when they change', async t => {
   const box = setup(t);
-  const before = readBoard(box.stateFile).events.length;
+  const lastFields = () => readBoard(box.stateFile).events.at(-1).fields;
+
+  await box.call('board_edit', { target: 'node', node: 't1-1', kind: 'setup' });
+  assert.deepEqual(lastFields(), ['kind']);
+
+  await box.call('board_edit', { target: 'node', node: 't1-1', depends_on: ['t2-1'] });
+  assert.deepEqual(lastFields(), ['depends_on']);
+
+  // Same track, moved behind its sibling.
+  await box.call('board_edit', { target: 'node', node: 't1-1', after: 't1-2' });
+  assert.deepEqual(lastFields(), ['order']);
+
+  // Cross-track move: the destination track is the stored change.
+  await box.call('board_edit', { target: 'node', node: 't1-1', track: 'track2' });
+  assert.deepEqual(lastFields(), ['track']);
+});
+
+test('board_edit appends an edited event, never a status event', async t => {
+  const box = setup(t);
+  const before = readBoard(box.stateFile);
   await box.call('board_edit', { target: 'node', node: 't1-1', title: 'Renamed' });
-  assert.equal(readBoard(box.stateFile).events.length, before);
+  const after = readBoard(box.stateFile);
+  assert.equal(after.events.length, before.events.length + 1);
+  const event = after.events.at(-1);
+  assert.equal(event.node, 't1-1');
+  assert.equal(event.track, 'track1');
+  assert.equal(event.from, '');
+  assert.equal(event.to, '');
+  assert.equal(event.kind, 'edited');
+  assert.deepEqual(event.fields, ['title']);
+  assert.equal(event.summary, 'Edited: title');
+  assert.equal(
+    after.events.slice(before.events.length).filter(candidate => candidate.from !== '' || candidate.to !== '').length,
+    0,
+    'a content edit appends no status transition',
+  );
+});
+
+test('normalizeEvent keeps fields and loads old events without one', async t => {
+  const board = sampleBoard();
+  board.events.push({
+    at: '2026-12-01T00:00:00.000Z',
+    node: 't1-1',
+    track: 'track1',
+    from: '',
+    to: '',
+    kind: 'edited',
+    fields: ['summary'],
+    summary: 'Edited: summary',
+  });
+  const box = setup(t, board);
+
+  // Any write reads the file and writes it back through normalizeEvent.
+  await box.call('board_edit', { target: 'board', title: 'Renamed' });
+  const events = readBoard(box.stateFile).events;
+  assert.deepEqual(events.at(-1).fields, ['summary']);
+  assert.equal('fields' in events[0], false, 'a stored event without fields keeps its old shape');
 });
 
 /* -------------------------------------------------------------------------- */

@@ -57,7 +57,8 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
     }
   ],
   "events": [
-    { "at": "2026-12-02T13:50:00.000Z", "node": "t1-1", "track": "track1", "from": "active", "to": "done", "summary": "完成 1.2M frames 預處理與 shard 切分" }
+    { "at": "2026-12-02T13:50:00.000Z", "node": "t1-1", "track": "track1", "from": "active", "to": "done", "summary": "完成 1.2M frames 預處理與 shard 切分" },
+    { "at": "2026-12-02T14:05:00.000Z", "node": "t1-1", "track": "track1", "from": "", "to": "", "kind": "edited", "fields": ["summary"], "summary": "Edited: summary" }
   ]
 }
 ```
@@ -89,7 +90,11 @@ File: `${EXP_BOARD_FILE || `${DSH_HOME || ~/.dsh}/experiment-board/state.json`}`
   write path".
 - At most one `active` node per track is the intended convention; the writer does NOT enforce it but reports a
   warning when a second one appears.
-- `events` capped at the newest 200. `updated_at` = time of the last successful write.
+- `events` capped at the newest 200. `updated_at` = time of the last successful write. One event is a status
+  transition (`from` → `to`, optional `summary`), an attachment (`kind: "image"`, empty `from`/`to`), a deletion
+  (`kind: "removed"`, `to: "deleted"`), or a content edit (`kind: "edited"`, empty `from`/`to`, `fields` = the
+  stored node fields that really changed, `summary` = `Edited: <fields joined by ", ">`). `normalizeEvent` keeps
+  `fields` (deduplicated, sorted); an older event without it loads as an empty list and keeps its old shape.
 - Missing file → an empty board on read (`{version:1,title:'Research Tracks',tracks:[],events:[]}`); first write
   creates the directory recursively.
 - Writes are atomic: serialize, `mkdir(dir, {recursive:true})`, write `state.json.tmp-<pid>-<rand>` in the same
@@ -170,7 +175,10 @@ editing the first. The id stays unambiguous, so the duplicate can be repaired wi
 2. `board_update` — params `{ node: string(required), status?: enum, summary?: string, next?: string, detail?: string, append_detail?: string, group?: string }`.
    `detail` replaces the field (empty clears); `append_detail` appends one block on a new line and keeps the old notes, and
    the merged text must stay within 4000 characters.
-   At least one of status/summary/next/detail/append_detail/group must be present. Appends an event when status changes. Content: the
+   At least one of status/summary/next/detail/append_detail/group must be present. A status change appends the
+   usual `from` → `to` status event; every other stored field that really changed appends one `edited` event
+   naming it (`summary` / `next` / `detail` / `group`, deduplicated and sorted). A value-identical no-op appends
+   nothing. Content: the
    updated single node line, then `Track: <name> — <counts>`; on a duplicate-`active` warning append
    `Warning: <other node id> is also active in this track.`
 
@@ -197,8 +205,11 @@ allowed, since both resolve to the same track. Content: `Created track1 — <nam
    destination track (the node is removed from its old track and inserted at `before`/`after`, else appended);
    `before` and `after` are mutually exclusive and must name a sibling in the destination track, never the node itself.
    `depends_on` replaces the list wholesale (`[]` clears), is validated against every node on the board, and entries that no
-   longer exist are dropped with a `Dropped depends_on entries that are no longer on the board …` line. Bumps the node's `updated_at`, appends no
-   event (identity/order changes are not status transitions). Content: node line + `Track: …` (+ `Moved <id> from <track>`).
+   longer exist are dropped with a `Dropped depends_on entries that are no longer on the board …` line. Bumps the node's
+   `updated_at` and appends one `edited` event naming every stored field the write really changed (`title`, `detail`,
+   `group`, `kind`, `parent`, `depends_on`; a cross-track move adds `track`, a same-track `before`/`after` reorder adds
+   `order`, and a stale `depends_on` cleanup names `depends_on` too). `target:'board'` and `target:'track'` append
+   nothing, and a value-identical no-op appends nothing. Content: node line + `Track: …` (+ `Moved <id> from <track>`).
 
 6. `board_comment` — params `{ node(required), body(required), author? }`. Appends one comment (`kind: "agent"`) to a node.
    `body` is `\r\n`/`\r`-normalized, trimmed, multi-line and capped at `MAX_COMMENT_BODY` = 2000 characters; `author` is
@@ -373,7 +384,9 @@ breadcrumb trail derived from it. One `poll` loop as today (single component kee
   `updated <age>`, stale chip, Refresh + filter toggle; node **rows** (one per node, `depends_on` order preserved):
   status pill, id + title, summary line, next step (muted, prefixed arrow), `updated <age>`, a `detail` badge when
   detail is present, and compact depends-on ids. Clicking a row → node page. Below the rows, a **History** list of
-  this track's events (newest first, at most 30): `<age> · <node title> · <from> → <to> · <summary>`.
+  this track's events (newest first, at most 30): a status row is `<age> · <node title> · <from> → <to> · <summary>`
+  (with the dwell time), an edited row is `<age> · <node title> · Edited: <fields>` (no arrow, no dwell), and an
+  image/deletion row keeps its own summary.
 - **Node page (level 3):** breadcrumb `Board / <track name> / <node title>`; title row with status pill, id, meta
   (`created <age>`, `updated <age>`); `summary`; **Detail** text: `detail` rendered full width with
   `whiteSpace: 'pre-wrap'` and `overflowWrap: 'anywhere'` directly on the page (no background, border, radius or
@@ -383,8 +396,8 @@ breadcrumb trail derived from it. One `poll` loop as today (single component kee
   "no detail recorded yet — the agent fills this with board_update { detail }" hint when
   empty; **Next / blocker**; **Depends on** (clickable node ids
   with their titles, resolves across tracks); **Blocks** (nodes anywhere on the board whose `depends_on` names this
-  node, clickable); **History**: per-node events newest first with `from → to` and the dwell time in the previous
-  status.
+  node, clickable); **History**: per-node events newest first, status rows with `from → to` and the dwell time in the
+  previous status, edited rows as `Edited: <fields>` with no arrow or dwell.
 - Navigation: every page shows a back control (one level up) and clickable breadcrumb segments; `Esc` not
   required. If a poll shows the current track/node disappeared, fall back one level (node → track → board), and
   keep the board page when the whole board is empty. Deep links are not persisted (no URL/router) — state is
@@ -1452,26 +1465,28 @@ refers to the **tool output** of an under-cap board, which is unchanged.
 - `normalizeBoard` seeds `events_total` from the file (an older board has none) and never lets it fall behind the
   stored window; a hand-edited file with more than 200 events also seeds it.
 - `pushEvent(board, ...entries)` is the one append path (`board_update` status change, `board_attach_image`,
-  `board_delete`'s `deleted` events) and keeps `events_total` ahead of the array.
+  `board_delete`'s `deleted` events, and the `edited` events of `board_update` / `board_edit` / the POST write
+  routes, #95) and keeps `events_total` ahead of the array.
 - `writeState` returns `{ written, dropped }`: `dropped` counts what this write pushed out of the 200-window
   **plus** what a hand-edited over-long file already lost on read. It also syncs the in-memory board, so a second
   write on the same object cannot report a trim twice.
 - `board_delete` lowers `events_total` by the events it prunes, so a deliberate deletion reads as a smaller log,
   never as a silent trim; the `deleted` event it appends counts as a new event.
 
-**Tool output** — the six tools that append an event (`board_update`, `board_add_node`, `board_add_track`,
+**Tool output** — the six content-writing tools (`board_update`, `board_add_node`, `board_add_track`,
 `board_edit`, `board_delete`, `board_attach_image`) append one trailing line when their write drops events:
 
 ```
 Trimmed: 3 oldest events (history keeps the newest 200)
 ```
 
-A write that appends nothing (`board_comment`, `board_inbox mark`, `board_detach_image`, the notify bookkeeping, the
-POST routes) can still trim a hand-edited over-long file, but it keeps the tool surface small and stays silent: it
-writes the updated `events_total` anyway, and the next `board_view` header reports the trim. Writes that keep the log
-under the cap print nothing, so a board at exactly 200 events that appends no event (for example a summary-only
-`board_update`) keeps the old output byte for byte. `board_view` prints one extra header line once the log has been
-trimmed:
+A write that appends no event (`board_comment`, `board_inbox mark`, `board_detach_image`, the notify bookkeeping)
+can still trim a hand-edited over-long file, but it keeps the tool surface small and stays silent: it writes the
+updated `events_total` anyway, and the next `board_view` header reports the trim. The POST write routes now append
+`edited` events too but answer JSON only, so they never print the line. Writes that keep the log under the cap print
+nothing, so a board at exactly 200 events that appends no event (for example a same-value `board_update` or
+`board_edit`) keeps the old tool output byte for byte. `board_view` prints one extra header line once the log has
+been trimmed:
 
 ```
 History: 200 of 243 events (43 oldest trimmed)
@@ -1488,14 +1503,15 @@ alongside the unchanged newest-20 `events`. The panel's History block (track pag
 `看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉` under the list once the two differ; a payload without the
 fields falls back to the events it received and prints no footer line, so older servers stay compatible.
 
-**Tests** — `tests/host/event-trim.test.js` (13 cases): the 201st event drops the oldest and prints `1`; a board at
+**Tests** — `tests/host/event-trim.test.js` (14 cases): the 201st event drops the oldest and prints `1`; a board at
 exactly 200 writes without a trim line and keeps its events; a whole-file assertion pins the full serialized state of
 an under-cap board with `events_total` as the only additive key (and a second no-op save writing the same file,
 timestamps aside); a board under the cap never prints one across the five write tools; a hand-edited 250-event file
 reports `50` on the next write; `events_total` tracks every append and write-without-event; it survives reloads and
 never falls behind; `board_view` shows `200 of 243` board-wide but not for a `track` read; a real write makes the view
-report the trim; the route exposes `events_kept`/`events_total`; the tool description names the limit; deleting a card
-lowers `events_total` by what it pruned (single and cascade).
+report the trim; an `edited` event fills the 200th slot without trimming and pushes the oldest out with `Trimmed: 1`
+when the log is full (#95); the route exposes `events_kept`/`events_total`; the tool description names the limit;
+deleting a card lowers `events_total` by what it pruned (single and cascade).
 `tests/client/contract.test.js` gains a `event log trim notice` suite (5 cases): the footer (found by its
 `data-history-trim` marker) on the track page and the node page, the Chinese wording, no footer under the cap, and no
 footer for a payload without the fields.
@@ -1908,3 +1924,66 @@ in headless Chrome. `node-edit-form-after.png` is the form open, `node-edit-stat
 Done + Sweep and typing the new title (Save now enabled), and `node-edit-saved-after.png` after Save:
 the header, card and History show Done / SWEEP / "Tune schedule v2" with the `Active → Done` event.
 The baseline has no field-editor entry at all; only the detail `Edit` exists.
+
+## v1.24: content changes leave an `edited` event (#95) (2026-12-04)
+
+`board_edit` / `board_update` and the browser writes (`POST /exp-board/node/update`, `POST /exp-board/detail`)
+changed a card's title, summary, next step, deep notes, group, kind, parent, `depends_on`, track or order and left
+only `updated_at` behind, so the history recorded status moves, attachments and deletions but never a content change.
+This section supersedes v1.23's "other field changes only move `updated_at` and append nothing"; the v1.23 section
+stays as the record of that release.
+
+**Event shape.** One lightweight event, aligned with the image event:
+
+```json
+{ "at": "<ISO>", "node": "t1-1", "track": "track1", "from": "", "to": "",
+  "kind": "edited", "fields": ["summary"], "summary": "Edited: summary" }
+```
+
+`fields` is the whitelist `title | summary | next | detail | group | kind | parent | depends_on | track | order`,
+deduplicated and alphabetically sorted; `summary` is `Edited: ` plus that list joined by `, `. `editEvent()` and
+`pushEditedEvent()` sit next to `deletionEvent()` and share `pushEvent`, so an edit counts against `events_total` and
+the 200-event cap like any other event.
+
+**What appends.**
+
+| Writer | `fields` |
+| --- | --- |
+| `board_update` with `summary` / `next` / `detail` / `append_detail` / `group` | `summary` / `next` / `detail` (`append_detail` also `detail`) / `group` |
+| `board_edit target=node` | `title` / `detail` / `group` / `kind` / `parent` / `depends_on`; a cross-track move adds `track`, a same-track `before`/`after` reorder adds `order`, and a stale-`depends_on` cleanup names `depends_on` too |
+| `POST /exp-board/node/update` | `title` / `summary` / `next` / `group` / `kind` / `parent` (both `applyNodeFields` calls collapse into one event) |
+| `POST /exp-board/detail` | `detail` |
+
+`board_edit` target=board/track still appends nothing (creation events and board/track metadata are out of scope),
+and a value-identical no-op appends nothing while still moving `updated_at`. A status change keeps its existing
+`from` → `to` event in place; a write that changes status plus content appends the status event first and then one
+`edited` event, and `status` never appears in `fields`.
+
+**Normalization.** `normalizeEvent` keeps `fields` (deduplicated, sorted). A stored event without one loads as an
+empty list and keeps its old shape, so pre-v1.24 files are not rewritten with a new key.
+
+**Client.** The History row for an edited event is `<age> · <node title> · Edited: <fields>`: no `from → to` and no
+dwell. The two empty-history strings now say "No history recorded in this track/node yet" / 「這條 track 尚無歷史紀錄。」
+／「這個節點尚無歷史紀錄。」because the log is no longer status-only.
+
+**Tests.** `tests/host/board-tools.test.js` flips the old "summary-only / board_edit appends no event" cases and adds
+the exact edited shape for `next` / `detail` / `append_detail` / `group` / `kind` / `depends_on` / `track` / `order`,
+the no-op byte-identical case, and a `normalizeEvent` round trip. `tests/host/route-node-update.test.js` covers the
+status + edited pair, the merged `["summary","title"]` event and a title-only save; `tests/host/routes.test.js`
+covers the detail route (including a same-value no-op); `tests/host/event-trim.test.js` re-targets its no-event cases
+at same-value writes and adds the edited-at-the-cap case; `tests/client/history-deleted.test.js` renders the edited
+row on the track and node pages and pins the new empty strings in both languages.
+
+`node --check index.js`, `node --check client.js`, `npm test` (Node v26.3.0, macOS arm64): **371 pass / 0 fail**
+(baseline `ac38c0a` 360). The changed/new cases first ran red against `ac38c0a` (18 failing of 100 in the five touched
+test files) and are green after the change. No new dependency; no live board file touched (every write went to the
+repo's `.scratch/`).
+
+**Visual evidence.** `docs/evidence/history-edited-track-{before,after}.png` (track page with one status and one
+`edited` event), `docs/evidence/history-empty-track-{before,after}.png` and
+`docs/evidence/history-empty-node-{before,after}.png` (the two empty-history strings). Baseline is `main` `ac38c0a`,
+the after shots are this branch; both revisions use the real `client.js` with React 18.3.1 UMD in headless Chrome,
+the same fixture board (track "Baseline", nodes `t1-1` done, `t1-2` active), a fixed clock
+(`2026-12-04T09:00:00Z`), light theme, 980 CSS px wide at 2×. The edited shot is 980×820, the node page 980×920. The
+before shot renders the edited row with a dwell time; the after shot drops it; the empty-history shots show the old
+"status changes" wording vs the new "history" wording.

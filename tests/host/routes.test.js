@@ -92,7 +92,7 @@ test('POST /exp-board/node accepts application/json; charset=utf-8', async t => 
   assert.equal(readBoard(box.stateFile).tracks[1].nodes.at(-1).title, 'Charset');
 });
 
-test('POST /exp-board/detail replaces and clears one node detail', async t => {
+test('POST /exp-board/detail replaces and clears one node detail and appends an edited event', async t => {
   const box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());
   const before = readBoard(box.stateFile).tracks[0].nodes[1].updated_at;
@@ -105,12 +105,25 @@ test('POST /exp-board/detail replaces and clears one node detail', async t => {
   assert.equal(payload.node.detail, 'gamma\ndelta');
   assert.notEqual(payload.node.updated_at, before);
   assert.equal(readBoard(box.stateFile).tracks[0].nodes[1].detail, 'gamma\ndelta');
+  let events = readBoard(box.stateFile).events;
+  assert.equal(events.length, 2);
+  assert.equal(events.at(-1).kind, 'edited');
+  assert.deepEqual(events.at(-1).fields, ['detail']);
+  assert.equal(events.at(-1).summary, 'Edited: detail');
+
+  // Saving the same value again is a no-op: it moves `updated_at`, not the log.
+  response = await post(box, DETAIL, { node: 't1-2', detail: 'gamma\ndelta' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(readBoard(box.stateFile).events.length, 2);
 
   response = await post(box, DETAIL, { node: 't1-2', detail: '' });
   assert.equal(response.statusCode, 200);
   payload = payloadOf(response);
   assert.equal('detail' in payload.node, false);
   assert.equal('detail' in readBoard(box.stateFile).tracks[0].nodes[1], false);
+  events = readBoard(box.stateFile).events;
+  assert.equal(events.length, 3);
+  assert.deepEqual(events.at(-1).fields, ['detail']);
 });
 
 test('POST /exp-board/comment writes a human comment through the shared validator', async t => {

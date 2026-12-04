@@ -242,8 +242,8 @@ window.__ModuleLoader__.load({
         track_count: '{n} tracks',
         history_heading: 'History',
         history_trimmed: 'Board log: {kept} of {total} events kept · oldest {dropped} trimmed',
-        history_empty_track: 'No status changes recorded in this track yet.',
-        history_empty_node: 'No status changes recorded for this node yet.',
+        history_empty_track: 'No history recorded in this track yet.',
+        history_empty_node: 'No history recorded for this node yet.',
         history_dwell: 'dwell {age}',
         created_ago: 'created {age}',
         next_blocker: 'Next / blocker',
@@ -414,8 +414,8 @@ window.__ModuleLoader__.load({
         track_count: '{n} 條線',
         history_heading: '歷史',
         history_trimmed: '看板事件紀錄：保留 {kept} / {total} 筆 · 最舊 {dropped} 筆已裁掉',
-        history_empty_track: '這條 track 尚無狀態變更紀錄。',
-        history_empty_node: '這個節點尚無狀態變更紀錄。',
+        history_empty_track: '這條 track 尚無歷史紀錄。',
+        history_empty_node: '這個節點尚無歷史紀錄。',
         history_dwell: '停留 {age}',
         created_ago: '建立於 {age}',
         next_blocker: '下一步 / 阻礙',
@@ -2751,10 +2751,12 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Newest-first status changes. `titleOf` names the node (track page) and the
-     * dwell time is measured against the next older entry. `eventsTotal` is how
-     * many status/image events the log ever accepted; once it exceeds the kept
-     * list the footer says how many oldest entries the 200-event cap dropped.
+     * Newest-first history events. `titleOf` names the node (track page) and the
+     * dwell time of a status change is measured against the next older entry; an
+     * `edited` event has no `from` → `to` and no dwell, it just names the fields
+     * it changed in its summary. `eventsTotal` is how many events the log ever
+     * accepted; once it exceeds the kept list the footer says how many oldest
+     * entries the 200-event cap dropped.
      */
     function HistoryList(props) {
       const t = props.t;
@@ -2782,8 +2784,10 @@ window.__ModuleLoader__.load({
         const from = text(event.from);
         const to = text(event.to);
         const who = typeof props.titleOf === 'function' ? text(props.titleOf(text(event.node))) : '';
+        // An edit is not a status transition, so it has no dwell to report.
+        const isEdited = text(event.kind) === 'edited';
         const dwell =
-          older && Number.isFinite(entry.at) && Number.isFinite(older.at)
+          !isEdited && older && Number.isFinite(entry.at) && Number.isFinite(older.at)
             ? ageText(Math.max(0, entry.at - older.at), t)
             : '';
         rows.push(
