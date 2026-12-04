@@ -369,6 +369,8 @@ window.__ModuleLoader__.load({
         comment_failed: 'Could not post the comment: {message}',
         detail_failed: 'Could not save the detail: {message}',
         detail_hint: 'Up to 4000 characters; multiple lines are fine.',
+        task_todo: 'Not done',
+        task_done: 'Done',
         comment_author_you: 'you',
         add_card: 'Add a card',
         add_card_in: 'Add a card — {name}',
@@ -564,6 +566,8 @@ window.__ModuleLoader__.load({
         comment_failed: '留言送出失敗：{message}',
         detail_failed: '詳細內容儲存失敗：{message}',
         detail_hint: '最多 4000 字，可多行。',
+        task_todo: '未完成',
+        task_done: '已完成',
         comment_author_you: '你',
         add_card: '新增卡片',
         add_card_in: '新增卡片 — 「{name}」',
@@ -4510,6 +4514,49 @@ window.__ModuleLoader__.load({
         return parts;
       };
 
+      // #76: `**bold**`, `*italic*` and `***both***` on one line. The scan runs
+      // before linkParts so an emphasis span may wrap a link label; the span's
+      // own text still goes through linkParts, and inline code is split out
+      // before either runs, so code is never emphasised. An unmatched marker
+      // (`2 * 3`, a lone `*`) stays literal text because only closed pairs match.
+      const emphasisPattern = /\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g;
+      const emphasisParts = (chunk, keyPrefix) => {
+        const parts = [];
+        let cursor = 0;
+        let spans = 0;
+        emphasisPattern.lastIndex = 0;
+        let match = emphasisPattern.exec(chunk);
+        while (match) {
+          if (match.index > cursor) {
+            linkParts(chunk.slice(cursor, match.index), `${keyPrefix}-e${spans}`).forEach((piece) => parts.push(piece));
+          }
+          const both = match[1] !== undefined;
+          const strongOnly = match[2] !== undefined;
+          const body = both ? match[1] : strongOnly ? match[2] : match[3];
+          const inner = linkParts(body, `${keyPrefix}-e${spans}-body`);
+          let rendered;
+          if (both) {
+            rendered = h(
+              'strong',
+              { key: `${keyPrefix}-b${spans}`, style: { fontWeight: 600 } },
+              h('em', { key: `${keyPrefix}-bi${spans}`, style: { fontStyle: 'italic' } }, inner),
+            );
+          } else if (strongOnly) {
+            rendered = h('strong', { key: `${keyPrefix}-b${spans}`, style: { fontWeight: 600 } }, inner);
+          } else {
+            rendered = h('em', { key: `${keyPrefix}-i${spans}`, style: { fontStyle: 'italic' } }, inner);
+          }
+          parts.push(rendered);
+          spans += 1;
+          cursor = match.index + match[0].length;
+          match = emphasisPattern.exec(chunk);
+        }
+        if (cursor < chunk.length) {
+          linkParts(chunk.slice(cursor), `${keyPrefix}-e${spans}`).forEach((piece) => parts.push(piece));
+        }
+        return parts;
+      };
+
       // Paired backticks on one line become <code>; everything else is text.
       // Shared by the plain chunks and by table cells, so a cell reads like the
       // rest of the detail.
@@ -4520,7 +4567,7 @@ window.__ModuleLoader__.load({
         let match = inlinePattern.exec(chunk);
         while (match) {
           if (match.index > cursor) {
-            linkParts(chunk.slice(cursor, match.index), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
+            emphasisParts(chunk.slice(cursor, match.index), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
           }
           parts.push(
             h(
@@ -4542,7 +4589,7 @@ window.__ModuleLoader__.load({
           match = inlinePattern.exec(chunk);
         }
         if (cursor < chunk.length) {
-          linkParts(chunk.slice(cursor), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
+          emphasisParts(chunk.slice(cursor), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
         }
         return parts;
       };
@@ -4645,10 +4692,12 @@ window.__ModuleLoader__.load({
         );
       };
 
-      // One text block: inline `![alt](asset:<id>)` images render in the flow
-      // (block, full width, no frame); any other Markdown image syntax stays
-      // text, and paired backticks keep their inline-code treatment.
-      const plainBlock = (chunk) => {
+      // One run of inline content: inline `![alt](asset:<id>)` images render in
+      // the flow (block, full width, no frame); any other Markdown image syntax
+      // stays text, and paired backticks keep their inline-code treatment.
+      // Shared by the plain blocks, headings and list items (#76), so a heading
+      // or a bullet never swallows the code and image markers on its line.
+      const flowParts = (chunk, keyPrefix) => {
         const parts = [];
         let cursor = 0;
         let imageKey = 0;
@@ -4656,7 +4705,7 @@ window.__ModuleLoader__.load({
         let match = imagePattern.exec(chunk);
         while (match) {
           if (match.index > cursor) {
-            inlineParts(chunk.slice(cursor, match.index), `detail-${blockIndex}`).forEach((piece) => parts.push(piece));
+            inlineParts(chunk.slice(cursor, match.index), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
           }
           const alt = match[1];
           const id = match[2];
@@ -4666,7 +4715,7 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 {
-                  key: `detail-missing-${blockIndex}-${id}-${imageKey}`,
+                  key: `${keyPrefix}-missing-${id}-${imageKey}`,
                   role: 'alert',
                   style: { fontSize: fs('meta'), color: T.red, margin: '6px 0' },
                 },
@@ -4709,7 +4758,7 @@ window.__ModuleLoader__.load({
             parts.push(
               h(
                 'figure',
-                { key: `detail-image-${blockIndex}-${id}-${imageKey}`, style: { margin: 0 } },
+                { key: `${keyPrefix}-image-${id}-${imageKey}`, style: { margin: 0 } },
                 h('img', imageProps),
                 alt
                   ? h('figcaption', { style: { fontSize: fs('meta'), color: T.text2, marginTop: 3 } }, alt)
@@ -4722,14 +4771,19 @@ window.__ModuleLoader__.load({
           match = imagePattern.exec(chunk);
         }
         if (cursor < chunk.length) {
-          inlineParts(chunk.slice(cursor), `detail-${blockIndex}`).forEach((piece) => parts.push(piece));
+          inlineParts(chunk.slice(cursor), `${keyPrefix}-t${cursor}`).forEach((piece) => parts.push(piece));
         }
-        return h(
+        return parts;
+      };
+
+      // One text block: the pre-wrap wrapper keeps newlines and indentation, as
+      // before; only the inline markers inside it are rendered.
+      const plainBlock = (chunk) =>
+        h(
           'div',
           { key: `detail-text-${blockIndex}`, style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
-          parts,
+          flowParts(chunk, `detail-${blockIndex}`),
         );
-      };
 
       const flushPlain = () => {
         if (!pending.length) return;
@@ -4737,6 +4791,135 @@ window.__ModuleLoader__.load({
         pending = [];
         blockIndex += 1;
       };
+
+      // #76: headings, lists, task lists and rules. The fence and pipe-table
+      // checks still win over these, and a table cell only runs the inline
+      // pass, so nothing below grows inside a table.
+      const headingPattern = /^(#{1,3})\s+(.*)$/;
+      const rulePattern = /^(?:-{3,}|\*{3,})$/;
+      // A list line: an optional indent (2+ means the one nesting level this
+      // supports), a bullet or an ordered marker, then one space.
+      const listLinePattern = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+      const taskPattern = /^\[([ xX])\](?:\s+(.*))?$/;
+
+      const listLine = (line) => {
+        const match = listLinePattern.exec(line);
+        if (!match) return null;
+        const ordered = /\d/.test(match[2][0]);
+        let content = match[3];
+        let task = null;
+        if (!ordered) {
+          const box = taskPattern.exec(content);
+          if (box) {
+            task = box[1] !== ' ';
+            content = box[2] === undefined ? '' : box[2];
+          }
+        }
+        return { ordered, content, task, nested: match[1].length >= 2 };
+      };
+
+      // Consecutive list lines become one list; the first non-list line ends it.
+      // A list only nests one level deep (this ticket's scope), so a deeper
+      // indent still attaches to the current item, and a change of marker type
+      // at the top level closes the list.
+      const listStart = (at) => {
+        const first = listLine(lines[at]);
+        if (!first) return null;
+        const items = [];
+        let current = null;
+        let cursor = at;
+        while (cursor < lines.length) {
+          const parsed = listLine(lines[cursor]);
+          if (!parsed) break;
+          if (!parsed.nested || !current) {
+            if (parsed.ordered !== first.ordered) break;
+            current = { ordered: parsed.ordered, task: parsed.task, content: parsed.content, children: [] };
+            items.push(current);
+          } else {
+            const entry = { ordered: parsed.ordered, task: parsed.task, content: parsed.content, children: [] };
+            const group = current.children[current.children.length - 1];
+            if (group && group.ordered === parsed.ordered) group.items.push(entry);
+            else current.children.push({ ordered: parsed.ordered, items: [entry] });
+          }
+          cursor += 1;
+        }
+        return { ordered: first.ordered, items, next: cursor };
+      };
+
+      // A task box is a picture, not a control: the board does not own the
+      // checkbox state, the agent rewrites the `- [ ]` / `- [x]` marker.
+      const taskBox = (done, key) =>
+        h(
+          'span',
+          {
+            key,
+            role: 'img',
+            'aria-label': done ? t('task_done') : t('task_todo'),
+            'data-task': done ? 'done' : 'todo',
+            style: {
+              display: 'inline-block',
+              width: 11,
+              height: 11,
+              marginRight: 5,
+              lineHeight: '11px',
+              textAlign: 'center',
+              fontSize: 9,
+              borderRadius: 2,
+              border: `1px solid ${done ? T.text3 : T.border}`,
+              background: done ? T.text3 : 'transparent',
+              color: T.bg,
+            },
+          },
+          done ? '\u2713' : '',
+        );
+
+      const listItemNode = (item, key) => {
+        const children = [];
+        if (item.task !== null) children.push(taskBox(item.task, `${key}-box`));
+        flowParts(item.content, `${key}-c`).forEach((piece) => children.push(piece));
+        item.children.forEach((group, groupAt) => {
+          children.push(
+            h(
+              group.ordered ? 'ol' : 'ul',
+              { key: `${key}-n${groupAt}`, style: { margin: '3px 0', paddingLeft: 18 } },
+              group.items.map((child, childAt) => listItemNode(child, `${key}-n${groupAt}-${childAt}`)),
+            ),
+          );
+        });
+        return h('li', { key, style: { margin: '1px 0' } }, children);
+      };
+
+      const listBlock = (spec) =>
+        h(
+          spec.ordered ? 'ol' : 'ul',
+          { key: `detail-list-${blockIndex}`, style: { margin: '4px 0', paddingLeft: 20 } },
+          spec.items.map((item, at) => listItemNode(item, `detail-list-${blockIndex}-${at}`)),
+        );
+
+      // The board has one type scale, so the heading ladder is the existing
+      // tokens: h1=heading, h2=title, h3=body, all at 600 weight.
+      const HEADING_TOKENS = ['heading', 'title', 'body'];
+      const headingBlock = (rank, content) =>
+        h(
+          `h${rank}`,
+          {
+            key: `detail-heading-${blockIndex}`,
+            style: {
+              fontSize: fs(HEADING_TOKENS[rank - 1] || 'body'),
+              fontWeight: 600,
+              lineHeight: 1.35,
+              margin: '10px 0 4px',
+              color: T.text,
+            },
+          },
+          flowParts(content, `detail-heading-${blockIndex}`),
+        );
+
+      const ruleBlock = () =>
+        h('hr', {
+          key: `detail-rule-${blockIndex}`,
+          style: { border: 'none', borderTop: `1px solid ${T.border}`, margin: '10px 0' },
+        });
 
       let index = 0;
       while (index < lines.length) {
@@ -4786,6 +4969,29 @@ window.__ModuleLoader__.load({
           blocks.push(tableBlock(table));
           blockIndex += 1;
           index = table.next;
+          continue;
+        }
+        const heading = headingPattern.exec(trimmed);
+        if (heading) {
+          flushPlain();
+          blocks.push(headingBlock(heading[1].length, heading[2]));
+          blockIndex += 1;
+          index += 1;
+          continue;
+        }
+        if (rulePattern.test(trimmed)) {
+          flushPlain();
+          blocks.push(ruleBlock());
+          blockIndex += 1;
+          index += 1;
+          continue;
+        }
+        const list = listStart(index);
+        if (list) {
+          flushPlain();
+          blocks.push(listBlock(list));
+          blockIndex += 1;
+          index = list.next;
           continue;
         }
         pending.push(lines[index]);

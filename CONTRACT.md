@@ -2139,3 +2139,58 @@ compete for the title row) and `docs/evidence/search-empty-after.png` (the named
 captures, i.e. it comes from main and is not a search regression. `docs/evidence/search-report.json`
 records the measured hit sets, rendered track cards, outline colour, header layout, typing latency and
 zero console errors for every capture.
+
+## v1.27: detail renders headings, lists, task lists, emphasis and rules (#76, 2026-12-04)
+
+`renderRichDetail(value, imageById, t, options)` now renders the Markdown block syntax agents actually write into
+`detail`, on top of the fences, inline code, inline images, links and pipe tables it already handled. The no-HTML
+rule is unchanged: every node is a React element and no `dangerouslySetInnerHTML` / `innerHTML` assignment exists.
+
+**Precedence.** A `` ``` `` fence still wins over everything (a fenced `## x` / `- x` stays code), then a GitHub
+pipe table, then the block rules below, then the plain pre-wrap text. A table cell runs only the inline pass
+(code, emphasis, links), so `| - a |` keeps the bullet marker as text and never grows a list.
+
+- **Headings.** A line of 1–3 `#` followed by a space becomes `h1`/`h2`/`h3` (`####` and a `#tag` without a space
+  stay text). Sizes come from the existing type scale: `fs('heading')` / `fs('title')` / `fs('body')` = 18 / 15 / 13
+  at the standard text size, `fontWeight: 600`, `margin: '10px 0 4px'`, line-height 1.35. The line's inline code,
+  emphasis, links and `![alt](asset:<id>)` images still render inside the heading.
+- **Unordered lists.** `- `, `* ` or `+ ` (0–1 leading spaces) opens one `ul`; consecutive list lines join it and the
+  first non-list line closes it. `1. ` / `1) ` (any 1–9 digit number) opens an `ol` the same way. A change of marker
+  type at the top level closes the current list and opens the next. Bullets/numbers are not rendered as text.
+- **One nesting level.** A line indented 2+ spaces attaches as a nested list to the previous item (`ul` inside the
+  `li`); deeper indentation still goes to that same one nested level instead of building an infinite tree. A nested
+  list may be ordered or unordered.
+- **Task lists.** `- [ ] ` / `- [x] ` / `- [X] ` render a non-interactive 11×11 px box before the item text:
+  `role="img"` with `aria-label` from the locale (`Done` / `Not done`, `已完成` / `未完成`) and `data-task`
+  `done` / `todo`. It is a `<span>`, never an `<input>`: the board does not own the checkbox state, the agent
+  rewrites the `detail` marker.
+- **Emphasis.** `**bold**` → `strong`, `*italic*` → `em`, `***both***` → `strong` wrapping `em`. Only closed pairs on
+  one line match, so a lone `*` or `2 * 3` stays text; inline code is split out first, so backticked text is never
+  emphasised. Emphasis runs before linkification, so a bold span may contain a link, and table cells get the same
+  handling.
+- **Rules.** A whole line of 3+ `-` or 3+ `*` becomes an `hr` (`border-top` in the theme border colour). The rule
+  check runs after the table check, so a `---|---` delimiter row is never a rule.
+
+**Scope.** Only the node page's read-only detail branch (and the card's detail peek, which calls the same helper)
+changed. The edit textarea still shows raw Markdown, the `4000`-character cap, host routes, the data model and
+`package.json` are untouched; the only locale additions are the two task labels in both `en` and `zh`.
+
+**Tests.** `tests/client/detail-markdown.test.js` adds 13 cases: the heading levels and their token sizes, inline
+code and an inline image inside a heading, three bullets → one `ul` + three `li` with the trailing text closing the
+list, `1.`/`1)` → one `ol`, a two-space indent nesting exactly one `ul` inside the previous `li`, the three task
+markers → labelled non-interactive boxes, `strong` / `em` / `strong > em` / inline code, bold + code inside a list
+item, `---`/`***` → `hr`, a heading + fence + table together with the table cell keeping `- a` as text, a fenced
+`- x` / `## x` staying code, the localized task labels, and no `dangerouslySetInnerHTML` / `innerHTML` assignment.
+`node --test` on `7ca9634` after the change: **417 pass / 0 fail** (baseline `7ca9634` = 404; 13 new). Red→green:
+removing the heading branch fails the heading cases; removing the list branch fails the list/nesting cases;
+removing the task branch fails the task case; removing the emphasis pass fails the emphasis cases; matching the
+rule before the table turns the table-cell case red.
+
+**Visual evidence (980 px, 2×, light theme).** Fixture: one track, node `t1-2` with a 299-character detail holding
+`## Plan` + three bullets with one nested bullet + `- [x]` / `- [ ]`, `### Results` + `**bold**` / `*italic*` /
+`` `code` ``, a `---` rule, a three-item ordered list, a pipe table and a `js` fence. Rendered from the real
+`client.js` in headless Chrome at the top of the node page in both captures:
+`docs/evidence/detail-markdown-before.png` (`origin/main` `7ca9634` — the markers are visible: `## Plan`,
+`- freeze the config`, `- [x] fetch origin`, `**val loss 0.42**`, `---`, `1. fetch`) and
+`docs/evidence/detail-markdown-after.png` (this branch — one `h2`, one `h3`, one `ul` + one nested `ul`, one `ol`,
+one `hr`, `strong` + `em`, two task boxes with `aria-label` `Done` / `Not done`, and the fence and table unchanged).
