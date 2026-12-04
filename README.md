@@ -33,7 +33,7 @@ Track 2: Dataset B (Scaling)
   2. **Level ≥ 1：遞迴層**（點 track 標題＝track 頁；點節點＝節點頁）：同一個標頭＋同一份卡片樹＋同一套箭頭，遞迴到任意深度都一樣。track 頁的標頭是 track 名稱／goal／統計，卡片樹是這條線的所有根節點；節點頁的標頭是節點名稱／狀態／kind／子步驟數／所屬 track，卡片樹從那個節點開始。兩頁標頭下方都有「這個對象自己的區塊卡」：track 是狀態變更歷史，節點是 **多行詳細記錄（detail）**、留言、下一步／blocker、依賴與被依賴、以及它自己的狀態時間軸（含待在前一個狀態多久）。
   節點頁的 detail 是這次新增的「深層資訊」：可以寫試過什麼、決策、關鍵數字、失敗模式，上限 4000 字、保留換行。detail 支援 ``` fence、GitHub 風格的 pipe 表格（表頭下一行是 `|---|` 分隔列；靠對齊的欄位）與行內 `code`，其餘原樣顯示。
 - **圖片可以夾在 detail 文字裡面（loss curve、指標對比）**：`board_attach_image` 把本機的 PNG/JPEG/GIF/WebP 存成內容定址的 asset，節點只留 `{ id, label, added_at }`；把 `![圖說](asset:<id>)` 寫進 detail，圖片就出現在那句話旁邊／下面，卡片與展開面板不顯示縮圖。節點頁的「編輯」有「插入圖片」與 Cmd+V 貼上截圖，上傳成功會自動在游標處插入語法；底部圖庫已移除，沒寫進 detail 的圖用一行「未嵌入的圖」收起來。每個節點最多 8 張、單檔 4 MiB、同 bytes 只存一份；`board_detach_image` 只移除參照，檔案不會被刪。
-- **你也可以直接在頁面上寫**：track 頁標題旁的 `+ 新增卡片` 可以新增卡片（表單會顯示 Track 名稱，標題、狀態、一句摘要）；新增成功會把新卡標藍框 2 秒、滾到它，並在 5 秒內顯示「已建立 …・位置：本 track 最後」。節點頁的 `編輯` 可以改自己的 detail；節點頁下方可以留言，輸入 `@agent` 就會進 agent 的 inbox。留言會以你的名字（`kind: "human"`、author `you`）和 agent 的留言存在同一份資料裡，頁面每 3 秒輪詢看到最新內容。
+- **你也可以直接在頁面上寫**：track 頁標題旁的 `+ 新增卡片` 可以新增卡片（表單會顯示 Track 名稱，標題、狀態、一句摘要）；新增成功會把新卡標藍框 2 秒、滾到它，並在 5 秒內顯示「已建立 …・位置：本 track 最後」。節點頁的 `編輯欄位`（標題旁，和 detail 的 `編輯` 同一種主要按鈕）可以改 title、summary、next、status、kind；儲存後畫面先樂觀更新、2 秒後再輪詢校正，失敗時表單不關並顯示伺服器訊息。節點頁的 `編輯` 只改 detail；節點頁下方可以留言，輸入 `@agent` 就會進 agent 的 inbox。留言會以你的名字（`kind: "human"`、author `you`）和 agent 的留言存在同一份資料裡，頁面每 3 秒輪詢看到最新內容。
   提醒：`@agent` 預設只留在板上，agent 下次回覆前用 `board_inbox` 才會讀到；設了通知對象（見下一條）之後，推播也只是「多叫醒一次」，`board_inbox` 仍是留言被讀到的正本。
 - **通知對象（@agent 推播）**：頁首（和 `重新整理`、`只看待處理`、`全部收合`、`字級` 同一排；看板頁、track 頁、節點頁都看得到）有一個 `通知對象：<session 標題>` 晶片，未設定時是 `通知對象：未設定`。點開可以選一個 session，或選 `不通知（只記錄留言）`（走 `POST /exp-board/notify-target`；送出成功後 header 立刻換成 server 回覆的新值，下一輪 3 秒輪詢再校正）。設好之後，**人在頁面上的留言**只要含 `@agent`，就會叫醒那個 session 一次；agent 自己寫的留言（`author: agent`）不推，同一個對象 10 秒內最多推一次。被冷卻跳過的留言仍是未讀，下次 `board_inbox` 會一起帶出來。推播是「叫醒一次」不是即時保證：目標 session 已封存／叫不回來／被佔用就推不到，晶片會出現紅字 `推播失敗`，hover 顯示錯誤原因；留言本身一定寫入，失敗不會讓留言消失、也不會讓那則留言的請求失敗。沒設通知對象就完全不推。目標 session 已不在清單時，面板仍會列出並標 `（已不在清單）`。
 - **十二個 agent 工具**，agent 自己呼叫，不需要你動手、也不需要你按批准（自訂工具不走權限詢問）：
@@ -104,8 +104,8 @@ Track 2: Dataset B (Scaling)
 
 ## 檔案
 
-- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、四個寫入 `POST`（node／detail／comment／notify-target）、十二個工具
-- `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢、新增卡片、detail 編輯、留言 composer
+- `index.js` — Host 端：資料檔讀寫、`GET /exp-board/state` 與 `GET /exp-board/asset`、七個寫入 `POST`（node／node/update／detail／comment／notify-target／image／image/remove）、十二個工具
+- `client.js` — 瀏覽器端：左側欄入口、整頁看板與輪詢、新增卡片、卡片欄位編輯、detail 編輯、留言 composer
 - `locale/{en,zh}.json` — 外掛在 Plugin Manager 的標題與說明
 - `docs/DETAIL.md` — 實作細節與邊界情況
 

@@ -26,6 +26,15 @@ window.__ModuleLoader__.load({
     /** Write route for a new card; provided by the Host half. */
     const NODE_ROUTE = '/exp-board/node';
 
+    /** Write route editing a card's own fields (#81); provided by the Host half. */
+    const NODE_UPDATE_ROUTE = '/exp-board/node/update';
+
+    /** A one-sentence summary stays at or under this many characters. */
+    const MAX_SUMMARY = 280;
+
+    /** The edit form's optimistic paint is re-read from the Host after this long. */
+    const NODE_UPDATE_REFRESH_MS = 2_000;
+
     /** Write route naming the session an `@agent` comment wakes (#39). */
     const NOTIFY_ROUTE = '/exp-board/notify-target';
 
@@ -267,6 +276,19 @@ window.__ModuleLoader__.load({
         post_comment: 'Comment',
         mention_agent: '@agent',
         edit_detail: 'Edit',
+        edit_fields: 'Edit fields',
+        edit_fields_in: 'Edit fields — {title}',
+        edit_title: 'Title',
+        edit_summary: 'Summary',
+        edit_next: 'Next step',
+        edit_status: 'Status',
+        edit_kind: 'Kind',
+        edit_kind_none: 'None',
+        edit_title_required: 'A card needs a title.',
+        edit_summary_count: '{n} / 280 characters',
+        edit_summary_over: '{n} / 280 — shorten the summary before saving.',
+        edit_failed: 'Could not save the card: {message}',
+        edit_hint: 'The server validates every field; id, dependencies, comments and images belong to their own controls.',
         save: 'Save',
         cancel: 'Cancel',
         comment_failed: 'Could not post the comment: {message}',
@@ -422,6 +444,19 @@ window.__ModuleLoader__.load({
         post_comment: '留言',
         mention_agent: '@agent',
         edit_detail: '編輯',
+        edit_fields: '編輯欄位',
+        edit_fields_in: '編輯欄位 — {title}',
+        edit_title: '標題',
+        edit_summary: '摘要',
+        edit_next: '下一步',
+        edit_status: '狀態',
+        edit_kind: '類型',
+        edit_kind_none: '無',
+        edit_title_required: '卡片不能沒有標題。',
+        edit_summary_count: '{n} / 280 字元',
+        edit_summary_over: '{n} / 280 — 請縮短摘要再儲存。',
+        edit_failed: '卡片儲存失敗：{message}',
+        edit_hint: '伺服器會再驗證每個欄位；id、相依、留言與圖片各自有對應的操作。',
         save: '儲存',
         cancel: '取消',
         comment_failed: '留言送出失敗：{message}',
@@ -2881,6 +2916,231 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The node page's field editor (#81): title, summary, next, status and kind,
+     * posted to `POST /exp-board/node/update`.
+     *
+     * The server route is the only authority. The form refuses the two drafts
+     * that are certainly invalid before sending (an empty title, a summary over
+     * 280 characters) and otherwise sends only the fields that differ from the
+     * card it opened on, so an untouched empty summary is never mistaken for a
+     * request to clear a required field. A successful save hands the stored node
+     * back to the page for the optimistic paint; a failed one keeps the form and
+     * the server's message on screen.
+     */
+    function NodeFieldEditor(props) {
+      const t = props.t;
+      const node = record(props.node) || {};
+      const nodeId = text(node.id);
+      const originalTitle = text(node.title);
+      const originalSummary = text(node.summary);
+      const originalNext = text(node.next);
+      const originalStatus = normalizeStatus(node.status);
+      const originalKind = kindOf(node);
+
+      const [titleDraft, setTitleDraft] = React.useState(originalTitle);
+      const [summaryDraft, setSummaryDraft] = React.useState(originalSummary);
+      const [nextDraft, setNextDraft] = React.useState(originalNext);
+      const [statusDraft, setStatusDraft] = React.useState(originalStatus);
+      const [kindDraft, setKindDraft] = React.useState(originalKind);
+      const [saving, setSaving] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [titleError, setTitleError] = React.useState('');
+
+      const summaryOver = summaryDraft.length > MAX_SUMMARY;
+      const changes = {};
+      if (titleDraft !== originalTitle) changes.title = titleDraft;
+      if (summaryDraft !== originalSummary) changes.summary = summaryDraft;
+      if (nextDraft !== originalNext) changes.next = nextDraft;
+      if (statusDraft !== originalStatus) changes.status = statusDraft;
+      if (kindDraft !== originalKind) changes.kind = kindDraft;
+      const dirty = Object.keys(changes).length > 0;
+
+      const inputStyle = {
+        font: 'inherit',
+        fontSize: fs('body'),
+        lineHeight: '20px',
+        padding: '4px 7px',
+        borderRadius: 6,
+        border: `1px solid ${T.border}`,
+        background: T.bg,
+        color: T.text,
+        width: '100%',
+        boxSizing: 'border-box',
+      };
+
+      const save = async () => {
+        if (saving || !nodeId) return;
+        if (titleDraft.trim() === '') {
+          setTitleError(t('edit_title_required'));
+          return;
+        }
+        setTitleError('');
+        if (summaryOver || !dirty) return;
+        setSaving(true);
+        setError('');
+        try {
+          const payload = await postJson(NODE_UPDATE_ROUTE, { node: nodeId, ...changes });
+          const updated = record(payload) && record(payload.node) ? payload.node : null;
+          if (!updated) throw new Error(t('error_generic'));
+          if (typeof props.onSaved === 'function') props.onSaved(updated);
+        } catch (fetchError) {
+          setError(text(fetchError && fetchError.message) || String(fetchError));
+        } finally {
+          setSaving(false);
+        }
+      };
+
+      const cancel = () => {
+        if (saving) return;
+        if (typeof props.onCancel === 'function') props.onCancel();
+      };
+
+      const field = (label, control) =>
+        h(
+          'label',
+          { style: { display: 'grid', gap: 4, fontSize: fs('meta'), color: T.text2, minWidth: 0 } },
+          h('span', { style: { fontWeight: 600 } }, label),
+          control,
+        );
+
+      const chip = (key, label, selected, onClick) =>
+        h(
+          'button',
+          {
+            key,
+            type: 'button',
+            'aria-pressed': selected ? 'true' : 'false',
+            onClick,
+            style: buttonStyle(selected),
+          },
+          label,
+        );
+
+      return h(
+        'section',
+        {
+          'data-node-edit-form': 'true',
+          onKeyDown: (event) => {
+            if (!event) return;
+            if (event.key === 'Escape') {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              cancel();
+              return;
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              if (typeof event.preventDefault === 'function') event.preventDefault();
+              void save();
+            }
+          },
+          style: {
+            display: 'grid',
+            gap: 8,
+            border: `1px solid ${T.border}`,
+            borderRadius: 8,
+            background: T.bg,
+            padding: '12px 14px',
+            marginBottom: 12,
+          },
+        },
+        field(
+          t('edit_title'),
+          h('input', {
+            type: 'text',
+            value: titleDraft,
+            maxLength: 160,
+            'aria-label': t('edit_title'),
+            onChange: (event) => {
+              setTitleDraft(text(event && event.target && event.target.value));
+              setTitleError('');
+            },
+            style: inputStyle,
+          }),
+        ),
+        titleError
+          ? h('div', { role: 'alert', style: { fontSize: fs('meta'), color: T.red } }, titleError)
+          : null,
+        field(
+          t('edit_summary'),
+          h('input', {
+            type: 'text',
+            value: summaryDraft,
+            'aria-label': t('edit_summary'),
+            onChange: (event) => setSummaryDraft(text(event && event.target && event.target.value)),
+            style: inputStyle,
+          }),
+        ),
+        h(
+          'div',
+          {
+            'data-summary-count': String(summaryDraft.length),
+            style: { fontSize: fs('meta'), color: summaryOver ? T.red : T.text3 },
+          },
+          tpl(t(summaryOver ? 'edit_summary_over' : 'edit_summary_count'), { n: summaryDraft.length }),
+        ),
+        field(
+          t('edit_next'),
+          h('input', {
+            type: 'text',
+            value: nextDraft,
+            'aria-label': t('edit_next'),
+            onChange: (event) => setNextDraft(text(event && event.target && event.target.value)),
+            style: inputStyle,
+          }),
+        ),
+        h(
+          'div',
+          {
+            role: 'group',
+            'aria-label': t('edit_status'),
+            style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+          },
+          h('span', { style: { fontSize: fs('meta'), color: T.text2, fontWeight: 600 } }, t('edit_status')),
+          STATUSES.map((id) =>
+            chip(`status-${id}`, statusWord(t, id), statusDraft === id, () => setStatusDraft(id)),
+          ),
+        ),
+        h(
+          'div',
+          {
+            role: 'group',
+            'aria-label': t('edit_kind'),
+            style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+          },
+          h('span', { style: { fontSize: fs('meta'), color: T.text2, fontWeight: 600 } }, t('edit_kind')),
+          [''].concat(KINDS).map((id) =>
+            chip(`kind-${id || 'none'}`, id === '' ? t('edit_kind_none') : kindLabel(t, id), kindDraft === id, () =>
+              setKindDraft(id),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 } },
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => void save(),
+              disabled: saving || !dirty,
+              style: actionButton('primary', saving || !dirty),
+              ...ACTION_FOCUS,
+            },
+            t('save'),
+          ),
+          h('button', { type: 'button', onClick: cancel, style: actionButton('secondary'), ...ACTION_FOCUS }, t('cancel')),
+        ),
+        h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('edit_hint')),
+        error
+          ? h(
+              'div',
+              { role: 'alert', style: { fontSize: fs('meta'), color: T.red } },
+              tpl(t('edit_failed'), { message: error }),
+            )
+          : null,
+      );
+    }
+
+    /**
      * The header every layer below the overview draws: the object's name, its own
      * actions, and one meta line whose slots always keep the same order — status
      * summary, count, age, staleness and, for a node, the track it belongs to.
@@ -2969,6 +3229,9 @@ window.__ModuleLoader__.load({
       const [localKind, setLocalKind] = React.useState('');
       const kindFilter = typeof props.kindFilter === 'string' ? props.kindFilter : localKind;
       const setKindFilter = typeof props.onKindFilter === 'function' ? props.onKindFilter : setLocalKind;
+      // The node page's field editor is page state, not board data: closing it
+      // or cancelling only throws the draft away (#81).
+      const [editingFields, setEditingFields] = React.useState(false);
       const firstLevel = isNode ? (rootEntry ? rootEntry.children : []) : forest;
       const presentKinds = KINDS.filter((kind) => firstLevel.some((entry) => kindOf(entry.node) === kind));
       const activeKind = presentKinds.indexOf(kindFilter) >= 0 ? kindFilter : '';
@@ -3147,6 +3410,7 @@ window.__ModuleLoader__.load({
       const subStepCount = rootEntry ? rootEntry.children.length : 0;
       const trackName = text(track.name) || trackId || t('untitled_track');
       const addCardLabel = tpl(t('add_card_in'), { name });
+      const editFieldsLabel = tpl(t('edit_fields_in'), { title: name });
 
       const meta = [];
       if (isNode) {
@@ -3374,7 +3638,23 @@ window.__ModuleLoader__.load({
           name,
           subtitle: goal ? `${t('goal')}: ${goal}` : '',
           actions: isNode
-            ? []
+            ? [
+                rootNodeId && !editingFields
+                  ? h(
+                      'button',
+                      {
+                        key: 'edit-fields',
+                        type: 'button',
+                        onClick: () => setEditingFields(true),
+                        title: editFieldsLabel,
+                        'aria-label': editFieldsLabel,
+                        style: actionButton('primary'),
+                        ...ACTION_FOCUS,
+                      },
+                      t('edit_fields'),
+                    )
+                  : null,
+              ].filter(Boolean)
             : [
                 h(
                   'button',
@@ -3392,6 +3672,18 @@ window.__ModuleLoader__.load({
               ],
           meta,
         }),
+        editingFields && isNode
+          ? h(NodeFieldEditor, {
+              key: `node-fields-${rootNodeId}`,
+              t,
+              node: rootNode,
+              onCancel: () => setEditingFields(false),
+              onSaved: (updated) => {
+                setEditingFields(false);
+                if (typeof props.onNodeSaved === 'function') props.onNodeSaved(updated);
+              },
+            })
+          : null,
         parentRow,
         confirmation
           ? h(
@@ -4812,7 +5104,17 @@ window.__ModuleLoader__.load({
       const [notifyError, setNotifyError] = React.useState('');
       const payloadRef = React.useRef(null);
       const loadRef = React.useRef(null);
+      const nodeRefreshTimer = React.useRef(0);
       const now = useNow(CLOCK_MS);
+
+      // A page that closes while an optimistic edit is waiting for its re-read
+      // must not keep the timer alive.
+      React.useEffect(
+        () => () => {
+          if (nodeRefreshTimer.current) clearTimeout(nodeRefreshTimer.current);
+        },
+        [],
+      );
 
       React.useEffect(() => {
         let disposed = false;
@@ -4981,6 +5283,50 @@ window.__ModuleLoader__.load({
       const refresh = React.useCallback(() => {
         if (loadRef.current) loadRef.current();
       }, []);
+
+      // #81 + #51: paint the stored node the route returned right away, then let
+      // the ordinary load path re-read the Host two seconds later. refresh()
+      // goes through that queue, so a poll already in flight absorbs this via
+      // `pendingRefresh` instead of racing it.
+      const applyNodeUpdate = React.useCallback(
+        (updated) => {
+          const next = record(updated);
+          const updatedId = next ? text(next.id) : '';
+          if (updatedId === '') return;
+          setPayload((current) => {
+            const currentBoard = boardOf(current);
+            if (!record(currentBoard)) return current;
+            let touched = false;
+            const nextTracks = list(currentBoard.tracks).map((track) => {
+              if (!record(track)) return track;
+              let hit = false;
+              const nextNodes = list(track.nodes).map((entry) => {
+                if (!record(entry) || text(entry.id) !== updatedId) return entry;
+                hit = true;
+                return { ...entry, ...next };
+              });
+              if (!hit) return track;
+              touched = true;
+              return { ...track, nodes: nextNodes };
+            });
+            if (!touched) return current;
+            return {
+              ...current,
+              board: {
+                ...currentBoard,
+                tracks: nextTracks,
+                updated_at: text(next.updated_at) || currentBoard.updated_at,
+              },
+            };
+          });
+          if (nodeRefreshTimer.current) clearTimeout(nodeRefreshTimer.current);
+          nodeRefreshTimer.current = setTimeout(() => {
+            nodeRefreshTimer.current = 0;
+            refresh();
+          }, NODE_UPDATE_REFRESH_MS);
+        },
+        [refresh],
+      );
       const toggleFilter = React.useCallback(() => setActionableOnly((value) => !value), []);
 
       const notifyTarget = record(board.notify_target);
@@ -5124,6 +5470,7 @@ window.__ModuleLoader__.load({
             onOpenNode: openNode,
             onOpenTrack: () => openTrack(text((layerObject.track && layerObject.track.id) || '')),
             onRefresh: refresh,
+            onNodeSaved: applyNodeUpdate,
           }),
         );
       } else {

@@ -1837,3 +1837,74 @@ dependency mini map (no card tree) and the node page has nested cards but **0** 
 its sub-step cards unconnected; after, both pages mount the same tree and every planned arrow is drawn
 (5/5, 2/2, 4/4), every nested card has a head over its top edge, and no element is wider than its box
 (the before capture still shows the old map card's clipped summary, `scrollWidth 222 > 210`).
+
+## v1.23: the node page edits title / summary / next / status / kind (#81) (2026-12-04)
+
+Until now the browser could write only a card's `detail` and its comments (plus create cards and
+images); `title`, `summary`, `next`, `status` and `kind` were tool-only, so a typo meant asking the agent
+or hand-editing `state.json` (which bypasses validation and the event log). One new write route and one
+node-page form close that gap. No state field is added and `board_update`'s tool interface is unchanged.
+
+**Route.** `POST /exp-board/node/update` (`NODE_UPDATE_ROUTE_PATH`), registered through the existing
+`createWriteHandler`, so it inherits the same admission gate, `405`/`403`/`415`/`413` answers, 64 KiB body
+cap and the synchronous read → validate → write block:
+
+| Item | Value |
+| --- | --- |
+| Body | `{ track?, node, title?, summary?, next?, status?, kind?, group?, parent? }`; at least one editable field must be present |
+| Allow-list | only those keys; `id`, `depends_on`, `comments`, `images`, `detail` and `events` are dropped by `routeInput` (detail keeps its own route) |
+| `200` | `{ ok:true, track:<track id>, node:<stored node>, changed:[…], updated_at, warnings:[] }`; `warnings` carries the duplicate-`active` text when one applies |
+| Error | the shared `{ ok:false, error:{ code, message } }` envelope; `400 invalid`, `404 not_found` (unknown node/track), plus the shared `403/405/413/415` |
+| `track` | optional redundant locator: if supplied it must name the node's own track, otherwise the write is refused instead of silently editing another track |
+
+**One validator, two callers.** `applyNodeFields(board, track, node, input, label, { fields })` is the new
+in-memory validation/apply path. `board_update` calls it for `status` / `summary` / `next` / `group`; the
+route calls it with the same four fields (label `board_update`) and then once more for `title` / `kind` /
+`parent` (label `board_edit`, which owns those validators). So a status/summary/next/group error is
+byte-identical to `board_update`, and a title/kind/parent error is byte-identical to `board_edit`; the same
+payload written through the route and through `board_update` leaves the same board (a test compares the
+serialized state with wall-clock fields normalised). Empty strings clear `kind`/`group`/`parent`, `next:""`
+empties the field, `summary:""` is refused exactly as `board_update` refuses it, and `parent` keeps the
+same-track / self / loop guards.
+
+**Event log.** A `status` change appends the same existing event `board_update` has always written
+(`{ at, node, track, from, to, summary }`). Other field changes only move `updated_at` and append nothing —
+that is what keeps the route's state exactly equal to the tool's, and what the existing
+`board_update summary-only appends no event` contract requires. `updated_at` moves on every successful
+write, including a no-op value that differs only in whitespace.
+
+**Client.** The node page header (`LayerView`) gets an `Edit fields` primary action next to the title, the
+same `actionButton('primary')` treatment as the detail `Edit`. It opens `NodeFieldEditor` under the header:
+title (`input`, 160 max), summary (single-line `input` with a live `n / 280` count that turns red above
+280), next (`input`), status (four chips) and kind (nine chips: the eight kinds plus `None`). `Save` uses
+the primary button style and is disabled until something changed; `Cancel` is secondary; Escape also
+cancels.
+
+- Only changed fields are posted (`{ node, …changes }`), so an untouched empty `summary` is never mistaken
+  for a request to clear it.
+- The client refuses an empty title and a summary over 280 before any request; the server stays the only
+  authority for every other rule, and its message is rendered in the form.
+- On success the route's stored node is merged into the local payload immediately (header, card tree and
+  status/kind chips repaint without waiting for a poll), and exactly one `refresh()` is scheduled
+  `2000 ms` later. It goes through the existing `pendingRefresh` load path (#51), so a poll already in
+  flight absorbs it instead of racing it.
+- On failure the form stays open, the server message is shown, and the card is not repainted as saved.
+- `id`, `depends_on`, `comments` and `images` are not editable here; they keep their own surfaces.
+
+**Tests.** `tests/host/route-node-update.test.js` (10 cases): every field in one write + one status event;
+route-vs-`board_update` state equality; no event on a non-status save; `id`/`depends_on`/`comments`/`images`/
+`detail`/`events` ignored; legal/illegal `status` and `kind` messages equal to the owning tools; 280/281
+`summary`; empty-title and same-track/acyclic `parent` refusals; empty update, unknown node and wrong
+`track` with no write; the shared `405/415/413/403` answers; a route write that lands after a tool write
+does not lose it. `tests/client/node-edit.test.js` (7 cases): form opens prefilled and Cancel writes
+nothing, empty title refused, 281 red and unsent, changed-fields-only POST with the optimistic header,
+exactly one 2 s refresh, status/kind chips in the body, failed save keeps the form and the server message.
+Full suite: `npm test` (Node v26.3.0) → **355 pass / 0 fail** (baseline 338).
+
+**Visual evidence.** `docs/evidence/node-edit-before.png` is `origin/main` `c203a87`; the other three are
+this change, same fixture (node `t1-2` "Tune schedule", track "Baseline"), same light theme and viewport
+(980×1000 CSS px, 2×), rendered from the real `client.js` through the committed stub React in headless
+Chrome. `node-edit-form-after.png` is the form open, `node-edit-status-after.png` after choosing
+Done + Sweep and typing the new title (Save now enabled), and `node-edit-saved-after.png` after Save:
+the header, card and History show Done / SWEEP / "Tune schedule v2" with the `Active → Done` event.
+The baseline has no field-editor entry at all; only the detail `Edit` exists.
