@@ -1858,7 +1858,9 @@ window.__ModuleLoader__.load({
             display: 'block',
             // Auto width already excludes the 12px indent, so a nested card
             // stays inside the parent's content box instead of overflowing.
-            width: '100%',
+            // A nested card is inset by `indent`, so a plain 100% would push its
+            // right edge that many pixels past the parent's content box. Subtract it.
+            width: indent > 0 ? `calc(100% - ${indent}px)` : '100%',
             maxWidth: px(LAYER_CARD_MAX_WIDTH),
             alignSelf: 'flex-start',
             minWidth: 0,
