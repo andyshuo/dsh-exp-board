@@ -2054,15 +2054,16 @@ covers the detail route (including a same-value no-op); `tests/host/event-trim.t
 at same-value writes and adds the edited-at-the-cap case; `tests/client/history-deleted.test.js` renders the edited
 row on the track and node pages and pins the new empty strings in both languages.
 
-`node --check index.js`, `node --check client.js`, `npm test` (Node v26.3.0, macOS arm64): **371 pass / 0 fail**
-(baseline `ac38c0a` 360). The changed/new cases first ran red against `ac38c0a` (18 failing of 100 in the five touched
-test files) and are green after the change. No new dependency; no live board file touched (every write went to the
-repo's `.scratch/`).
+`node --check index.js`, `node --check client.js`, `npm test` (Node v26.3.0, macOS arm64): **390 pass / 0 fail**
+(baseline `main` `b055be8` 379). The changed/new cases first ran red against `main` `b055be8` (18 failing of 101 in
+the five touched test files) and are green after the change. No new dependency; no live board file touched (every
+write went to the repo's `.scratch/`).
 
 **Visual evidence.** `docs/evidence/history-edited-track-{before,after}.png` (track page with one status and one
 `edited` event), `docs/evidence/history-empty-track-{before,after}.png` and
-`docs/evidence/history-empty-node-{before,after}.png` (the two empty-history strings). Baseline is `main` `ac38c0a`,
-the after shots are this branch; both revisions use the real `client.js` with React 18.3.1 UMD in headless Chrome,
+`docs/evidence/history-empty-node-{before,after}.png` (the two empty-history strings). Baseline is `main` `b055be8`,
+the after shots are this branch (merged with #97/#98/#99); both revisions use the real `client.js` with React 18.3.1
+UMD in headless Chrome,
 the same fixture board (track "Baseline", nodes `t1-1` done, `t1-2` active), a fixed clock
 (`2026-12-04T09:00:00Z`), light theme, 980 CSS px wide at 2×. The edited shot is 980×820, the node page 980×920. The
 before shot renders the edited row with a dwell time; the after shot drops it; the empty-history shots show the old
