@@ -501,6 +501,25 @@ summary/next/detail discipline, the blocked workflow, the "read before replying"
 `board_inbox`), the comment/@mention rules, and the error strings the tools actually throw. The skill is not
 part of the Host or Client module — it adds no runtime code.
 
+## Evidence rules
+
+Before/after captures live in `docs/evidence/` and are committed, so they are versioned bytes forever; the
+budget is part of the review, not just tidiness:
+
+- **Per file ≤ 200 KB, per PR ≤ 1 MB.** One behaviour gets at most one `-before` and one `-after` image; a
+  third capture of the same behaviour has to say in the PR description why the pair cannot carry the evidence.
+- **Width ≤ 1400 px.** Downscale with macOS's built-in `sips -Z 1400 in.png --out out.png`; it ships with
+  macOS, so it is not a new dependency.
+- **Experiment numbers only.** No local paths, tokens, account names, other people's repositories or unrelated
+  personal data in the image; retake or crop the region instead of blurring.
+- **`scripts/evidence-check.mjs` enforces the size budget**, not the other rules: it reads
+  `docs/evidence/*.png`, lists every file over the per-file limit with its size, and fails when the PNG total
+  is over 4 MB. Run `node scripts/evidence-check.mjs`; `--max-file <KB>` and `--max-total <KB>` override the
+  200 / 4096 defaults (1 KB = 1024 bytes). It only reads: it never creates, rewrites or deletes a file.
+- **The captures already in the repository are frozen.** The backlog that predates this rule is not deleted
+  or rewritten here, and no git history is rewritten; the rule constrains new files. `main` therefore still
+  fails the check until a separate cleanup change removes or re-encodes the old images.
+
 ## Known limits
 
 - One board per profile. Multiple projects share it; use tracks to separate experiment lines.
