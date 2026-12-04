@@ -89,6 +89,9 @@ window.__ModuleLoader__.load({
     /** localStorage key remembering the chosen text size. */
     const DENSITY_KEY = 'exp-board-density';
 
+    /** localStorage key prefix holding the newest comment this browser has read per node. */
+    const SEEN_KEY_PREFIX = 'exp-board-seen:';
+
     function readDensity() {
       let stored = '';
       try {
@@ -107,6 +110,44 @@ window.__ModuleLoader__.load({
         }
       } catch (error) {
         /* the board still works without persistence */
+      }
+    }
+
+    /** The newest ISO timestamp among a node's comments, or '' when it has none. */
+    function latestCommentAt(node) {
+      let latest = '';
+      list(node && node.comments).forEach((comment) => {
+        if (!record(comment)) return;
+        const at = text(comment.at);
+        if (at > latest) latest = at;
+      });
+      return latest;
+    }
+
+    /**
+     * The newest comment timestamp this browser has seen for `nodeId`:
+     * '' when nothing is stored yet (every comment is newer), null when
+     * storage cannot be read (every comment counts as read), otherwise the
+     * stored ISO-8601 string.
+     */
+    function readSeenAt(nodeId) {
+      try {
+        if (typeof localStorage === 'undefined' || !localStorage) return null;
+        const stored = localStorage.getItem(`${SEEN_KEY_PREFIX}${nodeId}`);
+        return stored === null || stored === undefined ? '' : text(stored);
+      } catch (error) {
+        return null;
+      }
+    }
+
+    /** Remember `at` as the newest comment read for `nodeId`; false when storage is unavailable. */
+    function writeSeenAt(nodeId, at) {
+      try {
+        if (typeof localStorage === 'undefined' || !localStorage || !nodeId || !at) return false;
+        localStorage.setItem(`${SEEN_KEY_PREFIX}${nodeId}`, at);
+        return true;
+      } catch (error) {
+        return false;
       }
     }
 
@@ -275,6 +316,7 @@ window.__ModuleLoader__.load({
         image_generic: 'Image',
         image_added_ago: 'added {age}',
         comments: 'Comments',
+        new_comments: '{n} new comments',
         no_comments: 'No comments yet — write one below to leave a note for the agent.',
         comment_placeholder: 'Write a comment; type @agent to ask the agent to look.',
         post_comment: 'Comment',
@@ -447,6 +489,7 @@ window.__ModuleLoader__.load({
         image_generic: '圖片',
         image_added_ago: '加入於 {age}',
         comments: '留言',
+        new_comments: '{n} 則新留言',
         no_comments: '還沒有留言 — 在下面寫一則，留話給 Agent。',
         comment_placeholder: '寫留言；輸入 @agent 讓 Agent 來看。',
         post_comment: '留言',
@@ -1449,6 +1492,63 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The comment marker on a node card (#83): a small dot plus the total
+     * comment count, so a card says "this node has notes" without opening it.
+     *
+     * No comments draws nothing at all. The dot is filled blue while the node
+     * carries comments newer than the last visit to its page, and stays a grey
+     * hollow ring otherwise; the count itself is always the total. The whole
+     * marker is one inline item in the card's existing meta row, so it never
+     * adds a line of its own. Seen state lives in this browser only.
+     */
+    function CommentBadge(props) {
+      const t = props.t;
+      const node = record(props.node) || {};
+      const comments = list(node.comments).filter(record);
+      if (comments.length === 0) return null;
+      const seen = readSeenAt(text(node.id));
+      const newCount =
+        seen === null ? 0 : comments.filter((comment) => text(comment.at) > seen).length;
+      const label = newCount > 0 ? tpl(t('new_comments'), { n: newCount }) : '';
+      return h(
+        'span',
+        {
+          'data-node-field': 'comments',
+          'data-comment-badge': text(node.id),
+          'data-comment-count': String(comments.length),
+          'data-comment-new': newCount > 0 ? String(newCount) : undefined,
+          'aria-label': label || undefined,
+          title: label || undefined,
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            marginLeft: 'auto',
+            fontSize: fs('meta'),
+            color: T.text3,
+            ...NUM,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          },
+        },
+        h('span', {
+          'aria-hidden': 'true',
+          style: {
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            boxSizing: 'border-box',
+            border: `1px solid ${newCount > 0 ? T.blue : T.text3}`,
+            background: newCount > 0 ? T.blue : 'transparent',
+            display: 'inline-block',
+            flexShrink: 0,
+          },
+        }),
+        String(comments.length),
+      );
+    }
+
+    /**
      * One node, rendered by one component at every level.
      *
      * The field set never changes with `depth`: the status marker and its word,
@@ -1615,6 +1715,7 @@ window.__ModuleLoader__.load({
                 nodeId,
               )
             : null,
+          h(CommentBadge, { key: 'comments', t, node }),
         ),
         interactive
           ? h(
@@ -3240,6 +3341,15 @@ window.__ModuleLoader__.load({
       // The node page's field editor is page state, not board data: closing it
       // or cancelling only throws the draft away (#81).
       const [editingFields, setEditingFields] = React.useState(false);
+      // #83: opening a node page marks its newest comment as read in this
+      // browser. The state bump repaints the cards in this same commit, so the
+      // root card's dot turns hollow now instead of on the next poll.
+      const [, setSeenVersion] = React.useState(0);
+      const nodeCommentAt = isNode && rootNode ? latestCommentAt(rootNode) : '';
+      React.useEffect(() => {
+        if (!isNode || !rootNodeId || nodeCommentAt === '') return;
+        if (writeSeenAt(rootNodeId, nodeCommentAt)) setSeenVersion((value) => value + 1);
+      }, [isNode, rootNodeId, nodeCommentAt]);
       const firstLevel = isNode ? (rootEntry ? rootEntry.children : []) : forest;
       const presentKinds = KINDS.filter((kind) => firstLevel.some((entry) => kindOf(entry.node) === kind));
       const activeKind = presentKinds.indexOf(kindFilter) >= 0 ? kindFilter : '';
