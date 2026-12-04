@@ -1925,7 +1925,6 @@ Done + Sweep and typing the new title (Save now enabled), and `node-edit-saved-a
 the header, card and History show Done / SWEEP / "Tune schedule v2" with the `Active → Done` event.
 The baseline has no field-editor entry at all; only the detail `Edit` exists.
 
-
 ## v1.24: delete a card or a track from the UI, with a real confirmation (#86) (2026-12-04)
 
 `board_delete` was tool-only, so a demo card or a mistyped track (`demo`, `probe`, `track22`) could only
