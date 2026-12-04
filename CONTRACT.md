@@ -1987,3 +1987,77 @@ measured boxes: the document is exactly 900 px wide with no horizontal overflow,
 `Delete card` 784–880 (8 px gap, 20 px right padding), and on the track page `+ Add a card` 657–747 and
 `Delete this track` 755–880. The #96 search box is not in `main` yet and belongs to the top control row,
 so it does not share this title/action row.
+
+## v1.25: search the whole board from the header (#77, 2026-12-04)
+
+**The rule this lands.** The board header carries one search box (`role="search"`, `client.js:6607` in
+`BoardPanel`) that filters the **whole polled payload**, not just the open track. Matching is a
+case-insensitive substring over `id`, `title`, `summary`, `next`, `detail`, `kind`, `node.group` and every
+comment `body` (`nodeMatchesQuery`, `client.js:1628`). It is client-only: no host change, no route, no
+data-model field, and the query is never written into `detail`, `summary` or the board file.
+
+**How a hit stays visible.** `searchBoard` (`client.js:1678`) builds one index per render: the matching
+ids, each track's hit count, and the ancestors of every hit. The overview renders only track cards with at
+least one hit and writes `N matches` on each (`TrackCard`, `client.js:2439`, via `data-search-matches`).
+`LayerView` (`client.js:3731`) narrows its tree to the hits plus the ancestor path and opens those cards,
+so a hit nested under a filtered parent is still reachable (the node page narrows the same way inside its
+own subtree). Every matching card gets `outline: 2px solid var(--dsw-static-blue-600, #2563eb)` in
+`NodeView` (`client.js:1766`) and carries `data-search-match="true"`; non-matching ancestors on the path
+keep `outline: none`. Above the cards one line states `「query」→ N 個節點` (`searchHitsLine`,
+`client.js:1720`). A query with no hits shows `No matches for “query”` (`searchEmptyState`,
+`client.js:1732`) instead of a blank board.
+
+**Keyboard, filters, and what does not change.** `Enter` opens the first hit in board order — track order,
+then a depth-first walk of that track's forest (`searchBoard.firstId`, from `nodeForest`) — as the node
+page; `Escape` clears the query and returns to the page the first keystroke left (`BoardPanel`'s
+`searchReturn` ref). The kind filter still narrows the layer's first tree level and the query narrows
+within that, so the two intersect; clearing the query leaves the kind choice untouched. The query is also
+independent of the status/"Actionable only" dimming.
+
+**Performance: no debounce.** The issue allows a 150 ms debounce only if a keystroke takes over 30 ms. On a
+generated **13-track / 97-node** board, a real headless Chrome run of 15 keystrokes measured **median
+2.4 ms, max 8.2 ms** per `input` event → React commit (`docs/evidence/search-report.json`, `perf`). The
+scan is one pass over the arrays the render already walks, so this build ships the **immediate scan, no
+debounce**.
+
+**Live query beside the other node-page surfaces.** The query is not cleared on entering edit
+mode: the `Edit fields` form (`NodeFieldEditor`) opens under an active query, a draft survives a query
+change (the form is not remounted), and Cancel leaves the query intact; the inline-image overlay
+(`ImageOverlay`, #92) still opens and closes with hits outlined behind it. Both are tested. The named
+empty state replaces only the **overview** body: a track or node page keeps its header, sections and open
+editors, and `LayerView` writes the empty result inside the page instead. A project heading or node-group
+frame folded before searching reopens while a query is live (and folds again once it is cleared), so a
+hit can never stay behind a fold.
+
+**Rebase note.** This section is numbered after #94's `v1.23` and #98's `v1.24`, so both of main's
+sections are kept; main also carries #97's comment badge and #99's 560 px card cap, and the header row in
+the captures now holds `Edit fields` + `Delete card` next to the search box.
+
+**Tests.** `tests/client/search.test.js` adds 14 cases: the `role="search"` landmark; `EP300` matching
+lowercase `ep300`; hits inside `detail` and inside a comment body; outline colour/count with a non-matching
+ancestor left plain; only hit-bearing tracks rendered with their `N matches`; track-page ancestor paths;
+node-page matching sub-steps; `Enter` → first hit node page and `Escape` → cleared + original page; the
+named empty state; kind ∩ query and the kind choice surviving the cleared query; the field editor under a
+live query (draft survives, Cancel keeps the query); the inline-image overlay under a live query; folds
+reopening around hits; and no fetch or payload write during typing. `node --test` → **393 pass / 0 fail**
+(`origin/main` `b055be8` = 379; 14 new). Red→green: dropping comment bodies from `nodeMatchesQuery` fails
+the comment case; dropping `keep` (ancestors) fails the nested-hit and ancestor-outline cases; filtering
+track cards without filtering the layer tree fails the track/node path cases; removing the empty-state
+branch fails the no-hit case; replacing the whole page with the global empty state fails the editor case;
+ignoring a folded group/project fails the fold case.
+
+**Visual evidence (900 px, 2×).** Fixture `search-fixture.json` (3 tracks, 10 nodes) rendered from
+`origin/main` `b055be8` and from this branch in real headless Chrome: `docs/evidence/search-board-{before,after}.png`
+(same expanded board, after types `ep300`: 2 track cards, `4 matches` / `2 matches`, 6 outlined cards,
+`“ep300” → 6 nodes`), `docs/evidence/search-track-{before,after}.png` (Vision track page, ancestor
+`Scaling plan` kept without an outline), `docs/evidence/search-node-{before,after}.png` (the ep300 node
+page keeping only the matching sub-step), `docs/evidence/search-node-edit-{before,after}.png` (the same
+node page with the field editor open; measured at exactly 900 CSS px in both captures: root `scrollWidth
+900 = clientWidth 900`, title fully visible at y 75–101 and x 20–774, `Edit fields` 690–776, #98's
+`Delete card` 784–880, and the #96 search box in the control row above at x 376–616, so the three do not
+compete for the title row) and `docs/evidence/search-empty-after.png` (the named empty state). #99's
+560 px card cap changes how wide the captured cards draw, not the search contract; the only inner
+`scrollWidth` overrun reported (542 vs 530 on one nested card) is byte-identical in the before and after
+captures, i.e. it comes from main and is not a search regression. `docs/evidence/search-report.json`
+records the measured hit sets, rendered track cards, outline colour, header layout, typing latency and
+zero console errors for every capture.
