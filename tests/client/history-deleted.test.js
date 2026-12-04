@@ -281,3 +281,95 @@ describe('deletion events in the status history', () => {
     }
   });
 });
+
+describe('edited events in the history', () => {
+  const edited = {
+    at: NOW,
+    node: 't1-1',
+    track: 'track1',
+    from: '',
+    to: '',
+    kind: 'edited',
+    fields: ['summary', 'title'],
+    summary: 'Edited: summary, title',
+  };
+  const status = {
+    at: '2026-12-02T13:40:00.000Z',
+    node: 't1-1',
+    track: 'track1',
+    from: 'todo',
+    to: 'done',
+    kind: 'status',
+    summary: 'done prep',
+  };
+  const oldest = {
+    at: '2026-12-02T13:30:00.000Z',
+    node: 't1-1',
+    track: 'track1',
+    from: 'active',
+    to: 'todo',
+    kind: 'status',
+    summary: 'back to todo',
+  };
+
+  test('the English row reads age · title · Edited: <fields> with no arrow and no dwell', async () => {
+    const board = await renderBoard(fixtureBoard([oldest, status, edited]));
+    try {
+      const page = openTrackPage(board);
+      const rows = historyRows(page);
+      assert.equal(rows.length, 3, 'the track page shows every event');
+      const text = textOf(rows[0]);
+      assert.match(text, /Prepare data/, `edited row names the node: ${text}`);
+      assert.match(text, /Edited: summary, title/, `edited row carries the summary: ${text}`);
+      assert.equal(text.includes('→'), false, `an edited row has no from → to: ${text}`);
+      assert.equal(text.includes('dwell'), false, `an edited row shows no dwell: ${text}`);
+
+      // The older status rows keep their transition and dwell.
+      assert.match(textOf(rows[1]), /Todo → Done/);
+      assert.match(textOf(rows[1]), /dwell 10m/);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the node page history renders the edited row too', async () => {
+    const board = await renderBoard(fixtureBoard([oldest, status, edited]));
+    try {
+      const page = openTrackPage(board);
+      const openNode = labelled(page, 'Open node page — Prepare data');
+      assert.equal(openNode.length, 1, 'the node link is on the track page');
+      const nodePage = board.click(openNode[0]);
+      const rows = historyRows(nodePage);
+      assert.equal(rows.length, 3);
+      assert.match(textOf(rows[0]), /Edited: summary, title/);
+      assert.equal(textOf(rows[0]).includes('→'), false);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('the empty-history strings describe history, not status changes only', async () => {
+    const board = await renderBoard(fixtureBoard([], [node('t1-1', 'Prepare data')]));
+    try {
+      const page = openTrackPage(board);
+      assert.match(textOf(page), /No history recorded in this track yet\./);
+      assert.equal(textOf(page).includes('No status changes'), false);
+
+      const openNode = labelled(page, 'Open node page — Prepare data');
+      assert.equal(openNode.length, 1, 'the node link is on the track page');
+      const nodePage = board.click(openNode[0]);
+      assert.match(textOf(nodePage), /No history recorded for this node yet\./);
+      assert.equal(textOf(nodePage).includes('No status changes'), false);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('both dictionaries carry the new empty-history strings', () => {
+    const { dicts } = loadClient();
+    assert.equal(dicts['exp-board'].en.history_empty_track, 'No history recorded in this track yet.');
+    assert.equal(dicts['exp-board'].en.history_empty_node, 'No history recorded for this node yet.');
+    assert.equal(dicts['exp-board'].zh.history_empty_track, '這條 track 尚無歷史紀錄。');
+    assert.equal(dicts['exp-board'].zh.history_empty_node, '這個節點尚無歷史紀錄。');
+  });
+});

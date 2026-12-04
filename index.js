@@ -392,7 +392,13 @@ function normalizeNode(raw, index) {
   return normalized;
 }
 
-/** One stored event, coerced to the canonical shape. `kind: 'image'` marks an attachment. */
+/**
+ * One stored event, coerced to the canonical shape. `kind: 'image'` marks an
+ * attachment and `kind: 'edited'` a content write, whose `fields` lists the
+ * stored node fields it really changed. An older file has neither, so a
+ * missing `fields` is an empty list — it is only written when non-empty, which
+ * keeps every pre-v1.24 event byte-identical.
+ */
 function normalizeEvent(raw) {
   const event = {
     at: text(raw.at),
@@ -403,6 +409,10 @@ function normalizeEvent(raw) {
     summary: text(raw.summary),
   };
   if (text(raw.kind) !== '') event.kind = text(raw.kind);
+  const fields = Array.isArray(raw.fields)
+    ? [...new Set(raw.fields.filter(field => typeof field === 'string' && field !== ''))].sort()
+    : [];
+  if (fields.length > 0) event.fields = fields;
   return event;
 }
 
@@ -1584,8 +1594,10 @@ function pushEvent(board, ...entries) {
  * entries. `dropped` is what `writeState` reports; a board that had already
  * lost events to the cap keeps the count in `board.events_total`. Only the six
  * tools that write board content print it — the surfaces that treat `events` as
- * read-only (comments, inbox marks, image detach, notify bookkeeping, the POST
- * routes) still store the updated total and leave the report to `board_view`.
+ * read-only (comments, inbox marks, image detach, notify bookkeeping) still store
+ * the updated total and leave the report to `board_view`. The POST write routes
+ * append status/edited events too, but a JSON route stays silent like the other
+ * non-tool writers.
  */
 function trimLine(dropped) {
   if (!Number.isInteger(dropped) || dropped <= 0) return '';
@@ -1844,7 +1856,9 @@ function appendViewNode(lines, node, depth, children, full) {
  * subset is ignored exactly like an unknown body key.
  *
  * A status change appends the same history event `board_update` has always
- * written (`from`/`to`/`summary`); other field changes only move `updated_at`.
+ * written (`from`/`to`/`summary`); the caller appends one `edited` event for
+ * the other fields that really changed (the returned `changed` list is its
+ * input, and it never includes `status`).
  * An update with no effective field returns `null` and mutates nothing, so each
  * caller can keep its own "needs at least one field" message.
  *
@@ -1942,17 +1956,19 @@ function applyNodeFields(board, track, node, input, label, options = {}) {
 /**
  * Validate `{ node, detail }` and replace the node's deep notes in memory. An
  * empty string clears the field. Shared by `board_update` and
- * `POST /exp-board/detail`; the caller owns the read and the write.
- * @returns {{ track: object, node: object }}
+ * `POST /exp-board/detail`; the caller owns the read, the write and the
+ * `edited` event for a real change (`changed` says whether one happened).
+ * @returns {{ track: object, node: object, changed: boolean }}
  */
 function setNodeDetail(board, input, label = 'board_update') {
   const nodeId = requireText(input, 'node', label, 120);
   const { track, node } = findNode(board, nodeId);
   const detail = parseDetail(input.detail, label);
+  const changed = detail !== (typeof node.detail === 'string' ? node.detail : '');
   if (detail === '') delete node.detail;
   else node.detail = detail;
   node.updated_at = nowIso();
-  return { track, node };
+  return { track, node, changed };
 }
 
 /** `board_update` — update status, summary and/or next step of one node. */
@@ -2006,13 +2022,19 @@ function boardUpdateTool() {
       const state = readBoardOrFail();
       const board = state.board;
       const { track, node } = findNode(board, nodeId);
+      const editedFields = [];
 
       // The route that the node page posts to shares this exact field path, so
       // both writers validate and record a status transition identically.
       if (status !== undefined || hasSummary || hasNext || hasGroup) {
-        applyNodeFields(board, track, node, input, label, { fields: ['status', 'summary', 'next', 'group'] });
+        const applied = applyNodeFields(board, track, node, input, label, {
+          fields: ['status', 'summary', 'next', 'group'],
+        });
+        if (applied !== null) editedFields.push(...applied.changed);
       }
-      if (hasDetail) setNodeDetail(board, input, label);
+      if (hasDetail) {
+        if (setNodeDetail(board, input, label).changed) editedFields.push('detail');
+      }
       if (hasAppend) {
         const addition = parseDetail(input.append_detail, label, 'append_detail');
         if (addition === '') throw new Error(`${label} "append_detail" needs at least one line of text.`);
@@ -2024,8 +2046,12 @@ function boardUpdateTool() {
           );
         }
         node.detail = merged;
+        editedFields.push('detail');
       }
       node.updated_at = nowIso();
+      // The status event (if any) was already appended by `applyNodeFields`;
+      // one `edited` event follows it for the content that really changed.
+      pushEditedEvent(board, track.id, node.id, editedFields, node.updated_at);
       const { dropped } = writeState(board);
 
       const lines = [nodeLine(node), `Track: ${track.name} — ${tallyText([track])}`];
@@ -2331,6 +2357,11 @@ function boardEditTool() {
       const moving = supplied(input, 'track');
       const destination = moving ? findTrack(board, requireText(input, 'track', label, 120)) : found.track;
       const notes = [];
+      // Stored aspects this write really changes; they become one `edited`
+      // event. `status` is board_update's, so it never appears here.
+      const edited = [];
+      const orderBefore = destination.nodes.map(entry => entry.id);
+      const depsBefore = JSON.stringify(Array.isArray(node.depends_on) ? node.depends_on : []);
 
       const parentSupplied = supplied(input, 'parent');
       const changingTrack = moving && destination !== found.track;
@@ -2349,29 +2380,47 @@ function boardEditTool() {
         if (currentParent !== '') parseNodeParent(currentParent, nodeId, destination, label);
       }
 
-      if (supplied(input, 'title')) node.title = requireText(input, 'title', label, MAX_TITLE);
+      if (supplied(input, 'title')) {
+        const title = requireText(input, 'title', label, MAX_TITLE);
+        if (title !== node.title) {
+          node.title = title;
+          edited.push('title');
+        }
+      }
 
       if (supplied(input, 'detail')) {
         const detail = parseDetail(input.detail, label);
-        if (detail === '') delete node.detail;
-        else node.detail = detail;
+        if (detail !== (typeof node.detail === 'string' ? node.detail : '')) {
+          edited.push('detail');
+          if (detail === '') delete node.detail;
+          else node.detail = detail;
+        }
       }
 
       if (supplied(input, 'group')) {
         const group = parseGroup(input.group, label);
-        if (group === '') delete node.group;
-        else node.group = group;
+        if (group !== (typeof node.group === 'string' ? node.group : '')) {
+          edited.push('group');
+          if (group === '') delete node.group;
+          else node.group = group;
+        }
       }
 
       if (supplied(input, 'kind')) {
         const kind = parseKind(input.kind, label);
-        if (kind === '') delete node.kind;
-        else node.kind = kind;
+        if (kind !== (typeof node.kind === 'string' ? node.kind : '')) {
+          edited.push('kind');
+          if (kind === '') delete node.kind;
+          else node.kind = kind;
+        }
       }
 
       if (parentSupplied) {
-        if (nextParent === '') delete node.parent;
-        else node.parent = nextParent;
+        if (nextParent !== storedParentId(node)) {
+          edited.push('parent');
+          if (nextParent === '') delete node.parent;
+          else node.parent = nextParent;
+        }
       }
 
       const beforeId = supplied(input, 'before') ? requireText(input, 'before', label, 120) : '';
@@ -2435,7 +2484,19 @@ function boardEditTool() {
         }
       }
       assertNewDependencyCycle(dependencyEdgesBefore, board);
+      if (JSON.stringify(Array.isArray(node.depends_on) ? node.depends_on : []) !== depsBefore) {
+        edited.push('depends_on');
+      }
+      if (
+        !changingTrack &&
+        reposition &&
+        destination.nodes.some((entry, index) => entry.id !== orderBefore[index])
+      ) {
+        edited.push('order');
+      }
+      if (changingTrack) edited.push('track');
       node.updated_at = nowIso();
+      pushEditedEvent(board, destination.id, node.id, edited, node.updated_at);
       const { dropped: eventsDropped } = writeState(board);
 
       const lines = [nodeLine(node), `Track: ${destination.name} — ${tallyText([destination])}`];
@@ -2588,6 +2649,44 @@ function boardInboxTool() {
       return { content: lines.join('\n') };
     },
   };
+}
+
+/**
+ * The stored node fields an `edited` event may name. `status` is deliberately
+ * absent: a status transition keeps its own `from` → `to` event, and an edited
+ * event never invents one.
+ */
+const EDITED_FIELDS = ['title', 'summary', 'next', 'detail', 'group', 'kind', 'parent', 'depends_on', 'track', 'order'];
+
+/**
+ * One lightweight history event recording which stored fields a content write
+ * really changed. It mirrors an image event's shape (`from`/`to` empty), and
+ * `fields` is whitelisted, deduplicated and sorted so the summary and tests are
+ * deterministic. Returns `null` when nothing changed (a no-op write).
+ */
+function editEvent(trackId, nodeId, fields, at = nowIso()) {
+  const listed = [
+    ...new Set((Array.isArray(fields) ? fields : []).filter(field => EDITED_FIELDS.includes(field))),
+  ].sort();
+  if (listed.length === 0) return null;
+  return {
+    at,
+    node: nodeId,
+    track: trackId,
+    from: '',
+    to: '',
+    // Same key order `normalizeEvent` writes, so a reload never reorders the
+    // stored bytes.
+    summary: `Edited: ${listed.join(', ')}`,
+    kind: 'edited',
+    fields: listed,
+  };
+}
+
+/** Append the `edited` event for a write that really changed `fields`. */
+function pushEditedEvent(board, trackId, nodeId, fields, at = nowIso()) {
+  const event = editEvent(trackId, nodeId, fields, at);
+  if (event !== null) pushEvent(board, event);
 }
 
 /** One history event recording that a node was deleted. */
@@ -3302,7 +3401,8 @@ function nodeRouteMutation(board, input) {
 
 /** `POST /exp-board/detail` -> `{ ok:true, node }`, board_update's detail replacement. */
 function detailRouteMutation(board, input) {
-  const { node } = setNodeDetail(board, input, 'board_update');
+  const { track, node, changed } = setNodeDetail(board, input, 'board_update');
+  if (changed) pushEditedEvent(board, track.id, node.id, ['detail'], node.updated_at);
   return { node };
 }
 
@@ -3342,6 +3442,9 @@ function nodeUpdateRouteMutation(board, input) {
   }
   const changedFields = [...(applied === null ? [] : applied.changed), ...(edited === null ? [] : edited.changed)];
   const changed = NODE_UPDATE_KEYS.filter(key => changedFields.includes(key));
+  // Both `applyNodeFields` calls belong to one browser write, so they collapse
+  // into one `edited` event; `status` keeps its own event.
+  pushEditedEvent(board, track.id, node.id, changed.filter(field => field !== 'status'), node.updated_at);
   const warning = duplicateActiveWarning(track, node);
   return {
     track: track.id,

@@ -34,7 +34,7 @@ user-invocable: true
 - `kind`（選填，**content kind**）：`setup` | `run` | `sweep` | `eval` | `comparison` | `incident` | `decision` | `deliverable`。它回答「這張卡回答什麼問題」，和「現在卡在哪」的 `status` 正交——同一個 `sweep` 可以是 `done`、`active` 或 `blocked`。舊板沒有 `kind` 就是沒有，工具照常讀寫；不要為了一致性回頭改歷史卡。
 - **id 由工具自動指派並在輸出第一行回傳**（`track1` → `t1-1`，第二個 → `t1-2`；track 回 `Created track4 — …`）。一般不要自己傳 `id`；建立後 id 不可改。
 - **刪掉之後 id 會被重用**：刪了 `track4` 再建一條新線，新線也叫 `track4`。所以 `detail` 裡若要引用 id，最好一起寫 track 名稱。
-- 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`／`events_total`（狀態事件與事件總數，`board_view` 只在被裁過時多印一行），你不需要碰它們。
+- 資料檔裡另有 `version`、看板 `title`、`comment_seq`（留言 id 的全域序號）、`events[]`／`events_total`（事件與事件總數：狀態變更、掛圖、刪除，以及 `kind: "edited"` 的內容編輯；`board_view` 只在被裁過時多印一行），你不需要碰它們。
 
 ## 工具（十個文字工具 + 兩個圖片工具）
 
@@ -331,8 +331,8 @@ board_add_node { track: "track1", title: "Compare & Report",   depends_on: ["t1-
 - 你想確認寫進去了：`board_view { full: true }` 會多印 `kind:`、`group`、`depends_on`、`images`、`comments` 與完整 `detail`。格式是**有才印**：`detail` 每行前綴 `  | `、
   依賴一行 `  depends_on: t1-2`、kind 一行 `  kind: sweep`（在 `depends_on` 之後）、留言一行 `  comments: 3 (1 unread)`；都沒有就什麼都不多印（整張板都沒有的話輸出會和精簡版一模一樣，不代表壞掉）。
   精簡版標題列在有未讀提及時會多一段 ` · N unread mention(s)`（有指定 `track` 時只算那條線）。子步驟會逐層縮排在父節點下面（每層多 2 個空白）、有子節點的行尾是 ` (N sub-steps)`，所以**讀取時不要假設同一層**。最直接還是 `read ~/.dsh/experiment-board/state.json`（唯讀）。
-- **狀態歷史（events）沒有工具能讀**：`board_view` 只印一行摘要，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。刪除節點後，該節點舊的事件會被清掉，但會留下一筆 `{ to: "deleted", kind: "removed", summary: "Deleted: <title>" }` 的刪除事件；cascade 刪整條 track 時每個節點各一筆，所以歷史分得出「被刪掉」與「從來沒存在過」。
-- **歷史只留最新 200 筆，而且會講**：一旦超過，寫入工具多一行 `Trimmed: N oldest events (history keeps the newest 200)`，`board_view` 標題下多一行 `History: 200 of 243 events (43 oldest trimmed)`，GUI 歷史區塊底部是「看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉」。看到這行就代表**更早的狀態變化已經不在了**；回答「這張卡什麼時候變紅的」之前不要假設查得到，改從 `detail`／留言找線索。
+- **歷史（events）沒有工具能讀**：`board_view` 只印一行摘要，要嘛看 GUI 的 track 頁／節點頁，要嘛 `read` 那份 JSON（唯讀，不要改）。刪除節點後，該節點舊的事件會被清掉，但會留下一筆 `{ to: "deleted", kind: "removed", summary: "Deleted: <title>" }` 的刪除事件；cascade 刪整條 track 時每個節點各一筆，所以歷史分得出「被刪掉」與「從來沒存在過」。改 `title`／`summary`／`next`／`detail`／`group`／`kind`／`parent`／`depends_on`／跨 track 搬移／同一 track 換位且值真的變了，會留一筆 `{ kind: "edited", from: "", to: "", fields: [...], summary: "Edited: <fields>" }` 的編輯事件；同值 no-op 不寫。status 變更仍是原本的 `from` → `to` 事件。
+- **歷史只留最新 200 筆，而且會講**：一旦超過，寫入工具多一行 `Trimmed: N oldest events (history keeps the newest 200)`，`board_view` 標題下多一行 `History: 200 of 243 events (43 oldest trimmed)`，GUI 歷史區塊底部是「看板事件紀錄：保留 200 / 243 筆 · 最舊 43 筆已裁掉」。看到這行就代表**更早的事件已經不在了**；回答「這張卡什麼時候變紅的」之前不要假設查得到，改從 `detail`／留言找線索。
 - 寫入類工具的回傳長相（照這個確認成功，不用另外查）：
   - `board_add_track` → `Created track4 — <name>` ＋ `Board: … nodes (…)`
   - `board_add_node` → 該節點一行 `- status  id [kind] Title — summary → next`（沒有 kind 時 `[kind]` 不會出現）＋ **全板**統計 `Board: N nodes (…)`

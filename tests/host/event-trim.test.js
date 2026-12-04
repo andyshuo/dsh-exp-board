@@ -62,8 +62,8 @@ test('adding the 201st event drops exactly the oldest one and says so', async t 
 test('a board at exactly 200 events writes without a trim line and keeps its events', async t => {
   const box = setup(t, 200);
 
-  // A summary-only update appends no event, so nothing is trimmed.
-  const result = await box.call('board_update', { node: 't1-2', summary: 'still at the cap' });
+  // A same-value update appends no event, so nothing is trimmed.
+  const result = await box.call('board_update', { node: 't1-2', summary: 'val 0.42' });
   assert.doesNotMatch(result.content, /Trimmed/);
 
   const board = readBoard(box.stateFile);
@@ -86,7 +86,7 @@ function withoutTimestamps(board) {
 
 test('an under-cap save serializes the whole state, with events_total as the only additive key', async t => {
   const box = setup(t, 200);
-  await box.call('board_update', { node: 't1-2', summary: 'still at the cap' });
+  await box.call('board_update', { node: 't1-2', summary: 'val 0.42' });
   const first = readBoard(box.stateFile);
 
   // Exactly the old file shape plus `events_total` — nothing else moved.
@@ -104,7 +104,7 @@ test('an under-cap save serializes the whole state, with events_total as the onl
   // A second no-op save writes the same whole file (timestamps aside), so the
   // serialization is stable and the only thing it adds to an under-cap board is
   // that one key.
-  await box.call('board_update', { node: 't1-2', summary: 'still at the cap' });
+  await box.call('board_update', { node: 't1-2', summary: 'val 0.42' });
   const second = readBoard(box.stateFile);
   assert.deepEqual(withoutTimestamps(second), withoutTimestamps(first));
   assert.deepEqual(second.events, first.events);
@@ -121,7 +121,8 @@ test('a board under the cap never prints a trim line', async t => {
     (await box.call('board_edit', { target: 'node', node: 't1-1', title: 'Prep' })).content,
   ];
   for (const content of lines) assert.doesNotMatch(content, /Trimmed/);
-  assert.equal(readBoard(box.stateFile).events_total, 6);
+  // 5 seeded + one status event + one edited event (the node rename).
+  assert.equal(readBoard(box.stateFile).events_total, 7);
 });
 
 test('a hand-edited over-long log is trimmed loudly on the next write', async t => {
@@ -147,8 +148,8 @@ test('the state file carries events_total = every event ever accepted', async t 
   assert.equal(readBoard(box.stateFile).events_total, 201);
 
   // A write that appends no event leaves the count alone.
-  await box.call('board_update', { node: 't1-2', summary: 'no new event' });
-  await box.call('board_edit', { target: 'board', title: 'No event' });
+  await box.call('board_update', { node: 't1-2', summary: 'val 0.42' });
+  await box.call('board_edit', { target: 'board', title: 'Research Tracks' });
   assert.equal(readBoard(box.stateFile).events_total, 201);
 
   await box.call('board_update', { node: 't1-1', status: 'active' });
@@ -197,6 +198,27 @@ test('board_view reports the trim after a real write, not just a seeded total', 
   await box.call('board_update', { node: 't1-2', status: 'blocked' });
   const view = (await box.call('board_view', {})).content;
   assert.match(view, /^History: 200 of 201 events \(1 oldest trimmed\)$/m);
+});
+
+test('an edited event counts against the 200-event cap like any other', async t => {
+  // 199 kept + one edited event fills the window without trimming.
+  const under = setup(t, 199);
+  const filled = await under.call('board_update', { node: 't1-2', summary: 'cap check' });
+  assert.doesNotMatch(filled.content, /Trimmed/);
+  let board = readBoard(under.stateFile);
+  assert.equal(board.events.length, 200);
+  assert.equal(board.events.at(-1).kind, 'edited');
+  assert.equal(board.events_total, 200);
+
+  // One more edited event pushes the oldest out and says so.
+  const full = setup(t, 200);
+  const trimmed = await full.call('board_update', { node: 't1-2', summary: 'cap check' });
+  assert.match(trimmed.content, /^Trimmed: 1 oldest event \(history keeps the newest 200\)$/m);
+  board = readBoard(full.stateFile);
+  assert.equal(board.events.length, 200);
+  assert.equal(board.events[0].summary, 'event 1');
+  assert.equal(board.events.at(-1).kind, 'edited');
+  assert.equal(board.events_total, 201);
 });
 
 /* -------------------------------------------------------------------------- */
