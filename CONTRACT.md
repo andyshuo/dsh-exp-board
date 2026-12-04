@@ -1760,3 +1760,80 @@ the track map nests the six-level chain inside the root at a 400px column with t
 and the node page nests all six levels at 900px with the detail block (link, inline code, fenced block)
 still below. The after captures show every expanded toggle as `▾` on the sunken fill and collapsed ones as
 `▸` on white. `docs/evidence/node-view-nested-after.png` crops depths 2–6 of that node page.
+
+## v1.22: only the overview may look different — one recursive layer (#90, 2026-12-04)
+
+**The rule this lands.** Level 0 (the board overview) is the only page allowed its own layout. Every
+page below it is now the *same* page: one header (breadcrumb + you-are-here), one card tree, one arrow
+layer. A track page and a node page differ in exactly two things — what the header says and which node
+or forest is the tree root. `object.kind` is the only input to those two decisions.
+
+**What replaced what.** `TrackGraph` (the dependency mini map with its own `-mini-*` tiles, rows, fold
+chunks and bus geometry), `TrackPage` (mini map + `NodeRow` list + `SUB-STEPS` block) and `NodePage`
+(nested cards with no arrows) are gone. In their place: `LayerView` (`client.js:2952`) renders the
+header (`LayerHeader`, `:2890`) and one card tree, `NodeSections` (`:3791`) fills the object's own
+sections, `SectionCard` (`:2832`) draws each of them as a card. `BoardPanel` has one branch for both
+pages (`client.js:5103`), so there is no `NodePage(`/`TrackPage(` call and no `depth === 2` layout choice
+left in the client; the grep test below pins that.
+
+**The tree.** A track root draws every forest root of that track; a node root draws that node. Below the
+roots it is `NodeView` all the way down (`client.js:1422`): depth only changes the background tier,
+padding, radius and 12 px indent, never the fields. Roots open one level on arrival (what the node page
+always did) and the rest of the chain is one click away, so a deep track does not unroll whole. The
+layer owns that expansion state (`isExpanded` / `onToggleExpanded`), which is what lets it count the
+visible cards and their edges; `NodeView` keeps its own state everywhere else (board cards, peek).
+
+**The kind filter.** One rule for both pages: it lists the kinds present at the object's first tree level
+(a track's forest roots, or a node's direct sub-steps) and narrows only that level — a matching card
+keeps its whole subtree. So a chip can never empty the page, and the choice still survives the trip
+between a track page and a node page.
+
+**Arrows, reused not rewritten.** The single implementation stays `useEdgePaths` (`client.js:1076`) +
+`EdgeLayer` (`:1207`) with `EDGE_WIDTH = 2` (`:65`) and the `EDGE_COLOR` source-status table (`:1200`);
+the head is the same filled 9 px triangle and `dimmed` still follows the "Actionable only" filter. What
+changed is the route per pair: a pair is `[fromId, toId, sourceKey?, route?]`, so one measuring pass can
+draw all three geometries.
+
+| route | geometry | used for |
+| --- | --- | --- |
+| `nested` | `edgeGeometryNested` (`:984`) | parent card → sub-step card. The child is *inside* the parent, so the parent's bottom edge is below the child; the arrow leaves the parent's foot row, runs down the parent's left gutter (past earlier siblings) and ends in a head over the child's top edge. |
+| `down` | `busLanes` + `edgeGeometryBus` (`:942`, `:1026`), or `edgeGeometryVertical` (`:922`) for the ordinary 20 px stack gap | two stacked cards, e.g. a root and the next root it depends on. |
+| `back` | `edgeGeometryBack` (`:1002`) | a dependency whose target sits above the source: up the free left margin, head into the target's left edge. |
+
+The source element is the card itself, except `nested`, which measures the parent's foot row
+(`foot:<id>`) so the line starts under the parent's own content instead of inside its children. Pairs come
+from the same walk that renders the cards, so a collapsed subtree contributes no arrow, and a page with
+nothing to connect mounts no `svg` at all. `data-layer-nodes`, `data-layer-edges`, `data-layer-edge-sources`
+and `data-layer-pairs` expose the plan; `data-edge-count` / `data-edge-expected` on the svg compare what
+was measured with what was planned (the stub renderer has no DOM and reports 0 measured, so the browser
+capture is what proves the drawn count).
+
+**No clipped page text (#73).** Every card in the layer is rendered with `wrap: true`, so the title and
+summary use `pre-wrap` + `overflow-wrap: anywhere`; only the short mono id keeps its single line. The
+node object's sections became `SectionCard`s (`data-section`: detail / comments / next / relations /
+history) with `minWidth: 0`, a `T.sunken` surface, `1px` border, radius 8 and the same indent; the detail
+block inside its card still has no frame of its own (#23). The track root's history is the same section
+card, so both pages draw their sections the same way.
+
+**Tests.** `node --check client.js` → 0. `node --test` on Node v26.3.0 → **338 pass / 0 fail** (main was
+333). Two cases from the removed mini map (`track map folding`) are gone with the component; seven new cases
+in `one recursive layer: every page below the overview` plus a rewritten track/node render case, a
+rewritten six-level case and the updated kind-filter/trip cases replace them:
+one card tree on both pages with identical class/text/field/font sequences for the same object; both pages
+mount the arrow layer with one arrow per visible parent + `depends_on` pair (5/5 on the track page, 2/2 and
+then 4/4 on a node page); an arrow at every depth including a third-level card, and none when a node has
+nothing to connect; no `nowrap` + `ellipsis` inside the layer; every node section is a card while the
+detail body inside one stays unframed; an empty track renders the header and no tree box; and a source grep
+asserting no `TrackPage`/`NodePage`/`TrackGraph`
+and no `depth === 2|3` / `level === 2|3` layout branch survives. Red→green: giving the node page its own
+layout back fails the cross-layer equality case; dropping the parent pairs from the plan fails the 5/5
+arrow case; rendering page-level text with `nowrap` fails the clip case; reintroducing `depth === 2` in the
+client fails the grep case. All restored to green.
+
+**Visual evidence (900 px).** `docs/evidence/layer-{track,node,nested}-{before,after}.png` plus
+`docs/evidence/layer-edge-report.json`, which records the same fixture rendered from `origin/main`
+`9aa5c91` and from this branch in real headless Chrome at 900 CSS px (2×): before, the track page is the
+dependency mini map (no card tree) and the node page has nested cards but **0** arrow heads, with both of
+its sub-step cards unconnected; after, both pages mount the same tree and every planned arrow is drawn
+(5/5, 2/2, 4/4), every nested card has a head over its top edge, and no element is wider than its box
+(the before capture still shows the old map card's clipped summary, `scrollWidth 222 > 210`).

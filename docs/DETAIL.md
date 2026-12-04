@@ -347,14 +347,17 @@ mutation paths, and a hand-edited file is normalized on read.
   clicking a node pill expands it in place (see above), and the expanded pill's own `Open node page` link
   opens the node page. If the open track/node disappears after a poll, the view falls back one level
   (node → track → board), and a refresh of the GUI always returns to the board page.
-- Track page: goal, status tallies, node count and `updated` age; one row per node (status pill, id, title,
-  one-line summary, next step, update age, a `detail` badge, depends-on ids), then that track's status
-  history from `events` (newest first, at most 30 entries). A deletion event (`to: 'deleted'`) is shown as
-  `Done → 已刪除` (`Deleted` in English), never as a move back into Todo.
+- Track page and node page are one page (`LayerView`, #90): the same header, the same card tree, the same
+  arrow layer; only the header words and the tree root differ. A track's header carries the goal, the
+  status tally, the node count and the `updated` age; a node's carries its status, kind and sub-step count.
+  Below the tree, each object's own sections are `SectionCard`s: a track has its status history from
+  `events` (newest first, at most 30 entries), a node has detail, comments, next step, relations and its
+  own history. A deletion event (`to: 'deleted'`) is shown as `Done → 已刪除` (`Deleted` in English), never
+  as a move back into Todo.
 - **Create a card (track page, v1.18)**: the track page header carries a `+ 新增卡片` button
   (`+ ${t('add_card')}`, localized `aria-label` `add_card_in` with the visible text first and the track
   name after, `aria-expanded`) that opens
-  `AddCardForm` above the node graph. Its first line is always `Track: <name>`; it has a required title
+  `AddCardForm` above the card tree. Its first line is always `Track: <name>`; it has a required title
   (`maxLength` 160), a status select (default `todo`), and an optional summary (`maxLength` 280). `Enter` submits,
   `Esc`/Cancel closes, and the submit button is disabled while the title is blank or the POST is in flight. It
   `POST`s `/exp-board/node` with `{ track, title, status }` plus `summary` only when non-empty (the host rejects
@@ -386,7 +389,9 @@ mutation paths, and a hand-edited file is normalized on read.
   button that inserts the token at the current selection, and a submit button disabled while blank or posting.
   `Cmd/Ctrl+Enter` posts; success clears the draft and refreshes, failure is shown inline via `comment_failed`.
   The route receives only `{ node, body }`, so the comment is stored as `kind:"human"`, author `you`.
-- Node page: status/id/created/updated meta, summary, a Detail block rendering `detail` as unframed page text
+- Node sections (#90): the object's meta (status, kind, sub-step count, created/updated, track link) sits in
+  the layer header and its summary, id and title in the card; below the tree, one Detail card renders `detail` as
+  unframed text
   with `white-space: pre-wrap` (a ``` fence becomes a bordered `<pre><code>` block, paired backticks become
   inline `<code>`, a header + `|---|` delimiter + pipe rows block becomes a `<table>` with `<th>`/`<td>`, and
   `[label](https://…)` plus bare `http(s)://…` text become blue underlined links — `target="_blank"` with
@@ -414,15 +419,31 @@ dots with a token fallback. Every string goes through the `exp-board` locale nam
 
 A track with more than two nodes opens **focused**: `TrackCard` picks the last `done` node in array order and the current one (`active`, else the first `todo`), and renders just those two tiles under a `focus_hint` label ("Latest done → current work") with the usual measured cable between them; a `show_all_nodes` button switches that card to the full DAG and a `focus_only` button switches it back. Tracks with ≤2 nodes, grouped tracks (`group` frames) and tracks with nothing to focus on render exactly as before. The show-all flag is per card (`useState`) and is part of the edge signature, so cables are re-measured when the card changes depth.
 
-### Track page dependency map
+### One recursive layer below the overview (#90)
 
-The track page renders `TrackGraph` (`client.js`, `function TrackGraph`) directly under the header: a read-only DAG of that track. Tiles are `-mini-node` cards (240 px wide, status colour on the left border, `role="button"`, `aria-label` = `open_node`): the title (2-line clamp, 15 px/600), then a meta row with the mono id, the status word in the status colour and the updated age.
+The board overview is the only page with a layout of its own. Every page below it — a track root and a
+node root alike — is `LayerView`:
 
-The map is **stacked, not sideways**: `graph.columns` become rows top-to-bottom (`-mini-flow` = `flex-direction: column`, `rowGap: MINI_ROW_GAP` = 68 px, one `-mini-row` per level with `gap: MINI_COLUMN_GAP` = 30 px), each row a `flex-wrap` strip. A 14-node chain becomes 14 stacked rows and a wide branch wraps inside the page width — no horizontal scrolling, which was the user's complaint ("你這一條還要我滾").
+- **Header** (`LayerHeader`): the object's name, its own actions (a track's `+ 新增卡片`, nothing on a
+  node), then one meta line in a fixed slot order — status summary (a track's tally `Legend`, a node's
+  status word + kind), count, created/updated ages, the stale chip, and the track link for a node.
+- **Card tree**: `NodeView` from the roots down, `wrap: true` everywhere so no page-level text is clamped.
+  A track starts from its forest roots, a node from itself; roots open one level on arrival.
+- **Arrow layer**: one `useEdgePaths` + `EdgeLayer` pass draws every visible relation at every depth —
+  one arrow per parent → sub-step (`edgeGeometryNested`, down the parent's left gutter into the child's
+  top edge, measured from the parent's foot row) and one per `depends_on` between two visible cards
+  (`edgeGeometryBus` / `edgeGeometryVertical` when the dependency is above, `edgeGeometryBack` up the left
+  margin when it is below). Style is unchanged: 2 px, source node's status colour, filled 9 px head,
+  0.32 opacity when the filter dims the board. No relations, no `svg`.
+- **Sections**: the object's own content as `SectionCard`s (detail, comments, next, relations, history for
+  a node; history for a track), each on the sunken layer with a border, radius 8 and one step of indent.
+  The detail body inside its card stays unframed (#23).
 
-The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` groups the edges by source level (same `Math.round(rect.bottom)`), gives every distinct source of that level its own bus height inside the gap (`top + span*(lane+1)/(laneCount+1)`) and hands the geometry to `edgeGeometryBus()`, which draws down out of the source, along that bus with two 6 px rounded corners (`Q`), then straight down into the target's top edge. A fan-out therefore reads as one clean comb instead of one thick line, and two sources never share a bus. Aligned pairs (same centre x) collapse to a single straight drop. A pair that skips a level falls back to `edgeGeometryVertical()` (the old bezier), because a bus would run across the cards of the level in between. Both variants finish with the same filled head: `M x tip L x-5.5 tip-9 L x+5.5 tip-9 Z`, tip 2 px above the target card. Clicking or pressing Enter/Space on a tile opens that node's page.
-
-**The map replaces the node list.** When a track has more than one node the page shows only the map plus a one-line hint (`map_hint`: click a card for its full text or open its detail page); the old per-row summary/next/Depends list is gone, because everything it showed lives on the node page and the summary lives on the card. A single-node track still renders one ordinary row (there is no graph to draw), and an empty track keeps the `empty_track` line.
+The kind filter has one rule: it lists the kinds present at the object's first tree level and narrows
+only that level, so a matching card keeps its whole subtree. The expansion state lives in the layer, which
+is what lets it count visible cards and their pairs; `data-layer-nodes` / `data-layer-edges` /
+`data-layer-edge-sources` expose that plan and `data-edge-count` / `data-edge-expected` compare it with the
+measured paths.
 
 ## Client contract tests
 
@@ -442,8 +463,9 @@ The cable between two levels is **orthogonal, not a flat bezier**: `busLanes()` 
 - The render checks protect: one `TrackCard` per track; the board's focus rule (a track with more than
   two ungrouped nodes shows only the last `done` plus the current node, with a `show_all_nodes` control
   that reveals every tile and a `focus_only` control that returns); a two-node track stays unfocused; the
-  track page renders the per-track dependency map and the node page renders the detail block, next step
-  and dependency lists; empty and all-`todo` fixtures render without throwing.
+  track page and the node page render one card tree with the same class/text/field/font sequences, both
+  mount the arrow layer with one path per visible relation, every node section is a section card, and no
+  page-level text is clamped; empty and all-`todo` fixtures render without throwing.
 - Locale parity covers both layers: `locale/en.json` and `locale/zh.json` must flatten to identical key
   sets, and the in-module `DICT` handed to `locale.register` must keep identical `en` / `zh` keys.
 - `detail-links.test.js` pins inline link rendering: a markdown link becomes an anchor with the label as its

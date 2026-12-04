@@ -1,0 +1,205 @@
+{
+  "ticket": "#90 \u2014 one recursive layer, track page == node page",
+  "method": "committed client.js rendered in headless Chrome (real DOM, real getBoundingClientRect) at 900 CSS px wide, deviceScaleFactor 2; the same synthetic fixture for both builds; each capture is the page region fitted to its own height",
+  "viewport": {
+    "width": 900,
+    "deviceScaleFactor": 2
+  },
+  "fixture": "one track (7 nodes: a four-level chain, a blocked sibling, a deliverable) plus a dependency from a second track; detail with a pipe table and a fence",
+  "builds": {
+    "before": {
+      "commit": "9aa5c911406d86aed0add27cf70993f992a88d2b (origin/main)",
+      "pages": {
+        "track": {
+          "height": 860,
+          "hasCardTree": false,
+          "visibleCards": null,
+          "plannedEdges": null,
+          "plannedPairs": null,
+          "drawnEdges": null,
+          "drawnLines": 0,
+          "drawnArrowHeads": 0,
+          "arrowColours": [],
+          "nestedCards": [],
+          "nestedCardsWithoutAnArrow": [],
+          "elementsWiderThanTheirBox": [
+            {
+              "tag": "DIV",
+              "field": "summary",
+              "text": "1.2M frames sharded; val split frozen",
+              "scrollWidth": 222,
+              "clientWidth": 210,
+              "overflowX": "hidden"
+            }
+          ],
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          }
+        },
+        "node": {
+          "height": 1091,
+          "hasCardTree": false,
+          "visibleCards": null,
+          "plannedEdges": null,
+          "plannedPairs": null,
+          "drawnEdges": null,
+          "drawnLines": 0,
+          "drawnArrowHeads": 0,
+          "arrowColours": [],
+          "nestedCards": [
+            "t1-2a@1",
+            "t1-2b@1"
+          ],
+          "nestedCardsWithoutAnArrow": [
+            "t1-2a@1",
+            "t1-2b@1"
+          ],
+          "elementsWiderThanTheirBox": [],
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          }
+        },
+        "nested": {
+          "height": 1315,
+          "hasCardTree": false,
+          "visibleCards": null,
+          "plannedEdges": null,
+          "plannedPairs": null,
+          "drawnEdges": null,
+          "drawnLines": 0,
+          "drawnArrowHeads": 0,
+          "arrowColours": [],
+          "nestedCards": [
+            "t1-2a@1",
+            "t1-2a1@2",
+            "t1-2a1x@3",
+            "t1-2b@1"
+          ],
+          "nestedCardsWithoutAnArrow": [
+            "t1-2a@1",
+            "t1-2a1@2",
+            "t1-2a1x@3",
+            "t1-2b@1"
+          ],
+          "elementsWiderThanTheirBox": [],
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          }
+        }
+      }
+    },
+    "after": {
+      "commit": "9aa5c911406d86aed0add27cf70993f992a88d2b (this branch)",
+      "pages": {
+        "track": {
+          "height": 963,
+          "hasCardTree": true,
+          "visibleCards": 5,
+          "plannedEdges": 5,
+          "plannedPairs": null,
+          "drawnEdges": 5,
+          "drawnLines": 5,
+          "drawnArrowHeads": 5,
+          "arrowColours": [
+            "var(--dsw-static-blue-600, #2563eb)",
+            "var(--dsw-static-green-600, #16a34a)"
+          ],
+          "nestedCards": [
+            "t1-2a@1",
+            "t1-2b@1"
+          ],
+          "nestedCardsWithoutAnArrow": [],
+          "elementsWiderThanTheirBox": [],
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          }
+        },
+        "node": {
+          "height": 1326,
+          "hasCardTree": true,
+          "visibleCards": 3,
+          "plannedEdges": 2,
+          "plannedPairs": null,
+          "drawnEdges": 2,
+          "drawnLines": 2,
+          "drawnArrowHeads": 2,
+          "arrowColours": [
+            "var(--dsw-static-blue-600, #2563eb)"
+          ],
+          "nestedCards": [
+            "t1-2a@1",
+            "t1-2b@1"
+          ],
+          "nestedCardsWithoutAnArrow": [],
+          "elementsWiderThanTheirBox": [],
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          }
+        },
+        "nested": {
+          "height": 1577,
+          "hasCardTree": true,
+          "visibleCards": 5,
+          "plannedEdges": 4,
+          "plannedPairs": null,
+          "drawnEdges": 4,
+          "drawnLines": 4,
+          "drawnArrowHeads": 4,
+          "arrowColours": [
+            "var(--dsw-static-blue-600, #2563eb)",
+            "var(--dsw-static-green-600, #16a34a)"
+          ],
+          "nestedCards": [
+            "t1-2a@1",
+            "t1-2a1@2",
+            "t1-2a1x@3",
+            "t1-2b@1"
+          ],
+          "nestedCardsWithoutAnArrow": [],
+          "elementsWiderThanTheirBox": [],
+          "root": {
+            "scrollWidth": 900,
+            "clientWidth": 900
+          }
+        }
+      }
+    }
+  },
+  "checks": {
+    "oneLayerOnBothPages": true,
+    "arrowsOnBothPages": {
+      "track": 5,
+      "node": 2
+    },
+    "everyPlannedArrowIsDrawn": {
+      "track": [
+        5,
+        5
+      ],
+      "node": [
+        2,
+        2
+      ],
+      "nested": [
+        4,
+        4
+      ]
+    },
+    "everyNestedCardHasAnArrow": true,
+    "nodePageHadNoArrowsBefore": {
+      "drawnArrowHeads": 0,
+      "nestedCardsWithoutAnArrow": [
+        "t1-2a@1",
+        "t1-2b@1"
+      ]
+    },
+    "noElementWiderThanItsBoxAt900px": true,
+    "trackPageBeforeStillClipsItsMapCardSummary": true,
+    "browserConsoleErrors": []
+  }
+}
