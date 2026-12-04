@@ -42,6 +42,7 @@ const COMMENT_ROUTE_PATH = '/exp-board/comment';
 const NOTIFY_TARGET_ROUTE_PATH = '/exp-board/notify-target';
 const IMAGE_ROUTE_PATH = '/exp-board/image';
 const IMAGE_REMOVE_ROUTE_PATH = '/exp-board/image/remove';
+const DELETE_ROUTE_PATH = '/exp-board/delete';
 const MAX_ROUTE_BODY = 65536;
 // One base64 image can approach 5.3 MiB, so the image route cannot share the
 // 64 KiB write-route cap; it gets an 8 MiB cap of its own.
@@ -2602,6 +2603,120 @@ function deletionEvent(trackId, node, at = nowIso()) {
   };
 }
 
+/**
+ * Delete one node (with its whole subtree) or one track from `board`, in memory.
+ *
+ * Shared by `board_delete` and `POST /exp-board/delete`, so both answer with the
+ * same rules and error strings. It never touches the file: each caller does
+ * `readBoardOrFail()` -> this -> `writeState()` in one synchronous block, so a
+ * concurrent write can never be overwritten with a stale board.
+ *
+ * Returns the facts both callers report:
+ * - `kind`: `'node'` or `'track'`;
+ * - `track`, `node`: the resolved target (`node` is undefined for a track);
+ * - `deleted`: `{ id, title, status }` in tool order (subtree order for a node,
+ *   board order for a track);
+ * - `deletedIds`: those ids, in the same order;
+ * - `children`: the node's sub-steps (`[]` for a track);
+ * - `pruned`: how many `depends_on` references were dropped;
+ * - `prunedEvents`: how many older history entries were removed;
+ * - `events`: how many `deleted` history events were appended (one per removed
+ *   node, so 0 for an empty track).
+ *
+ * `options.cascadeNodes` (the route always sets it) removes a node's subtree
+ * whether or not `cascade` was supplied. The tool leaves it false, so
+ * `board_delete { node }` keeps refusing a node that still has sub-steps.
+ */
+function deleteBoardTarget(board, input, options = {}) {
+  const label = 'board_delete';
+  const hasNode = supplied(input, 'node');
+  const hasTrack = supplied(input, 'track');
+  if (hasNode === hasTrack) throw new Error('board_delete needs exactly one of "node" or "track".');
+
+  /** Remove `id` from every depends_on list; returns how many references went away. */
+  const stripDependency = id => {
+    let pruned = 0;
+    for (const candidate of board.tracks) {
+      for (const sibling of candidate.nodes) {
+        if (!Array.isArray(sibling.depends_on)) continue;
+        const next = sibling.depends_on.filter(entry => entry !== id);
+        if (next.length === sibling.depends_on.length) continue;
+        pruned += sibling.depends_on.length - next.length;
+        if (next.length > 0) sibling.depends_on = next;
+        else delete sibling.depends_on;
+      }
+    }
+    return pruned;
+  };
+
+  if (hasNode) {
+    const nodeId = requireText(input, 'node', label, 120);
+    const { track, node } = findNode(board, nodeId);
+    const subtree = subtreeOf(track, nodeId);
+    const children = subtree.slice(1);
+    const cascade = options.cascadeNodes === true || input.cascade === true;
+    if (children.length > 0 && !cascade) {
+      throw new Error(
+        `"${nodeId}" still has sub-steps: ${listIds(children.map(child => child.id))}. Delete them first with board_delete { node, ... }, pass "cascade": true to remove the whole subtree, or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`,
+      );
+    }
+    const removed = new Set(subtree.map(entry => entry.id));
+    const deletedAt = nowIso();
+    track.nodes = track.nodes.filter(entry => !removed.has(entry.id));
+    let pruned = 0;
+    for (const id of removed) pruned += stripDependency(id);
+    const eventsBefore = board.events.length;
+    board.events = board.events.filter(event => !removed.has(event.node));
+    const prunedEvents = eventsBefore - board.events.length;
+    // Deliberately removed entries leave the log's own count too, so the
+    // only difference `events_total` - `events` ever reports is the cap.
+    board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
+    pushEvent(board, ...subtree.map(entry => deletionEvent(track.id, entry, deletedAt)));
+    return {
+      kind: 'node',
+      track,
+      node,
+      deleted: subtree.map(entry => ({ id: entry.id, title: entry.title, status: entry.status })),
+      deletedIds: subtree.map(entry => entry.id),
+      children,
+      pruned,
+      prunedEvents,
+      events: subtree.length,
+    };
+  }
+
+  const track = findTrack(board, requireText(input, 'track', label, 120));
+  const cascade = input.cascade === true;
+  if (track.nodes.length > 0 && !cascade) {
+    throw new Error(
+      `Track ${track.id} still has ${track.nodes.length} node${track.nodes.length === 1 ? '' : 's'}. Delete them with board_delete { node, ... } or pass "cascade": true to remove the whole track.`,
+    );
+  }
+  const removedNodes = track.nodes.map(node => ({ id: node.id, title: node.title, status: node.status }));
+  const removedIds = removedNodes.map(node => node.id);
+  board.tracks = board.tracks.filter(candidate => candidate.id !== track.id);
+  let pruned = 0;
+  for (const id of removedIds) pruned += stripDependency(id);
+  const removed = new Set(removedIds);
+  const eventsBefore = board.events.length;
+  board.events = board.events.filter(event => !removed.has(event.node));
+  const prunedEvents = eventsBefore - board.events.length;
+  board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
+  const deletedAt = nowIso();
+  pushEvent(board, ...removedNodes.map(node => deletionEvent(track.id, node, deletedAt)));
+  return {
+    kind: 'track',
+    track,
+    node: undefined,
+    deleted: removedNodes,
+    deletedIds: removedIds,
+    children: [],
+    pruned,
+    prunedEvents,
+    events: removedNodes.length,
+  };
+}
+
 /** `board_delete` — remove one node or one track. */
 function boardDeleteTool() {
   return {
@@ -2624,85 +2739,29 @@ function boardDeleteTool() {
     output: CONTENT_OUTPUT,
     async execute(args) {
       const input = argumentObject(args);
-      const label = 'board_delete';
-      const hasNode = supplied(input, 'node');
-      const hasTrack = supplied(input, 'track');
-      if (hasNode === hasTrack) throw new Error('board_delete needs exactly one of "node" or "track".');
       const state = readBoardOrFail();
       const board = state.board;
+      // The tool keeps its own rule: a node with sub-steps is refused unless the
+      // caller passes "cascade": true.
+      const result = deleteBoardTarget(board, input);
+      const { track, node, children, pruned, prunedEvents } = result;
+      const { dropped } = writeState(board);
 
-      /** Remove `id` from every depends_on list; returns how many references went away. */
-      const stripDependency = id => {
-        let pruned = 0;
-        for (const candidate of board.tracks) {
-          for (const sibling of candidate.nodes) {
-            if (!Array.isArray(sibling.depends_on)) continue;
-            const next = sibling.depends_on.filter(entry => entry !== id);
-            if (next.length === sibling.depends_on.length) continue;
-            pruned += sibling.depends_on.length - next.length;
-            if (next.length > 0) sibling.depends_on = next;
-            else delete sibling.depends_on;
-          }
-        }
-        return pruned;
-      };
-
-      if (hasNode) {
-        const nodeId = requireText(input, 'node', label, 120);
-        const { track, node } = findNode(board, nodeId);
-        const subtree = subtreeOf(track, nodeId);
-        const children = subtree.slice(1);
-        const cascade = input.cascade === true;
-        if (children.length > 0 && !cascade) {
-          throw new Error(
-            `"${nodeId}" still has sub-steps: ${listIds(children.map(child => child.id))}. Delete them first with board_delete { node, ... }, pass "cascade": true to remove the whole subtree, or clear their parent with board_edit { target: "node", node: <child>, parent: "" }.`,
-          );
-        }
-        const removed = new Set(subtree.map(entry => entry.id));
-        const deletedAt = nowIso();
-        track.nodes = track.nodes.filter(entry => !removed.has(entry.id));
-        let pruned = 0;
-        for (const id of removed) pruned += stripDependency(id);
-        const eventsBefore = board.events.length;
-        board.events = board.events.filter(event => !removed.has(event.node));
-        const prunedEvents = eventsBefore - board.events.length;
-        // Deliberately removed entries leave the log's own count too, so the
-        // only difference `events_total` - `events` ever reports is the cap.
-        board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
-        pushEvent(board, ...subtree.map(entry => deletionEvent(track.id, entry, deletedAt)));
-        const { dropped } = writeState(board);
+      if (result.kind === 'node') {
+        const subtreeSize = result.events;
         const lines = [`Deleted ${node.id} ${node.title} from ${track.name}`];
-        if (subtree.length > 1) {
+        if (subtreeSize > 1) {
           lines.push(`Deleted ${children.length} sub-step${children.length === 1 ? '' : 's'} with it: ${listIds(children.map(child => child.id))}.`);
         }
-        if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${subtree.length === 1 ? node.id : 'its nodes'}.`);
-        if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for ${subtree.length === 1 ? node.id : 'its nodes'}.`);
+        if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to ${subtreeSize === 1 ? node.id : 'its nodes'}.`);
+        if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for ${subtreeSize === 1 ? node.id : 'its nodes'}.`);
         lines.push(`Track: ${track.name} — ${tallyText([track])}`);
         const trimmed = trimLine(dropped);
         if (trimmed !== '') lines.push(trimmed);
         return { content: lines.join('\n') };
       }
 
-      const track = findTrack(board, requireText(input, 'track', label, 120));
-      const cascade = input.cascade === true;
-      if (track.nodes.length > 0 && !cascade) {
-        throw new Error(
-          `Track ${track.id} still has ${track.nodes.length} node${track.nodes.length === 1 ? '' : 's'}. Delete them with board_delete { node, ... } or pass "cascade": true to remove the whole track.`,
-        );
-      }
-      const removedNodes = track.nodes.map(node => ({ id: node.id, title: node.title, status: node.status }));
-      const removedIds = removedNodes.map(node => node.id);
-      board.tracks = board.tracks.filter(candidate => candidate.id !== track.id);
-      let pruned = 0;
-      for (const id of removedIds) pruned += stripDependency(id);
-      const removed = new Set(removedIds);
-      const eventsBefore = board.events.length;
-      board.events = board.events.filter(event => !removed.has(event.node));
-      const prunedEvents = eventsBefore - board.events.length;
-      board.events_total = Math.max(0, (board.events_total ?? 0) - prunedEvents);
-      const deletedAt = nowIso();
-      pushEvent(board, ...removedNodes.map(node => deletionEvent(track.id, node, deletedAt)));
-      const { dropped } = writeState(board);
+      const removedIds = result.deletedIds;
       const lines = [`Deleted ${track.id} — ${track.name} (${removedIds.length} node${removedIds.length === 1 ? '' : 's'})`];
       if (pruned > 0) lines.push(`Dropped ${pruned} depends_on reference${pruned === 1 ? '' : 's'} to its nodes.`);
       if (prunedEvents > 0) lines.push(`Removed ${prunedEvents} history entr${prunedEvents === 1 ? 'y' : 'ies'} for its nodes.`);
@@ -3365,6 +3424,19 @@ function imageRemoveRouteMutation(board, input) {
   return { node: node.id, count: images.length };
 }
 
+/**
+ * `POST /exp-board/delete` -> `{ ok:true, deleted: { nodes, events } }`. The one
+ * browser delete: it shares `deleteBoardTarget` with `board_delete`, so the
+ * target lookup, the dependency stripping, the pruned-history math and every
+ * error string are the tool's. `{ node }` always removes the whole subtree —
+ * the UI only ever confirms a full cascade — while `{ track }` keeps the tool's
+ * rule that a non-empty track needs `cascade: true` (an empty one does not).
+ */
+function deleteRouteMutation(board, input) {
+  const result = deleteBoardTarget(board, input, { cascadeNodes: true });
+  return { deleted: { nodes: result.deletedIds, events: result.events } };
+}
+
 /* -------------------------------------------------------------------------- */
 /* plugin entry                                                               */
 /* -------------------------------------------------------------------------- */
@@ -3427,6 +3499,12 @@ export function apply(ctx) {
       label: 'exp-board: image remove route',
       keys: ['node', 'id'],
       mutate: imageRemoveRouteMutation,
+    },
+    {
+      path: DELETE_ROUTE_PATH,
+      label: 'exp-board: delete route',
+      keys: ['node', 'track', 'cascade'],
+      mutate: deleteRouteMutation,
     },
   ];
   for (const { path, label, keys, mutate, limit } of writeRoutes) {
