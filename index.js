@@ -36,6 +36,7 @@ export const inject = ['connection', 'webServer', 'tools', 'workingDirectory'];
 const ROUTE_PATH = '/exp-board/state';
 const ASSET_ROUTE_PATH = '/exp-board/asset';
 const NODE_ROUTE_PATH = '/exp-board/node';
+const NODE_UPDATE_ROUTE_PATH = '/exp-board/node/update';
 const DETAIL_ROUTE_PATH = '/exp-board/detail';
 const COMMENT_ROUTE_PATH = '/exp-board/comment';
 const NOTIFY_TARGET_ROUTE_PATH = '/exp-board/notify-target';
@@ -59,6 +60,8 @@ const MAX_TEXT = 280;
 const MAX_DETAIL = 4000;
 const MAX_GROUP = 40;
 const MAX_PARENT = 40;
+/** The node fields the UI update route may change, in one canonical order. */
+const NODE_UPDATE_KEYS = ['title', 'status', 'summary', 'next', 'kind', 'group', 'parent'];
 // A `parent` chain is recursion, not a fixed number of layers, so the only
 // ceiling is a sanity guard: real data never nests this deep, and a hand-edited
 // file that does is refused at load instead of rendering forever.
@@ -1829,6 +1832,113 @@ function appendViewNode(lines, node, depth, children, full) {
 }
 
 /**
+ * Validate and apply the editable fields of one node in memory. `board_update`
+ * and `POST /exp-board/node/update` both call this, so a field has one set of
+ * limits and one error string no matter whether the agent or the browser wrote
+ * it. The caller owns the read and the write, and no `await` may sit between
+ * them.
+ *
+ * `options.fields` narrows the accepted keys: `board_update` passes the subset
+ * its schema documents and the detail route stays separate. A key outside the
+ * subset is ignored exactly like an unknown body key.
+ *
+ * A status change appends the same history event `board_update` has always
+ * written (`from`/`to`/`summary`); other field changes only move `updated_at`.
+ * An update with no effective field returns `null` and mutates nothing, so each
+ * caller can keep its own "needs at least one field" message.
+ *
+ * @returns {{changed: string[], statusChanged: boolean, previousStatus: string, at: string}|null}
+ */
+function applyNodeFields(board, track, node, input, label, options = {}) {
+  const fields = Array.isArray(options.fields) ? options.fields : NODE_UPDATE_KEYS;
+  const has = key => fields.includes(key) && supplied(input, key);
+
+  const title = has('title') ? requireText(input, 'title', label, MAX_TITLE) : undefined;
+  const status = has('status') ? parseStatus(input.status, label) : undefined;
+  const summary = has('summary') ? parseSummary(input.summary, label) : undefined;
+  const next = has('next') ? parseNext(input.next, label) : undefined;
+  const kind = has('kind') ? parseKind(input.kind, label) : undefined;
+  const group = has('group') ? parseGroup(input.group, label) : undefined;
+  const parent = has('parent') ? parseNodeParent(input.parent, node.id, track, label) : undefined;
+  if (
+    title === undefined &&
+    status === undefined &&
+    summary === undefined &&
+    next === undefined &&
+    kind === undefined &&
+    group === undefined &&
+    parent === undefined
+  ) {
+    return null;
+  }
+
+  const at = nowIso();
+  const changed = [];
+  const previousStatus = node.status;
+  if (title !== undefined && title !== node.title) {
+    node.title = title;
+    changed.push('title');
+  }
+  if (status !== undefined && status !== previousStatus) {
+    node.status = status;
+    changed.push('status');
+  }
+  if (summary !== undefined && summary !== node.summary) {
+    node.summary = summary;
+    changed.push('summary');
+  }
+  if (next !== undefined && next !== node.next) {
+    node.next = next;
+    changed.push('next');
+  }
+  if (kind !== undefined) {
+    if (kind === '') {
+      if (Object.hasOwn(node, 'kind')) {
+        delete node.kind;
+        changed.push('kind');
+      }
+    } else if (node.kind !== kind) {
+      node.kind = kind;
+      changed.push('kind');
+    }
+  }
+  if (group !== undefined) {
+    if (group === '') {
+      if (Object.hasOwn(node, 'group')) {
+        delete node.group;
+        changed.push('group');
+      }
+    } else if (node.group !== group) {
+      node.group = group;
+      changed.push('group');
+    }
+  }
+  if (parent !== undefined) {
+    if (parent === '') {
+      if (Object.hasOwn(node, 'parent')) {
+        delete node.parent;
+        changed.push('parent');
+      }
+    } else if (node.parent !== parent) {
+      node.parent = parent;
+      changed.push('parent');
+    }
+  }
+  node.updated_at = at;
+  if (status !== undefined && status !== previousStatus) {
+    pushEvent(board, {
+      at,
+      node: node.id,
+      track: track.id,
+      from: previousStatus,
+      to: status,
+      summary: node.summary,
+    });
+  }
+  return { changed, statusChanged: status !== undefined && status !== previousStatus, previousStatus, at };
+}
+
+/**
  * Validate `{ node, detail }` and replace the node's deep notes in memory. An
  * empty string clears the field. Shared by `board_update` and
  * `POST /exp-board/detail`; the caller owns the read and the write.
@@ -1896,17 +2006,11 @@ function boardUpdateTool() {
       const board = state.board;
       const { track, node } = findNode(board, nodeId);
 
-      const now = nowIso();
-      const previous = node.status;
-      const nextStatus = status === undefined ? previous : status;
-      const statusChanged = nextStatus !== previous;
-      if (hasSummary) node.summary = parseSummary(input.summary, label);
-      if (hasGroup) {
-        const group = parseGroup(input.group, label);
-        if (group === '') delete node.group;
-        else node.group = group;
+      // The route that the node page posts to shares this exact field path, so
+      // both writers validate and record a status transition identically.
+      if (status !== undefined || hasSummary || hasNext || hasGroup) {
+        applyNodeFields(board, track, node, input, label, { fields: ['status', 'summary', 'next', 'group'] });
       }
-      if (hasNext) node.next = parseNext(input.next, label);
       if (hasDetail) setNodeDetail(board, input, label);
       if (hasAppend) {
         const addition = parseDetail(input.append_detail, label, 'append_detail');
@@ -1920,18 +2024,7 @@ function boardUpdateTool() {
         }
         node.detail = merged;
       }
-      node.status = nextStatus;
-      node.updated_at = now;
-      if (statusChanged) {
-        pushEvent(board, {
-          at: now,
-          node: node.id,
-          track: track.id,
-          from: previous,
-          to: nextStatus,
-          summary: node.summary,
-        });
-      }
+      node.updated_at = nowIso();
       const { dropped } = writeState(board);
 
       const lines = [nodeLine(node), `Track: ${track.name} — ${tallyText([track])}`];
@@ -3155,6 +3248,52 @@ function detailRouteMutation(board, input) {
 }
 
 /**
+ * `POST /exp-board/node/update` -> `{ ok:true, track, node, changed }`. The one
+ * browser write for a node's own fields, sharing `applyNodeFields` with
+ * `board_update` (status/summary/next/group) and `board_edit`'s validators
+ * (title/kind/parent) so every limit and error string matches the tool.
+ *
+ * `track` is accepted only as a redundant locator: when supplied it must name
+ * the node's own track, or the request is refused instead of silently editing a
+ * node in a different track. `id`, `depends_on`, `comments`, `images`, `detail`
+ * and `events` are not in the route's key list, so `routeInput` drops them.
+ */
+function nodeUpdateRouteMutation(board, input) {
+  const label = 'board_update';
+  const nodeId = requireText(input, 'node', label, 120);
+  const { track, node } = findNode(board, nodeId);
+  if (supplied(input, 'track')) {
+    const wanted = findTrack(board, requireText(input, 'track', label, 120));
+    if (wanted.id !== track.id) {
+      throw httpError(400, 'invalid', `Node ${node.id} is in track ${track.id}, not "${wanted.id}".`);
+    }
+  }
+  const applied = applyNodeFields(board, track, node, input, 'board_update', {
+    fields: ['status', 'summary', 'next', 'group'],
+  });
+  // title / kind / parent belong to board_edit, so the route names that tool in
+  // their error strings: each message is exactly what the owning tool says.
+  const edited = applyNodeFields(board, track, node, input, 'board_edit', {
+    fields: ['title', 'kind', 'parent'],
+  });
+  if (applied === null && edited === null) {
+    throw new Error(
+      'board_update needs at least one of "title", "status", "summary", "next", "kind", "group" or "parent".',
+    );
+  }
+  const changedFields = [...(applied === null ? [] : applied.changed), ...(edited === null ? [] : edited.changed)];
+  const changed = NODE_UPDATE_KEYS.filter(key => changedFields.includes(key));
+  const warning = duplicateActiveWarning(track, node);
+  return {
+    track: track.id,
+    node,
+    changed,
+    updated_at: node.updated_at,
+    warnings: warning === '' ? [] : [warning],
+  };
+}
+
+/**
  * `POST /exp-board/comment` -> `{ ok:true, comment }`. Reuses the board_comment
  * validator and mention parser through appendComment; the browser writes are
  * `kind: "human"` and default to author "you".
@@ -3251,6 +3390,12 @@ export function apply(ctx) {
       label: 'exp-board: node route',
       keys: ['track', 'title', 'status', 'summary', 'next', 'detail', 'group', 'parent', 'after'],
       mutate: nodeRouteMutation,
+    },
+    {
+      path: NODE_UPDATE_ROUTE_PATH,
+      label: 'exp-board: node update route',
+      keys: ['track', 'node', 'title', 'status', 'summary', 'next', 'kind', 'group', 'parent'],
+      mutate: nodeUpdateRouteMutation,
     },
     {
       path: DETAIL_ROUTE_PATH,
