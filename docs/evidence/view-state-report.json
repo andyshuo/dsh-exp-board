@@ -1,0 +1,122 @@
+{
+  "ticket": "#78 view state in the URL hash",
+  "baseline": "origin/main 76eb462",
+  "branch": "agent/url-view-state-ea794c4de72c",
+  "fixture": "view-state-fixture.json (3 tracks / 10 nodes; track4 / t4-3 from the issue)",
+  "viewport": "900 x 1200 CSS px, deviceScaleFactor 2, light theme, headless Chrome",
+  "captures": {
+    "beforeDeepLink": {
+      "requestedHash": "#track=track4&node=t4-3",
+      "hashAfterLoad": "#track=track4&node=t4-3",
+      "page": "board",
+      "crumbs": [
+        "Research Tracks"
+      ],
+      "nodeCards": [],
+      "trackCards": [
+        "Open track page — Track 4: Multi-view fusion",
+        "Open track page — Track 1: World model",
+        "Open track page — Track 2: Scaling"
+      ],
+      "detailMarker": false,
+      "hashCalls": [],
+      "documentWidth": 900,
+      "viewportWidth": 900,
+      "screenshot": "docs/evidence/view-state-before-deeplink.png",
+      "reload": {
+        "hashAfterLoad": "#track=track4&node=t4-3",
+        "page": "board",
+        "crumbs": [
+          "Research Tracks"
+        ],
+        "nodeCards": [],
+        "hashCalls": [],
+        "screenshot": "docs/evidence/view-state-before-reload.png"
+      }
+    },
+    "afterDeepLink": {
+      "requestedHash": "#track=track4&node=t4-3",
+      "hashAfterLoad": "#track=track4&node=t4-3&size=standard&collapsed=1",
+      "page": "node",
+      "crumbs": [
+        "Board",
+        "Track 4: Multi-view fusion",
+        "Closed-loop eval"
+      ],
+      "nodeCards": [
+        "t4-3",
+        "t4-3a"
+      ],
+      "trackCards": [],
+      "detailMarker": true,
+      "hashCalls": [
+        "#track=track4&node=t4-3&size=standard&collapsed=1"
+      ],
+      "documentWidth": 900,
+      "viewportWidth": 900,
+      "screenshot": "docs/evidence/view-state-after-deeplink.png",
+      "reload": {
+        "hashAfterLoad": "#track=track4&node=t4-3&size=standard&collapsed=1",
+        "page": "node",
+        "crumbs": [
+          "Board",
+          "Track 4: Multi-view fusion",
+          "Closed-loop eval"
+        ],
+        "nodeCards": [
+          "t4-3",
+          "t4-3a"
+        ],
+        "hashCalls": [],
+        "screenshot": "docs/evidence/view-state-after-reload.png"
+      }
+    },
+    "afterChoices": {
+      "requestedHash": "#track=track4&kind=eval&q=ep300&size=large&collapsed=0",
+      "hashAfterLoad": "#track=track4&kind=eval&q=ep300&size=large&collapsed=0",
+      "page": "track",
+      "crumbs": [
+        "Board",
+        "Track 4: Multi-view fusion"
+      ],
+      "nodeCards": [
+        "t4-3"
+      ],
+      "trackCards": [],
+      "detailMarker": false,
+      "hashCalls": [],
+      "documentWidth": 900,
+      "viewportWidth": 900,
+      "screenshot": "docs/evidence/view-state-after-choices.png",
+      "reload": null
+    },
+    "afterGhostNode": {
+      "requestedHash": "#track=track4&node=ghost",
+      "hashAfterLoad": "#track=track4&size=standard&collapsed=1",
+      "page": "track",
+      "crumbs": [
+        "Board",
+        "Track 4: Multi-view fusion"
+      ],
+      "nodeCards": [
+        "t4-1",
+        "t4-2",
+        "t4-3",
+        "t4-3a",
+        "t4-4"
+      ],
+      "trackCards": [],
+      "detailMarker": false,
+      "hashCalls": [
+        "#track=track4&node=ghost&size=standard&collapsed=1",
+        "#track=track4&size=standard&collapsed=1"
+      ],
+      "documentWidth": 900,
+      "viewportWidth": 900,
+      "screenshot": "docs/evidence/view-state-after-ghost.png",
+      "reload": null
+    }
+  },
+  "consoleErrors": [],
+  "assertions": "all passed"
+}
