@@ -1925,7 +1925,87 @@ Done + Sweep and typing the new title (Save now enabled), and `node-edit-saved-a
 the header, card and History show Done / SWEEP / "Tune schedule v2" with the `Active → Done` event.
 The baseline has no field-editor entry at all; only the detail `Edit` exists.
 
-## v1.24: content changes leave an `edited` event (#95) (2026-12-04)
+
+## v1.24: delete a card or a track from the UI, with a real confirmation (#86) (2026-12-04)
+
+`board_delete` was tool-only, so a demo card or a mistyped track (`demo`, `probe`, `track22`) could only
+be removed by asking the agent. This adds one Host route and one page-level confirmation dialog; the board
+state shape and the `board_delete` tool interface are unchanged. There is no undo and no separate history
+UI for images/comments.
+
+**Route.** `POST /exp-board/delete` (`DELETE_ROUTE_PATH`), registered through the existing
+`createWriteHandler`, so it inherits the admission gate, `403`/`405`/`413`/`415` answers, the 64 KiB body
+cap and the synchronous read → validate → write block (no `await` between them):
+
+| Item | Value |
+| --- | --- |
+| Body | exactly one of `{ node }` or `{ track, cascade? }` |
+| `node` | removes that node and its **whole subtree** at any depth (the UI always confirms a full cascade; `cascade` is irrelevant here) |
+| `track` | removes the track only with `cascade: true` when it has nodes, otherwise `400 invalid` whose message carries the node count (byte-identical to the tool); an empty track deletes without `cascade`, like the tool |
+| `200` | `{ ok:true, deleted:{ nodes:[ids in tool order], events:N } }`; `events` counts the `deleted` history events appended (one per removed node, `0` for an empty track) |
+| Error | the shared `{ ok:false, error:{ code, message } }` envelope: `400 invalid` (both/neither target, non-empty track without cascade), `404 not_found` (unknown node/track), plus the shared `403/405/413/415` |
+| Allow-list | `node`, `track`, `cascade` only |
+
+**One deletion path, two callers.** The body of `boardDeleteTool().execute` moved into
+`deleteBoardTarget(board, input, options)`, which mutates the board in memory and returns the facts both
+callers report (`kind`, resolved `track`/`node`, deleted entries and ids, children, pruned `depends_on`
+count, pruned history entries, appended event count). It never writes the file; each caller does
+`readBoardOrFail()` → this → `writeState()` in one synchronous block. The tool keeps its own rule that a
+node with sub-steps is refused without `cascade: true`, and all its content lines and error strings are
+unchanged. The route passes `{ cascadeNodes: true }`, so a node always takes its subtree, and formats the
+same result as `{ deleted: { nodes, events } }`.
+
+**Client.** The node page header (`LayerView`) gets a solid `Delete card` action next to `Edit fields`; the
+track page gets `Delete this track` next to `Add a card`. Both use the `--dsw-static-red-600, #dc2626`
+fill with white text (4.83:1) — the new `dangerButton()` shares `actionButton`'s metrics.
+
+- A custom `DeleteDialog` (not `window.confirm`) names the object, its kind and what it takes with it:
+  “This also deletes N sub-cards and N history entries.” / “這會一起刪除 N 張子卡片、N 筆歷史。” plus
+  “There is no undo.”
+- `role="dialog"`, `aria-modal="true"`, `aria-labelledby` pointing at the title; the only two buttons are
+  `Cancel` (secondary, focused on open) and `Delete` (solid red). Escape cancels; Tab is intercepted and
+  cycles between those two controls, so the board behind the overlay cannot take focus.
+- On success the reader returns one level up — node → its track, track → board — and the destination
+  shows `Deleted <id>` / `已刪除 <id>` for five seconds (its own timer, cleared on page unmount).
+  The ordinary `refresh()` runs immediately, through the existing load queue.
+- On failure the dialog stays open and shows the Host message inside it (`Could not delete: …`); nothing
+  is navigated and no success notice appears.
+- The confirmation's history count is what the page can see: the Host serves the newest 20 events, so a
+  board with more history shows a lower bound there. The Host response's `deleted.events` is authoritative.
+
+**Tests.** `tests/host/route-delete.test.js` (7): a three-level subtree deletes without `cascade` with the
+right id order, pruned `depends_on`, no orphan `parent`, one `deleted` event per node and a consistent
+`events_total`; `cascade: false` still cascades a node; a non-empty track is refused with the node-count
+message and writes nothing, then deletes with `cascade`; an empty track deletes without `cascade`; unknown
+and missing targets answer `404`/`400` without writing; a route body that arrives after a tool write keeps
+both writes; the response is JSON with the documented shape. `tests/client/delete.test.js` (6): both pages
+offer their red action; the card dialog names the card, reports 2 sub-cards / 3 history entries, focuses
+Cancel and Cancel writes nothing; Escape closes and Tab stays trapped; confirming a card posts `{ node }`,
+returns to the track page and shows `Deleted t1-2`, whose 5 s timer clears the notice; confirming a track
+posts `{ track, cascade: true }`, returns to the board and shows `Deleted track1`; a refused delete keeps
+the dialog open with the Host message and never navigates. Full suite: `npm test` (Node v26.3.0) →
+**379 pass / 0 fail** (baseline 366 on `main` `744f18b`).
+
+**Visual evidence.** `docs/evidence/delete-before-node.png` is `main` `744f18b`; the other six captures are
+this change, same fixture (node `t1-2` "Train baseline" with two nested sub-cards and one two-node sibling
+track under "Baseline: camera-only WM"), same light theme and viewport (980×1000 CSS px, 2×), rendered from
+the real `client.js` with the existing React 17.0.2 production build in headless Chrome.
+`delete-after-node.png` shows the node page with `Delete card`, `delete-after-node-dialog.png` the dialog
+(“2 sub-cards and 3 history entries”, Cancel focused), `delete-after-track.png` and
+`delete-after-track-dialog.png` the track page and its “4 cards and 4 history entries” dialog, and
+`delete-after-confirm{,-zh}.png` the track page after confirming: `t1-2` and its subtree are gone, History
+keeps only the survivor, and the notice reads `Deleted t1-2` / `已刪除 t1-2`. The baseline node page has no
+delete action at all.
+
+**900 px header check (review follow-up).** `docs/evidence/delete-before-header-900.png` (`main` `744f18b`)
+and `delete-after-header-900.png` (this branch) are the node header at a 900 px viewport with the same
+fixture; `delete-after-track-header-900.png` is the track header. `delete-header-900.json` records the
+measured boxes: the document is exactly 900 px wide with no horizontal overflow, `Edit fields` 690–776 and
+`Delete card` 784–880 (8 px gap, 20 px right padding), and on the track page `+ Add a card` 657–747 and
+`Delete this track` 755–880. The #96 search box is not in `main` yet and belongs to the top control row,
+so it does not share this title/action row.
+
+## v1.25: content changes leave an `edited` event (#95) (2026-12-04)
 
 `board_edit` / `board_update` and the browser writes (`POST /exp-board/node/update`, `POST /exp-board/detail`)
 changed a card's title, summary, next step, deep notes, group, kind, parent, `depends_on`, track or order and left
@@ -1960,7 +2040,7 @@ and a value-identical no-op appends nothing while still moving `updated_at`. A s
 `edited` event, and `status` never appears in `fields`.
 
 **Normalization.** `normalizeEvent` keeps `fields` (deduplicated, sorted). A stored event without one loads as an
-empty list and keeps its old shape, so pre-v1.24 files are not rewritten with a new key.
+empty list and keeps its old shape, so pre-v1.25 files are not rewritten with a new key.
 
 **Client.** The History row for an edited event is `<age> · <node title> · Edited: <fields>`: no `from → to` and no
 dwell. The two empty-history strings now say "No history recorded in this track/node yet" / 「這條 track 尚無歷史紀錄。」

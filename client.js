@@ -29,6 +29,9 @@ window.__ModuleLoader__.load({
     /** Write route editing a card's own fields (#81); provided by the Host half. */
     const NODE_UPDATE_ROUTE = '/exp-board/node/update';
 
+    /** Write route removing one card (with its subtree) or one track (#86). */
+    const DELETE_ROUTE = '/exp-board/delete';
+
     /** A one-sentence summary stays at or under this many characters. */
     const MAX_SUMMARY = 280;
 
@@ -61,8 +64,12 @@ window.__ModuleLoader__.load({
      * child's gap is also where the parent → child arrow is drawn, so it has to
      * be taller than the 7px the nested cards used before (#90).
      */
-    const LAYER_ROW_GAP = 20;
-    const LAYER_INNER_GAP = 20;
+    const LAYER_ROW_GAP = 16;
+    const LAYER_INNER_GAP = 12;
+    // #99: a layer card is a card, not a full-width band. It keeps the same
+    // content as the overview tile but stops growing past this width, so a
+    // deep chain reads as a column of small cards instead of huge rows.
+    const LAYER_CARD_MAX_WIDTH = 560;
     /** Room an edge bus keeps between two stacked cards. */
     const EDGE_ROW_GAP = 24;
 
@@ -89,6 +96,9 @@ window.__ModuleLoader__.load({
     /** localStorage key remembering the chosen text size. */
     const DENSITY_KEY = 'exp-board-density';
 
+    /** localStorage key prefix holding the newest comment this browser has read per node. */
+    const SEEN_KEY_PREFIX = 'exp-board-seen:';
+
     function readDensity() {
       let stored = '';
       try {
@@ -107,6 +117,44 @@ window.__ModuleLoader__.load({
         }
       } catch (error) {
         /* the board still works without persistence */
+      }
+    }
+
+    /** The newest ISO timestamp among a node's comments, or '' when it has none. */
+    function latestCommentAt(node) {
+      let latest = '';
+      list(node && node.comments).forEach((comment) => {
+        if (!record(comment)) return;
+        const at = text(comment.at);
+        if (at > latest) latest = at;
+      });
+      return latest;
+    }
+
+    /**
+     * The newest comment timestamp this browser has seen for `nodeId`:
+     * '' when nothing is stored yet (every comment is newer), null when
+     * storage cannot be read (every comment counts as read), otherwise the
+     * stored ISO-8601 string.
+     */
+    function readSeenAt(nodeId) {
+      try {
+        if (typeof localStorage === 'undefined' || !localStorage) return null;
+        const stored = localStorage.getItem(`${SEEN_KEY_PREFIX}${nodeId}`);
+        return stored === null || stored === undefined ? '' : text(stored);
+      } catch (error) {
+        return null;
+      }
+    }
+
+    /** Remember `at` as the newest comment read for `nodeId`; false when storage is unavailable. */
+    function writeSeenAt(nodeId, at) {
+      try {
+        if (typeof localStorage === 'undefined' || !localStorage || !nodeId || !at) return false;
+        localStorage.setItem(`${SEEN_KEY_PREFIX}${nodeId}`, at);
+        return true;
+      } catch (error) {
+        return false;
       }
     }
 
@@ -275,6 +323,7 @@ window.__ModuleLoader__.load({
         image_generic: 'Image',
         image_added_ago: 'added {age}',
         comments: 'Comments',
+        new_comments: '{n} new comments',
         no_comments: 'No comments yet — write one below to leave a note for the agent.',
         comment_placeholder: 'Write a comment; type @agent to ask the agent to look.',
         post_comment: 'Comment',
@@ -293,6 +342,21 @@ window.__ModuleLoader__.load({
         edit_summary_over: '{n} / 280 — shorten the summary before saving.',
         edit_failed: 'Could not save the card: {message}',
         edit_hint: 'The server validates every field; id, dependencies, comments and images belong to their own controls.',
+        delete_card: 'Delete card',
+        delete_track: 'Delete this track',
+        delete_dialog_card: 'Delete card “{title}”?',
+        delete_dialog_track: 'Delete track “{name}”?',
+        delete_impact: 'This also deletes {cards} and {events}.',
+        delete_cards_sub_one: '1 sub-card',
+        delete_cards_sub_count: '{n} sub-cards',
+        delete_cards_one: '1 card',
+        delete_cards_count: '{n} cards',
+        delete_events_one: '1 history entry',
+        delete_events_count: '{n} history entries',
+        delete_no_undo: 'There is no undo.',
+        delete_confirm: 'Delete',
+        delete_failed: 'Could not delete: {message}',
+        deleted_notice: 'Deleted {id}',
         save: 'Save',
         cancel: 'Cancel',
         comment_failed: 'Could not post the comment: {message}',
@@ -447,6 +511,7 @@ window.__ModuleLoader__.load({
         image_generic: '圖片',
         image_added_ago: '加入於 {age}',
         comments: '留言',
+        new_comments: '{n} 則新留言',
         no_comments: '還沒有留言 — 在下面寫一則，留話給 Agent。',
         comment_placeholder: '寫留言；輸入 @agent 讓 Agent 來看。',
         post_comment: '留言',
@@ -465,6 +530,21 @@ window.__ModuleLoader__.load({
         edit_summary_over: '{n} / 280 — 請縮短摘要再儲存。',
         edit_failed: '卡片儲存失敗：{message}',
         edit_hint: '伺服器會再驗證每個欄位；id、相依、留言與圖片各自有對應的操作。',
+        delete_card: '刪除卡片',
+        delete_track: '刪除這條 track',
+        delete_dialog_card: '刪除卡片「{title}」？',
+        delete_dialog_track: '刪除 track「{name}」？',
+        delete_impact: '這會一起刪除 {cards}、{events}。',
+        delete_cards_sub_one: '1 張子卡片',
+        delete_cards_sub_count: '{n} 張子卡片',
+        delete_cards_one: '1 張卡片',
+        delete_cards_count: '{n} 張卡片',
+        delete_events_one: '1 筆歷史',
+        delete_events_count: '{n} 筆歷史',
+        delete_no_undo: '刪除後無法復原。',
+        delete_confirm: '刪除',
+        delete_failed: '刪除失敗：{message}',
+        deleted_notice: '已刪除 {id}',
         save: '儲存',
         cancel: '取消',
         comment_failed: '留言送出失敗：{message}',
@@ -502,6 +582,8 @@ window.__ModuleLoader__.load({
       green: 'var(--dsw-static-green-500, #22c55e)',
       blue: 'var(--dsw-static-blue-500, #3b82f6)',
       red: 'var(--dsw-static-red-500, #ef4444)',
+      /** Destructive fill: white text on it measures 4.83:1 (#86). */
+      danger: 'var(--dsw-static-red-600, #dc2626)',
       onSolid: 'var(--dsw-static-neutral-bluish-00, #ffffff)',
     };
 
@@ -1356,6 +1438,22 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * #86: the one destructive button. Same metrics as `actionButton`, but a
+     * solid red fill with white text, so a delete never reads as body chrome.
+     */
+    function dangerButton(disabled) {
+      const style = actionButton('primary');
+      style.background = T.danger;
+      style.color = T.onSolid;
+      style.border = '1px solid transparent';
+      if (disabled) {
+        style.opacity = 0.55;
+        style.cursor = 'default';
+      }
+      return style;
+    }
+
+    /**
      * #70: the focus-visible ring for actionButton, carried as element props
      * because the renderer has no stylesheet.
      */
@@ -1446,6 +1544,63 @@ window.__ModuleLoader__.load({
       };
       list(forest).forEach(visit);
       return index;
+    }
+
+    /**
+     * The comment marker on a node card (#83): a small dot plus the total
+     * comment count, so a card says "this node has notes" without opening it.
+     *
+     * No comments draws nothing at all. The dot is filled blue while the node
+     * carries comments newer than the last visit to its page, and stays a grey
+     * hollow ring otherwise; the count itself is always the total. The whole
+     * marker is one inline item in the card's existing meta row, so it never
+     * adds a line of its own. Seen state lives in this browser only.
+     */
+    function CommentBadge(props) {
+      const t = props.t;
+      const node = record(props.node) || {};
+      const comments = list(node.comments).filter(record);
+      if (comments.length === 0) return null;
+      const seen = readSeenAt(text(node.id));
+      const newCount =
+        seen === null ? 0 : comments.filter((comment) => text(comment.at) > seen).length;
+      const label = newCount > 0 ? tpl(t('new_comments'), { n: newCount }) : '';
+      return h(
+        'span',
+        {
+          'data-node-field': 'comments',
+          'data-comment-badge': text(node.id),
+          'data-comment-count': String(comments.length),
+          'data-comment-new': newCount > 0 ? String(newCount) : undefined,
+          'aria-label': label || undefined,
+          title: label || undefined,
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            marginLeft: 'auto',
+            fontSize: fs('meta'),
+            color: T.text3,
+            ...NUM,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          },
+        },
+        h('span', {
+          'aria-hidden': 'true',
+          style: {
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            boxSizing: 'border-box',
+            border: `1px solid ${newCount > 0 ? T.blue : T.text3}`,
+            background: newCount > 0 ? T.blue : 'transparent',
+            display: 'inline-block',
+            flexShrink: 0,
+          },
+        }),
+        String(comments.length),
+      );
     }
 
     /**
@@ -1545,7 +1700,9 @@ window.__ModuleLoader__.load({
             display: 'block',
             // Auto width already excludes the 12px indent, so a nested card
             // stays inside the parent's content box instead of overflowing.
-            width: 'auto',
+            width: '100%',
+            maxWidth: px(LAYER_CARD_MAX_WIDTH),
+            alignSelf: 'flex-start',
             minWidth: 0,
             textAlign: 'left',
             font: 'inherit',
@@ -1615,6 +1772,7 @@ window.__ModuleLoader__.load({
                 nodeId,
               )
             : null,
+          h(CommentBadge, { key: 'comments', t, node }),
         ),
         interactive
           ? h(
@@ -1743,7 +1901,7 @@ window.__ModuleLoader__.load({
                 'data-substeps': nodeId,
                 'data-node-substeps': props.subStepsMarker === true ? nodeId : undefined,
                 className: `${PREFIX}-view-children`,
-                style: { marginTop: LAYER_INNER_GAP, display: 'flex', flexDirection: 'column', gap: LAYER_INNER_GAP },
+                style: { marginTop: LAYER_INNER_GAP, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: LAYER_INNER_GAP },
               },
               children.map((child) => {
                 const childId = text(child.node && child.node.id);
@@ -3153,6 +3311,167 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * #86: the delete confirmation. A real modal, not `window.confirm`: the
+     * title names the object, the body spells out how many cards and history
+     * entries it takes with it, and the only two focusable controls are
+     * Cancel and Delete. Escape cancels, focus starts on Cancel, Tab cycles
+     * between the two buttons (the board behind the overlay is unreachable),
+     * and a failed request leaves the dialog open with the Host's message.
+     */
+    function DeleteDialog(props) {
+      const t = props.t;
+      const target = record(props.target) || {};
+      const kind = text(target.kind) === 'track' ? 'track' : 'node';
+      const name = text(target.name) || text(target.id) || t(kind === 'track' ? 'untitled_track' : 'untitled_node');
+      const id = text(target.id);
+      const cards = numOr(target.cards, 0);
+      const history = numOr(target.history, 0);
+      const busy = props.busy === true;
+      const cancelRef = React.useRef(null);
+      const confirmRef = React.useRef(null);
+
+      // Focus starts on Cancel, the safe choice.
+      React.useEffect(() => {
+        const element = cancelRef.current;
+        if (element && typeof element.focus === 'function') element.focus();
+      }, []);
+
+      React.useEffect(() => {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
+        const onKeyDown = (event) => {
+          if (!event) return;
+          if (event.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') event.preventDefault();
+            if (!busy && typeof props.onCancel === 'function') props.onCancel();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          // Only these two buttons exist inside the modal, so Tab can never
+          // reach the page behind it.
+          const items = [cancelRef.current, confirmRef.current].filter(Boolean);
+          if (typeof event.preventDefault === 'function') event.preventDefault();
+          if (items.length === 0) return;
+          const active = typeof document.activeElement === 'undefined' ? null : document.activeElement;
+          const current = items.indexOf(active);
+          const step = event.shiftKey ? -1 : 1;
+          const next = items[(current + step + items.length) % items.length];
+          if (next && typeof next.focus === 'function') next.focus();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [busy, props.onCancel]);
+
+      const title = tpl(t(kind === 'track' ? 'delete_dialog_track' : 'delete_dialog_card'), { name, title: name });
+      const cardKey =
+        kind === 'track'
+          ? cards === 1
+            ? 'delete_cards_one'
+            : 'delete_cards_count'
+          : cards === 1
+            ? 'delete_cards_sub_one'
+            : 'delete_cards_sub_count';
+      const cardText = tpl(t(cardKey), { n: cards });
+      const historyText = tpl(t(history === 1 ? 'delete_events_one' : 'delete_events_count'), { n: history });
+      const impact = tpl(t('delete_impact'), { cards: cardText, events: historyText });
+      const error = text(props.error);
+
+      return h(
+        'div',
+        {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': `${PREFIX}-delete-title`,
+          'data-delete-dialog': id,
+          style: {
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            background: 'rgba(0, 0, 0, 0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            boxSizing: 'border-box',
+          },
+        },
+        h('div', {
+          key: 'backdrop',
+          'aria-hidden': 'true',
+          onClick: () => {
+            if (!busy && typeof props.onCancel === 'function') props.onCancel();
+          },
+          style: { position: 'absolute', inset: 0 },
+        }),
+        h(
+          'div',
+          {
+            key: 'panel',
+            style: {
+              position: 'relative',
+              width: 'min(440px, 100%)',
+              background: T.bg,
+              color: T.text,
+              border: `1px solid ${T.border}`,
+              borderRadius: 10,
+              boxShadow: '0 14px 40px rgba(0, 0, 0, 0.28)',
+              padding: '16px 18px 14px',
+              boxSizing: 'border-box',
+              display: 'grid',
+              gap: 9,
+            },
+          },
+          h(
+            'div',
+            { id: `${PREFIX}-delete-title`, style: { fontSize: fs('heading'), fontWeight: 600 } },
+            title,
+          ),
+          h('div', { style: { fontSize: fs('body'), color: T.text2, lineHeight: 1.5 } }, impact),
+          h('div', { style: { fontSize: fs('meta'), color: T.text3 } }, t('delete_no_undo')),
+          error
+            ? h(
+                'div',
+                { role: 'alert', 'data-delete-error': 'true', style: { fontSize: fs('meta'), color: T.danger } },
+                tpl(t('delete_failed'), { message: error }),
+              )
+            : null,
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 } },
+            h(
+              'button',
+              {
+                ref: cancelRef,
+                autoFocus: true,
+                type: 'button',
+                onClick: () => {
+                  if (!busy && typeof props.onCancel === 'function') props.onCancel();
+                },
+                disabled: busy,
+                style: actionButton('secondary', busy),
+                ...ACTION_FOCUS,
+              },
+              t('cancel'),
+            ),
+            h(
+              'button',
+              {
+                ref: confirmRef,
+                type: 'button',
+                onClick: () => {
+                  if (!busy && typeof props.onConfirm === 'function') props.onConfirm();
+                },
+                disabled: busy,
+                style: dangerButton(busy),
+                ...ACTION_FOCUS,
+              },
+              t('delete_confirm'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    /**
      * The header every layer below the overview draws: the object's name, its own
      * actions, and one meta line whose slots always keep the same order — status
      * summary, count, age, staleness and, for a node, the track it belongs to.
@@ -3244,6 +3563,20 @@ window.__ModuleLoader__.load({
       // The node page's field editor is page state, not board data: closing it
       // or cancelling only throws the draft away (#81).
       const [editingFields, setEditingFields] = React.useState(false);
+      // #83: opening a node page marks its newest comment as read in this
+      // browser. The state bump repaints the cards in this same commit, so the
+      // root card's dot turns hollow now instead of on the next poll.
+      const [, setSeenVersion] = React.useState(0);
+      const nodeCommentAt = isNode && rootNode ? latestCommentAt(rootNode) : '';
+      React.useEffect(() => {
+        if (!isNode || !rootNodeId || nodeCommentAt === '') return;
+        if (writeSeenAt(rootNodeId, nodeCommentAt)) setSeenVersion((value) => value + 1);
+      }, [isNode, rootNodeId, nodeCommentAt]);
+      // The delete confirmation (#86) is page state too: opening it writes
+      // nothing, Cancel closes it, and Escape never reaches the board.
+      const [deleteOpen, setDeleteOpen] = React.useState(false);
+      const [deleteBusy, setDeleteBusy] = React.useState(false);
+      const [deleteError, setDeleteError] = React.useState('');
       const firstLevel = isNode ? (rootEntry ? rootEntry.children : []) : forest;
       const presentKinds = KINDS.filter((kind) => firstLevel.some((entry) => kindOf(entry.node) === kind));
       const activeKind = presentKinds.indexOf(kindFilter) >= 0 ? kindFilter : '';
@@ -3423,6 +3756,70 @@ window.__ModuleLoader__.load({
       const trackName = text(track.name) || trackId || t('untitled_track');
       const addCardLabel = tpl(t('add_card_in'), { name });
       const editFieldsLabel = tpl(t('edit_fields_in'), { title: name });
+
+      /* ------------------------------ delete #86 ------------------------------ */
+
+      // What the confirmation promises. A node takes its whole subtree with it;
+      // a track takes every node it holds. The history count is what this page
+      // can see (the Host serves the newest events), so it is an honest lower
+      // bound rather than a silent guess.
+      let deleteTarget = null;
+      if (isNode && rootEntry) {
+        const ids = [];
+        const collect = (entry) => {
+          ids.push(entry.id);
+          list(entry.children).forEach(collect);
+        };
+        collect(rootEntry);
+        deleteTarget = {
+          kind: 'node',
+          id: rootNodeId,
+          name,
+          cards: ids.length - 1,
+          history: list(props.events).filter((event) => record(event) && ids.indexOf(text(event.node)) >= 0).length,
+          body: { node: rootNodeId },
+        };
+      } else if (!isNode) {
+        deleteTarget = {
+          kind: 'track',
+          id: trackId,
+          name,
+          cards: trackNodes.length,
+          history: list(props.events).filter((event) => record(event) && text(event.track) === trackId).length,
+          body: { track: trackId, cascade: true },
+        };
+      }
+
+      const openDelete = () => {
+        setDeleteOpen(true);
+        setDeleteError('');
+      };
+
+      const closeDelete = () => {
+        if (deleteBusy) return;
+        setDeleteOpen(false);
+        setDeleteError('');
+      };
+
+      const confirmDelete = () => {
+        if (deleteBusy || !deleteTarget) return;
+        setDeleteBusy(true);
+        setDeleteError('');
+        postJson(DELETE_ROUTE, deleteTarget.body)
+          .then((result) => {
+            setDeleteBusy(false);
+            setDeleteOpen(false);
+            // The page the reader came from is one level up: a node returns to
+            // its track, a track to the board. The board confirms the removal.
+            if (typeof props.onDeleted === 'function') {
+              props.onDeleted({ kind: deleteTarget.kind, id: deleteTarget.id, trackId, result });
+            }
+          })
+          .catch((fetchError) => {
+            setDeleteBusy(false);
+            setDeleteError(text(fetchError && fetchError.message) || String(fetchError));
+          });
+      };
 
       const meta = [];
       if (isNode) {
@@ -3666,6 +4063,21 @@ window.__ModuleLoader__.load({
                       t('edit_fields'),
                     )
                   : null,
+                deleteTarget
+                  ? h(
+                      'button',
+                      {
+                        key: 'delete-card',
+                        type: 'button',
+                        onClick: openDelete,
+                        title: t('delete_card'),
+                        'aria-label': t('delete_card'),
+                        style: dangerButton(false),
+                        ...ACTION_FOCUS,
+                      },
+                      t('delete_card'),
+                    )
+                  : null,
               ].filter(Boolean)
             : [
                 h(
@@ -3681,7 +4093,22 @@ window.__ModuleLoader__.load({
                   },
                   `+ ${t('add_card')}`,
                 ),
-              ],
+                deleteTarget
+                  ? h(
+                      'button',
+                      {
+                        key: 'delete-track',
+                        type: 'button',
+                        onClick: openDelete,
+                        title: t('delete_track'),
+                        'aria-label': t('delete_track'),
+                        style: dangerButton(false),
+                        ...ACTION_FOCUS,
+                      },
+                      t('delete_track'),
+                    )
+                  : null,
+              ].filter(Boolean),
           meta,
         }),
         editingFields && isNode
@@ -3733,6 +4160,17 @@ window.__ModuleLoader__.load({
           : null,
         tree,
         sections,
+        deleteOpen && deleteTarget
+          ? h(DeleteDialog, {
+              key: 'delete-dialog',
+              t,
+              target: deleteTarget,
+              busy: deleteBusy,
+              error: deleteError,
+              onCancel: closeDelete,
+              onConfirm: confirmDelete,
+            })
+          : null,
       );
     }
 
@@ -5299,6 +5737,9 @@ window.__ModuleLoader__.load({
       const payloadRef = React.useRef(null);
       const loadRef = React.useRef(null);
       const nodeRefreshTimer = React.useRef(0);
+      // #86: "Deleted <id>" lives for five seconds on the page one level up.
+      const deletedTimer = React.useRef(0);
+      const [deletedNotice, setDeletedNotice] = React.useState(null);
       const now = useNow(CLOCK_MS);
 
       // A page that closes while an optimistic edit is waiting for its re-read
@@ -5306,6 +5747,7 @@ window.__ModuleLoader__.load({
       React.useEffect(
         () => () => {
           if (nodeRefreshTimer.current) clearTimeout(nodeRefreshTimer.current);
+          if (deletedTimer.current) clearTimeout(deletedTimer.current);
         },
         [],
       );
@@ -5523,6 +5965,30 @@ window.__ModuleLoader__.load({
       );
       const toggleFilter = React.useCallback(() => setActionableOnly((value) => !value), []);
 
+      // #86: a delete success steps one level up (node -> track, track ->
+      // board) and names what went away for five seconds. The refresh is the
+      // ordinary load path, so a poll already in flight absorbs it.
+      const handleDeleted = React.useCallback(
+        (info) => {
+          const deletedId = text(info && info.id);
+          const trackId = text(info && info.trackId);
+          if (text(info && info.kind) === 'node') {
+            const trackStillThere = tracks.some((track) => text(track.id) === trackId);
+            setView(trackStillThere ? { kind: 'track', trackId } : { kind: 'board' });
+          } else {
+            setView({ kind: 'board' });
+          }
+          setDeletedNotice(deletedId === '' ? null : { id: deletedId });
+          if (deletedTimer.current) clearTimeout(deletedTimer.current);
+          deletedTimer.current = setTimeout(() => {
+            deletedTimer.current = 0;
+            setDeletedNotice(null);
+          }, 5000);
+          refresh();
+        },
+        [tracks, refresh],
+      );
+
       const notifyTarget = record(board.notify_target);
       const notifyLast = record(board.notify_last);
       const notifyTargetId = notifyTarget ? text(notifyTarget.session_id) : '';
@@ -5665,6 +6131,7 @@ window.__ModuleLoader__.load({
             onOpenTrack: () => openTrack(text((layerObject.track && layerObject.track.id) || '')),
             onRefresh: refresh,
             onNodeSaved: applyNodeUpdate,
+            onDeleted: handleDeleted,
           }),
         );
       } else {
@@ -5944,6 +6411,25 @@ window.__ModuleLoader__.load({
                 tpl(t(total === 1 ? 'node_one' : 'node_count'), { n: total }),
               ),
               stale ? staleBadge(t) : null,
+            )
+          : null,
+        deletedNotice
+          ? h(
+              'div',
+              {
+                role: 'status',
+                'data-deleted-notice': deletedNotice.id,
+                style: {
+                  fontSize: fs('body'),
+                  color: T.text2,
+                  background: T.sunken,
+                  border: `1px solid ${T.border}`,
+                  borderRadius: 6,
+                  padding: '5px 8px',
+                  marginBottom: 9,
+                },
+              },
+              tpl(t('deleted_notice'), { id: deletedNotice.id }),
             )
           : null,
         h(ErrorBanner, { key: 'banner', t, payloadError, fetchError, degraded }),

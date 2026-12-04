@@ -3193,3 +3193,206 @@ describe('one recursive NodeView, any depth', () => {
     }
   });
 });
+
+describe('comment badge on node cards (#83)', () => {
+  const LATEST = '2026-12-02T11:45:02.594Z';
+  const EARLIER = '2026-12-02T11:43:39.063Z';
+
+  /** The fixture's `Tune schedule` card with exactly `comments`. */
+  function commentedBoard(comments) {
+    const payload = fixtureBoard();
+    const target = payload.board.tracks[0].nodes.filter((entry) => entry.id === 't1-4')[0];
+    target.comments = comments;
+    return payload;
+  }
+
+  function twoComments() {
+    return [
+      { id: 'c1', at: EARLIER, author: 'agent', body: 'first note' },
+      { id: 'c2', at: LATEST, author: 'agent', body: 'second note' },
+    ];
+  }
+
+  /** A localStorage stand-in that records accesses and can seed entries. */
+  function memoryStorage(seed = {}) {
+    const store = { ...seed };
+    const accesses = [];
+    return {
+      store,
+      accesses,
+      getItem(name) {
+        accesses.push(['get', name]);
+        return Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null;
+      },
+      setItem(name, value) {
+        accesses.push(['set', name, String(value)]);
+        store[name] = String(value);
+      },
+      removeItem(name) {
+        accesses.push(['remove', name]);
+        delete store[name];
+      },
+      clear() {
+        accesses.push(['clear']);
+      },
+      key() {
+        return null;
+      },
+    };
+  }
+
+  function openBaseline(board, locale = 'en') {
+    const label = `${locale === 'zh' ? '開啟 track 頁面' : 'Open track page'} — Baseline`;
+    const link = labelled(board.tree, label);
+    assert.equal(link.length, 1, 'the Baseline track link is on the board');
+    return board.click(link[0]);
+  }
+
+  function badges(tree, nodeId) {
+    return findAll(
+      tree,
+      (element) =>
+        element.type === 'span' &&
+        element.props &&
+        element.props['data-comment-badge'] === nodeId,
+    );
+  }
+
+  function withStorage(storage, run) {
+    const original = globalThis.localStorage;
+    globalThis.localStorage = storage;
+    return Promise.resolve()
+      .then(run)
+      .finally(() => {
+        if (original === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = original;
+      });
+  }
+
+  test('a node without comments draws no badge at all', async () => {
+    await withStorage(memoryStorage(), async () => {
+      const board = await renderBoard(fixtureBoard());
+      try {
+        const page = openBaseline(board);
+        assert.equal(badges(page, 't1-4').length, 0, 'no comments, no marker — not even a zero');
+      } finally {
+        board.dispose();
+      }
+    });
+  });
+
+  test('two comments draw the total, inside the existing meta row', async () => {
+    await withStorage(memoryStorage(), async () => {
+      const board = await renderBoard(commentedBoard(twoComments()));
+      try {
+        const page = openBaseline(board);
+        const badge = badges(page, 't1-4');
+        assert.equal(badge.length, 1, 'one badge for the node');
+        assert.equal(badge[0].props['data-comment-count'], '2');
+        assert.equal(textOf(badge[0]), '2', 'the visible number is the total comment count');
+
+        const card = findAll(page, (element) => element.props && element.props['data-node-view'] === 't1-4')[0];
+        assert.ok(card, 'the node card is rendered');
+        const meta = findAll(
+          card,
+          (element) => typeof element.props.className === 'string' && element.props.className.endsWith('-view-meta'),
+        )[0];
+        assert.ok(meta, 'the card has its meta row');
+        assert.ok(findAll(meta, (element) => element === badge[0]).length === 1, 'the badge sits in the meta row, not a new row');
+      } finally {
+        board.dispose();
+      }
+    });
+  });
+
+  test('a seen timestamp at the newest comment leaves the dot hollow and unlabelled', async () => {
+    await withStorage(memoryStorage({ 'exp-board-seen:t1-4': LATEST }), async () => {
+      const board = await renderBoard(commentedBoard(twoComments()));
+      try {
+        const page = openBaseline(board);
+        const badge = badges(page, 't1-4')[0];
+        assert.ok(badge, 'the count still renders');
+        assert.equal(badge.props['data-comment-new'], undefined, 'nothing is newer than the stored timestamp');
+        assert.equal(badge.props['aria-label'], undefined, 'a read node carries no new-comment announcement');
+        const dot = findAll(badge, (element) => element.props && element.props['aria-hidden'] === 'true')[0];
+        assert.equal(dot.props.style.background, 'transparent', 'the read dot is hollow');
+        assert.equal(dot.props.style.border, '1px solid var(--dsw-alias-label-tertiary, #6e7781)');
+      } finally {
+        board.dispose();
+      }
+    });
+  });
+
+  test('an older seen timestamp fills the dot blue and names the new comments in both locales', async () => {
+    await withStorage(memoryStorage({ 'exp-board-seen:t1-4': '2026-12-02T11:00:00.000Z' }), async () => {
+      const en = await renderBoard(commentedBoard(twoComments()));
+      try {
+        const page = openBaseline(en);
+        const badge = badges(page, 't1-4')[0];
+        assert.equal(badge.props['data-comment-new'], '2');
+        assert.equal(badge.props['aria-label'], '2 new comments');
+        const dot = findAll(badge, (element) => element.props && element.props['aria-hidden'] === 'true')[0];
+        assert.equal(dot.props.style.background, 'var(--dsw-static-blue-500, #3b82f6)', 'the new dot is filled');
+      } finally {
+        en.dispose();
+      }
+
+      const zh = await renderBoard(commentedBoard(twoComments()), { locale: 'zh' });
+      try {
+        const page = openBaseline(zh, 'zh');
+        const badge = badges(page, 't1-4')[0];
+        assert.equal(badge.props['aria-label'], '2 則新留言');
+      } finally {
+        zh.dispose();
+      }
+    });
+  });
+
+  test('opening the node page stores the newest comment time and turns the dot hollow', async () => {
+    const storage = memoryStorage();
+    await withStorage(storage, async () => {
+      const board = await renderBoard(commentedBoard(twoComments()));
+      try {
+        const boardBadge = badges(board.tree, 't1-4')[0];
+        assert.ok(boardBadge, 'the board overview already marks the node');
+        assert.equal(boardBadge.props['data-comment-new'], '2', 'nothing was read yet');
+
+        const page = openNodePage(board, 'Tune schedule');
+        assert.equal(storage.store['exp-board-seen:t1-4'], LATEST, 'the newest comment time is written on mount');
+        const nodeBadge = badges(page, 't1-4')[0];
+        assert.ok(nodeBadge, 'the node page keeps the total');
+        assert.equal(nodeBadge.props['data-comment-new'], undefined, 'the dot is read in the same commit');
+      } finally {
+        board.dispose();
+      }
+    });
+  });
+
+  test('unavailable localStorage treats every comment as read and never throws', async () => {
+    const hostile = {
+      getItem() {
+        throw new Error('storage disabled');
+      },
+      setItem() {
+        throw new Error('storage disabled');
+      },
+      removeItem() {
+        throw new Error('storage disabled');
+      },
+    };
+    await withStorage(hostile, async () => {
+      const board = await renderBoard(commentedBoard(twoComments()));
+      try {
+        const page = openBaseline(board);
+        const badge = badges(page, 't1-4')[0];
+        assert.ok(badge, 'the count still renders');
+        assert.equal(badge.props['data-comment-new'], undefined, 'without storage nothing is known to be new');
+        assert.equal(badge.props['aria-label'], undefined);
+        const nodePage = openNodePage(board, 'Tune schedule');
+        assert.ok(badges(nodePage, 't1-4')[0], 'the node page still renders with no storage');
+      } finally {
+        board.dispose();
+      }
+    });
+  });
+});
