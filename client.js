@@ -165,6 +165,109 @@ window.__ModuleLoader__.load({
     const KINDS = ['setup', 'run', 'sweep', 'eval', 'comparison', 'incident', 'decision', 'deliverable'];
 
     /**
+     * #78: the board's view state lives in the URL hash as a whitelist query
+     * string — `#track=track4&node=t4-3&kind=eval&q=loss&size=large&collapsed=0`.
+     * Only these six keys are read. Ids are limited to the same shape the Host
+     * accepts, so a hand-crafted `#track=<script>` is simply not an id; every
+     * value is rendered as React text, never as markup. Unknown keys and
+     * illegal values are dropped the next time the board writes the hash.
+     */
+    const VIEW_HASH_KEYS = ['track', 'node', 'kind', 'q', 'size', 'collapsed'];
+    const VIEW_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+    const VIEW_QUERY_MAX = 200;
+
+    /** The page's current hash, without the leading '#'. */
+    function currentHash() {
+      try {
+        if (typeof window === 'undefined' || !window || !window.location) return '';
+        return text(window.location.hash).replace(/^#/, '');
+      } catch (error) {
+        return '';
+      }
+    }
+
+    function decodeHashValue(value) {
+      try {
+        return decodeURIComponent(value);
+      } catch (error) {
+        return '';
+      }
+    }
+
+    /** Parse the hash into the six view fields, dropping anything not legal. */
+    function parseViewHash(hash) {
+      const out = { track: '', node: '', kind: '', q: '', size: '', collapsed: null };
+      const raw = text(hash).replace(/^#/, '');
+      if (raw === '') return out;
+      raw.split('&').forEach((part) => {
+        if (part === '') return;
+        const at = part.indexOf('=');
+        const key = at < 0 ? part : part.slice(0, at);
+        if (VIEW_HASH_KEYS.indexOf(key) < 0) return;
+        const value = decodeHashValue(at < 0 ? '' : part.slice(at + 1));
+        if (key === 'track' || key === 'node') {
+          if (VIEW_ID.test(value)) out[key] = value;
+          return;
+        }
+        if (key === 'kind') {
+          if (KINDS.indexOf(value) >= 0) out.kind = value;
+          return;
+        }
+        if (key === 'q') {
+          out.q = value.slice(0, VIEW_QUERY_MAX);
+          return;
+        }
+        if (key === 'size') {
+          if (DENSITIES.some((entry) => entry.id === value)) out.size = value;
+          return;
+        }
+        if (value === '0' || value === '1') out.collapsed = value === '1';
+      });
+      return out;
+    }
+
+    /** The view a parsed hash asks for; null means the board overview. */
+    function viewFromHash(parsed) {
+      if (parsed.node !== '') return { kind: 'node', nodeId: parsed.node, trackId: parsed.track };
+      if (parsed.track !== '') return { kind: 'track', trackId: parsed.track };
+      return null;
+    }
+
+    /** Serialize one view plus the header state back into a hash string. */
+    function viewHash(view, extra) {
+      const parts = [];
+      const trackId = view.kind === 'track' || view.kind === 'node' ? text(view.trackId) : '';
+      if (trackId !== '') parts.push(`track=${encodeURIComponent(trackId)}`);
+      if (view.kind === 'node' && text(view.nodeId) !== '') {
+        parts.push(`node=${encodeURIComponent(text(view.nodeId))}`);
+      }
+      if (text(extra.kind) !== '') parts.push(`kind=${encodeURIComponent(text(extra.kind))}`);
+      if (text(extra.q) !== '') parts.push(`q=${encodeURIComponent(text(extra.q))}`);
+      parts.push(`size=${encodeURIComponent(text(extra.size) || 'standard')}`);
+      parts.push(`collapsed=${extra.collapsed ? '1' : '0'}`);
+      return `#${parts.join('&')}`;
+    }
+
+    /**
+     * Replace the hash without touching the back/forward history: #72 keeps
+     * owning Back, and a click must never push a browser history entry (#78).
+     * Returns false when the environment has no location/history to write.
+     */
+    function writeViewHash(nextHash) {
+      try {
+        if (typeof window === 'undefined' || !window || !window.location) return false;
+        if (text(window.location.hash) === nextHash) return false;
+        const history = window.history;
+        if (!history || typeof history.replaceState !== 'function') return false;
+        const url = `${text(window.location.pathname)}${text(window.location.search)}${nextHash}`;
+        history.replaceState(history.state === undefined ? null : history.state, '', url);
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
+
+    /**
      * Per-kind colours. A card is either a light surface (the sunken page, the
      * white map card) or one of the board tile's solid done / active / blocked
      * fills, and the chip has to read on both, so it has two branches like the
@@ -6161,18 +6264,27 @@ window.__ModuleLoader__.load({
       const [payload, setPayload] = React.useState(null);
       const [fetchError, setFetchError] = React.useState('');
       const [fetching, setFetching] = React.useState(false);
-      const [view, setView] = React.useState({ kind: 'board' });
+      // #78: restore the page (and the header choices below) from the hash
+      // before the first paint. The pane variant lives inside a chat tab and
+      // must not rewrite the page URL, so it always starts at the board.
+      const firstHash = parseViewHash(page ? currentHash() : '');
+      const [view, setView] = React.useState(() => viewFromHash(firstHash) || { kind: 'board' });
       const [actionableOnly, setActionableOnly] = React.useState(false);
       // One kind filter for the whole drill-down: the track page filters its
       // top-level cards, a node page filters that node's direct sub-steps, and
       // the choice survives the trip between the two.
-      const [kindFilter, setKindFilter] = React.useState('');
+      const [kindFilter, setKindFilter] = React.useState(firstHash.kind);
       // #77: one query for the whole board. It is view state only — nothing
       // about it reaches the host, a route or the board file.
-      const [search, setSearch] = React.useState('');
+      const [search, setSearch] = React.useState(firstHash.q);
       // Where Escape returns to: the page the first keystroke left behind.
       const searchReturn = React.useRef(null);
-      const [density, setDensity] = React.useState(readDensity);
+      // #78: an explicit hash size wins over the remembered localStorage one
+      // (a link shows exactly the state its author saw).
+      const [density, setDensity] = React.useState(() => {
+        const index = DENSITIES.findIndex((entry) => entry.id === firstHash.size);
+        return index >= 0 ? index : readDensity();
+      });
       const scale = DENSITIES[density] ? DENSITIES[density].scale : 1;
       // Every nested component reads the same type scale; render is synchronous
       // so setting it here lands before any child style object is built.
@@ -6183,8 +6295,11 @@ window.__ModuleLoader__.load({
       };
       // #69: a board opens folded — every track is a header + tallies until
       // the reader opens it. Nothing about that is remembered across visits,
-      // so the next reader (or the same one tomorrow) always starts here.
-      const [collapsedAll, setCollapsedAll] = React.useState(true);
+      // so the next reader (or the same one tomorrow) always starts here;
+      // #78 lets a hash ask for the unfolded page instead.
+      const [collapsedAll, setCollapsedAll] = React.useState(
+        firstHash.collapsed === null ? true : firstHash.collapsed,
+      );
       const [collapsedMap, setCollapsedMap] = React.useState({});
       // Project headings are folded independently of the track cards inside
       // them; the state is keyed by the group label ('' is "Ungrouped").
@@ -6385,6 +6500,30 @@ window.__ModuleLoader__.load({
         if (view.kind === 'track' && !currentTrack) setView({ kind: 'board' });
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [payload, fallbackKey, Boolean(currentNode), Boolean(currentTrack)]);
+
+      // #78: every view or header choice writes the same state back into the
+      // hash with replaceState — never pushState — so a click does not pollute
+      // browser history and #72's in-app Back keeps owning its own stack.
+      // While the first payload is still loading the requested ids are kept as
+      // typed, so a slow load cannot drop the deep link; the fallback above
+      // clears a ghost id on the next render once the board is known.
+      const hashTrackId = breadcrumbTrack
+        ? text(breadcrumbTrack.id)
+        : view.kind === 'track' || view.kind === 'node'
+          ? text(view.trackId)
+          : '';
+      const hashNodeId = view.kind === 'node' ? text(atNode ? currentNode.node.id : view.nodeId) : '';
+      const hashSize = DENSITIES[density] ? DENSITIES[density].id : 'standard';
+      React.useEffect(() => {
+        if (!page) return;
+        writeViewHash(
+          viewHash(
+            { kind: hashNodeId ? 'node' : hashTrackId ? 'track' : 'board', trackId: hashTrackId, nodeId: hashNodeId },
+            { kind: kindFilter, q: searchQuery, size: hashSize, collapsed: collapsedAll },
+          ),
+        );
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [page, hashTrackId, hashNodeId, kindFilter, searchQuery, hashSize, collapsedAll]);
 
       const refresh = React.useCallback(() => {
         if (loadRef.current) loadRef.current();

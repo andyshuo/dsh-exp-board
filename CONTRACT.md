@@ -2194,3 +2194,84 @@ rule before the table turns the table-cell case red.
 `- freeze the config`, `- [x] fetch origin`, `**val loss 0.42**`, `---`, `1. fetch`) and
 `docs/evidence/detail-markdown-after.png` (this branch — one `h2`, one `h3`, one `ul` + one nested `ul`, one `ol`,
 one `hr`, `strong` + `em`, two task boxes with `aria-label` `Done` / `Not done`, and the fence and table unchanged).
+
+## v1.28: the board view state lives in the URL hash (#78, 2026-12-04)
+
+**The rule.** The full board page mirrors its view state into `window.location.hash` as one
+query-style string — a single `#`, then `&`-joined `key=value` pairs:
+
+`#track=track4&node=t4-3&kind=eval&q=loss&size=large&collapsed=0`
+
+| key | accepted value | absent means |
+| --- | --- | --- |
+| `track` | a Host-legal id (`^[A-Za-z0-9][A-Za-z0-9._-]*$`) | the board overview |
+| `node` | the same id shape; wins over `track` for which page opens | the track page |
+| `kind` | one of the eight content kinds | the `All` chip |
+| `q` | ≤200 characters, URL-decoded | an empty search |
+| `size` | `compact` / `standard` / `large` | the remembered localStorage size (`readDensity`) |
+| `collapsed` | `0` or `1` | `1` (the #69 folded default) |
+
+`parseViewHash` / `viewFromHash` / `viewHash` / `writeViewHash` (`client.js:175-268`) are the only
+readers and writers of the hash. `BoardPanel` parses it once for its lazy state initializers
+(`client.js:6270`), so the first paint is already the linked page, and one effect (`client.js:6513`)
+writes the state back after every view or header change.
+
+**Only replaceState.** Every update goes through `history.replaceState` — never `pushState` — so a
+click does not add a browser history entry: the browser Back keeps doing whatever it did before
+(the page can leave), and the in-app `‹ Back` keeps walking #72's own `viewStack`. The existing
+`history.state` is forwarded unchanged, and the written URL is `pathname + search + hash`, so a
+DSH route/query token is preserved.
+
+**Restore rules.** The hash decides the first page before the poll lands, and the poll then resolves
+it against the board. A `node` the board no longer has falls back to its track; a missing `track`
+falls back to the board; either dead id is removed from the hash on the next write while the rest of
+the link stays. A `#node=…` without `track` is canonicalised with the track the node really belongs
+to. An explicit `size` beats the remembered localStorage size — and restoring a link does not
+overwrite that remembered preference. A bare link keeps the #69 folded board; `collapsed=0` opens it
+and **Collapse all** writes `collapsed=1` again.
+
+**Safety.** Only the six keys are read; ids must match the Host's id shape, `kind` must be a known
+kind and `size` a known preset, so `#track=<script>` is simply not an id. Unknown keys and illegal
+values are dropped from the hash at the first write. Every value is rendered as React text (the
+search box value, the breadcrumb, a card id); there is no `innerHTML`, `dangerouslySetInnerHTML` or
+`eval` on this path. The `variant: 'pane'` board is embedded in a chat tab and neither reads nor
+writes the page URL.
+
+**Scope.** Client-only: no Host change, no route, no data-model field, no version bump and no new
+dependency. It is rebased on `main` `76eb462` and keeps the recursive layer #90/#91, the field editor
+#94, the delete UI #98, the header search #96, the #99/#101 card cap and #102's detail markdown
+untouched.
+
+**Tests.** `tests/client/view-state.test.js` (13 cases): a `#track` / `#track&node` / bare `#node`
+mount renders that page directly; a click on a track and a node writes the ids and Back drops the
+node; Back from a deep-linked node returns to the board because the #72 stack starts empty;
+`#track=track1&node=ghost` shows the track page and clears only `node`; `#track=ghost&node=ghost2`
+shows the board and clears both; kind + query + size + collapsed restore together and re-mount from
+the written link produces the same state; hash `size` beats localStorage `compact` and does not write
+storage; size / search / the global fold each rewrite the hash; an invalid `kind`/`size` falls back
+and is dropped; a crafted `<script>`/`<img>` hash produces no `innerHTML` path, no raw markup in the
+hash and no track/node; unknown extra params do not survive the first write. The pre-existing #72
+back-history cases stay green.
+
+`node --test` (Node v26.3.0, macOS arm64) → **430 pass / 0 fail** (`origin/main` `76eb462` = 417;
+13 new). Red→green: removing the hash restore fails the three deep-link mounts; removing the
+fallback effect fails both dead-id cases; writing with `pushState` fails the click case; accepting
+any id string fails the crafted-hash case; ignoring `firstHash` for density fails the localStorage
+precedence case.
+
+**Visual evidence (900 CSS px wide × 1200, 2×, light theme).** The baseline is `origin/main`
+`76eb462`, the after shots are this branch; both render the same fixture board (3 tracks / 10 nodes,
+the issue's `track4` / `t4-3`) through the real `client.js` with React 17.0.2 in headless Chrome.
+`docs/evidence/view-state-before-deeplink.png` and `-before-reload.png` open
+`#track=track4&node=t4-3`: the baseline ignores the hash and shows the folded board home, with zero
+`replaceState` calls, and F5 does it again. `view-state-after-deeplink.png` and `-after-reload.png`
+show the node page (“Closed-loop eval”, crumb `Board / Track 4: Multi-view fusion / Closed-loop
+eval`, detail and sub-step `t4-3a` visible) after the same URL and after F5, with the hash
+canonicalised to `#track=track4&node=t4-3&size=standard&collapsed=1`.
+`view-state-after-choices.png` restores `#track=track4&kind=eval&q=ep300&size=large&collapsed=0`:
+the `Eval` chip is selected, the box reads `ep300`, `Large` is pressed, the board is unfolded
+(`Collapse all`), and the page reads `“ep300” → 1 node`. `view-state-after-ghost.png` opens
+`#track=track4&node=ghost` and lands on the track page with the hash rewritten to
+`#track=track4&size=standard&collapsed=1`; the report keeps both `replaceState` calls.
+`docs/evidence/view-state-report.json` records the requested and canonical hash, the breadcrumb,
+rendered cards, hash calls, the 900 px document width and zero console errors for every capture.
