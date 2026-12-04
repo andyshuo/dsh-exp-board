@@ -176,10 +176,38 @@ function treeBoard() {
   return payload;
 }
 
+/**
+ * One track with both kinds of relation: a parent chain (e-1 → e-3 → e-5, e-4),
+ * a dependency between two roots (e-2 → e-1) and one from a root into a
+ * sub-step (e-3 depends on e-2).
+ */
+function layerEdgesBoard() {
+  const payload = fixtureBoard();
+  payload.board.tracks = [
+    {
+      id: 'edges',
+      name: 'Edges',
+      goal: 'Arrows at every depth',
+      nodes: [
+        node('e-1', 'Alpha', 'done', { kind: 'setup' }),
+        node('e-2', 'Beta', 'active', { kind: 'run', depends_on: ['e-1'] }),
+        node('e-3', 'Gamma', 'todo', { parent: 'e-1', kind: 'eval', depends_on: ['e-2'] }),
+        node('e-4', 'Delta', 'blocked', { parent: 'e-1', kind: 'sweep' }),
+        node('e-5', 'Epsilon', 'todo', { parent: 'e-3', kind: 'run' }),
+      ],
+    },
+  ];
+  payload.counts = { done: 1, active: 1, blocked: 1, todo: 2 };
+  return payload;
+}
+
 /** The two children of the fixture's `tune schedule`, typed for a filter test. */
 function childKindBoard() {
   const payload = fixtureBoard();
   const nodes = payload.board.tracks[0].nodes;
+  // A second kind on a *root*, so the track page's first level carries both
+  // kinds the filter offers — the filter narrows that level, and only there.
+  nodes.filter((each) => each.id === 't1-1')[0].kind = 'eval';
   nodes.filter((each) => each.id === 't1-4')[0].kind = 'run';
   nodes.filter((each) => each.id === 't1-4a')[0].kind = 'run';
   nodes.filter((each) => each.id === 't1-4b')[0].kind = 'eval';
@@ -494,6 +522,19 @@ function openNodePage(board, title) {
   assert.equal(openNode.length, 1, `the ${title} node link is on the track page`);
   return board.click(openNode[0]);
 }
+/** The layer's card-tree container (one per page below the overview). */
+function treeBox(tree) {
+  return findAll(tree, (element) => element.props && element.props['data-layer'] === 'tree')[0];
+}
+
+/** The arrow layer mounted inside a card tree, if the layer drew one. */
+function edgeBox(tree) {
+  return findAll(
+    tree,
+    (element) => element.type === 'svg' && element.props && element.props['data-edge-expected'],
+  )[0];
+}
+
 /** The TrackCard root section for a track name (group frames also use role=group). */
 function trackCard(tree, name) {
   return findAll(
@@ -726,24 +767,23 @@ describe('board render', () => {
 
       const trackPage = board.click(openTrack[0]);
       const trackText = textOf(trackPage);
-      assert.match(trackText, /Dependency map/);
-      assert.match(trackText, /Click a card for its full text/);
       assert.match(trackText, /Baseline/);
+      assert.match(trackText, /Finish the baseline/, 'the track goal sits in the layer header');
+      assert.doesNotMatch(trackText, /Dependency map/, 'the track map is gone: the cards are the view');
 
-      const miniCards = labelledStarting(trackPage, 'Open node page — ');
-      assert.equal(miniCards.length, 5, 'the map draws the five top-level nodes');
-
-      const map = findAll(
-        trackPage,
-        (node) => node.props && typeof node.props.className === 'string' && node.props.className.endsWith('-mini-flow'),
+      // Five forest roots, plus the two sub-steps nested inside Tune schedule.
+      const cards = labelledStarting(trackPage, 'Open node page — ');
+      assert.equal(cards.length, 7, 'every visible node is one card');
+      const layer = findAll(trackPage, (node) => node.props && node.props['data-layer'] === 'tree')[0];
+      assert.ok(layer, 'the layer draws one card tree');
+      assert.equal(layer.props['data-layer-nodes'], '7');
+      assert.equal(
+        layer.props['data-layer-edges'],
+        '4',
+        'two parent arrows plus Write report’s two dependencies',
       );
-      assert.equal(map.length, 1, 'the map has exactly one flow box');
-      assert.equal(map[0].props.style.rowGap, 68, 'levels leave room for the edge bus');
-      const mapRow = findAll(
-        trackPage,
-        (node) => node.props && typeof node.props.className === 'string' && node.props.className.endsWith('-mini-row'),
-      )[0];
-      assert.equal(mapRow.props.style.gap, 30, 'cards inside a level keep the column gap');
+      const edges = findAll(trackPage, (node) => node.type === 'svg' && node.props['data-edge-expected'])[0];
+      assert.ok(edges, 'the track layer mounts the arrow layer');
 
       const openNode = labelled(trackPage, 'Open node page — Tune schedule');
       assert.equal(openNode.length, 1);
@@ -757,6 +797,10 @@ describe('board render', () => {
       assert.match(nodeText, /Next \/ blocker/);
       assert.match(nodeText, /Raise LR to 2e-4/);
       assert.match(nodeText, /Depends on/);
+      const nodeLayer = findAll(nodePage, (node) => node.props && node.props['data-layer'] === 'tree')[0];
+      assert.ok(nodeLayer, 'the node page draws the same card tree');
+      assert.equal(nodeLayer.props['data-layer-nodes'], '3', 'the node, its two sub-steps');
+      assert.equal(nodeLayer.props['data-layer-edges'], '2', 'one parent arrow per sub-step');
     } finally {
       board.dispose();
     }
@@ -859,18 +903,30 @@ describe('board render', () => {
     }
   });
 
-  test('the track map draws top-level cards and a parent mini card shows +N', async () => {
+  test('the layer draws the top level as cards and nests the sub-steps inside their parent', async () => {
     const board = await renderBoard(fixtureBoard());
     try {
       const openTrack = labelled(board.tree, 'Open track page — Baseline');
       const trackPage = board.click(openTrack[0]);
-      const miniCards = labelledStarting(trackPage, 'Open node page — ');
-      assert.equal(miniCards.length, 5, 'the map draws the top level only');
-      assert.equal(labelled(trackPage, 'Open node page — Sweep LR').length, 0);
+      const roots = findAll(
+        trackPage,
+        (element) => element.props && element.props['data-node-view'] && element.props['data-depth'] === '0',
+      );
+      assert.equal(roots.length, 5, 'one card per forest root');
+      // The two sub-steps are cards too, one level in — not rows on a map.
+      const nested = findAll(
+        trackPage,
+        (element) => element.props && element.props['data-node-view'] && element.props['data-depth'] === '1',
+      );
+      assert.deepEqual(
+        nested.map((card) => card.props['data-node-view']),
+        ['t1-4a', 't1-4b'],
+        'the root card opened one level and its sub-steps are nested inside it',
+      );
+      assert.ok(textOf(trackPage).includes('Sweep LR'), 'a nested sub-step is readable on the track page');
 
-      const parentMini = miniCards.filter((card) => card.props['aria-label'] === 'Open node page — Tune schedule');
-      assert.equal(parentMini.length, 1);
-      assert.match(textOf(parentMini[0]), /\+2/, 'the parent mini card carries its sub-step count');
+      const parentCard = roots.filter((card) => card.props['data-node-view'] === 't1-4')[0];
+      assert.match(textOf(parentCard), /\+2/, 'the parent card carries its sub-step count');
     } finally {
       board.dispose();
     }
@@ -1249,7 +1305,7 @@ describe('kind badges and the track kind filter', () => {
       );
       assert.deepEqual(chips.map(textOf), ['All', 'Setup', 'Run', 'Sweep', 'Decision']);
       assert.equal(chips[0].props['aria-pressed'], 'true', 'the All chip starts selected');
-      assert.equal(labelledStarting(baselinePage, 'Open node page — ').length, 5);
+      assert.equal(labelledStarting(baselinePage, 'Open node page — ').length, 7);
 
       const sweep = kindChips(baselinePage).find((chip) => chip.props['data-kind'] === 'sweep');
       const filtered = board.click(sweep);
@@ -1269,7 +1325,7 @@ describe('kind badges and the track kind filter', () => {
 
       const all = kindChips(filtered).find((chip) => chip.props['data-kind'] === '');
       const restored = board.click(all);
-      assert.equal(labelledStarting(restored, 'Open node page — ').length, 5, 'All restores every card');
+      assert.equal(labelledStarting(restored, 'Open node page — ').length, 7, 'All restores every card');
     } finally {
       board.dispose();
     }
@@ -1306,105 +1362,299 @@ describe('kind badges and the track kind filter', () => {
   });
 });
 
-describe('track map folding', () => {
-  test('a 20-level chain folds its middle chunks and expands on demand', async () => {
+describe('one recursive layer: every page below the overview', () => {
+  /** Every NodeView root, in document order. */
+  function nodeViews(tree) {
+    return findAll(tree, (element) => element.props && typeof element.props['data-node-view'] === 'string');
+  }
+
+  /** The sub-step toggle of one node in the current tree. */
+  function toggleOf(tree, nodeId) {
+    const toggle = findAll(
+      tree,
+      (element) => element.props && element.props['data-substeps-toggle'] === nodeId,
+    )[0];
+    assert.ok(toggle, `the ${nodeId} sub-step control exists`);
+    return toggle;
+  }
+
+  function openTrack(board, name) {
+    const link = labelled(board.tree, `Open track page — ${name}`);
+    assert.equal(link.length, 1);
+    return board.click(link[0]);
+  }
+
+  /** The class names and text runs of a subtree, in document order. */
+  function shapeOf(view) {
+    const classes = [];
+    const texts = [];
+    walk(view, (node) => {
+      if (node.type === '#text') texts.push(node.text);
+      if (node.props && typeof node.props.className === 'string') classes.push(node.props.className);
+    });
+    return { classes, texts };
+  }
+
+  /** One node's own fields (not its descendants'), in document order. */
+  function ownFields(view) {
+    const out = [];
+    const visit = (node) => {
+      if (!node) return;
+      if (node.props && typeof node.props['data-node-field'] === 'string') {
+        out.push(node.props['data-node-field']);
+      }
+      if (node.props && typeof node.props['data-substeps'] === 'string') return;
+      const children = node.props && Array.isArray(node.props.children) ? node.props.children : [];
+      children.forEach(visit);
+    };
+    visit(view);
+    return out;
+  }
+
+  test('a 20-level track is one card tree: no map, no fold rows, one dependency arrow per link', async () => {
     const board = await renderBoard(deepChainBoard());
     try {
-      const openTrack = labelled(board.tree, 'Open track page — Deep chain');
-      assert.equal(openTrack.length, 1);
-      const trackPage = board.click(openTrack[0]);
-
-      let rows = foldRows(trackPage);
-      assert.equal(rows.length, 4, '20 levels split into four chunks');
-      assert.deepEqual(
-        rows.map((row) => row.props['aria-expanded']),
-        ['true', 'false', 'false', 'true'],
-        'only the first and last chunk start open',
-      );
-      assert.deepEqual(
-        rows.map((row) => row.props['aria-label'].split(' · ')[0]),
-        ['Levels 1–6', 'Levels 7–12', 'Levels 13–18', 'Levels 19–20'],
-      );
-      assert.match(
-        rows[1].props['aria-label'],
-        /6 nodes · Done 6 · 2 connections/,
-        'a folded row counts its nodes, statuses and crossing edges',
-      );
-
+      const trackPage = openTrack(board, 'Deep chain');
+      assert.equal(foldRows(trackPage).length, 0, 'the chunked mini map is gone');
+      assert.equal(labelled(trackPage, 'Expand all levels').length, 0);
+      assert.equal(labelled(trackPage, 'Collapse all levels').length, 0);
+      assert.equal(nodeViews(trackPage).length, 20, 'every forest root is a card');
+      const box = treeBox(trackPage);
+      assert.equal(box.props['data-layer-nodes'], '20');
+      assert.equal(box.props['data-layer-edges'], '19', 'one arrow per chain dependency');
+      assert.equal(edgeBox(trackPage).props['data-edge-expected'], '19');
       assert.equal(
-        labelledStarting(trackPage, 'Open node page — ').length,
-        8,
-        'only the two edge chunks render cards',
+        edgeBox(trackPage).props['data-edge-count'],
+        '0',
+        'a stub render has no geometry; the browser capture proves the measured count',
       );
-      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 1').length, 1);
-      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 6').length, 1);
-      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 7').length, 0, 'folded cards are absent');
-      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 13').length, 0, 'folded cards are absent');
-      assert.equal(labelled(trackPage, 'Open node page — Deep chain step 20').length, 1);
-
-      const oneOpen = board.click(rows[1]);
-      rows = foldRows(oneOpen);
-      assert.equal(rows[1].props['aria-expanded'], 'true', 'clicking a row expands its chunk');
-      assert.equal(labelledStarting(oneOpen, 'Open node page — ').length, 14);
-      assert.equal(labelled(oneOpen, 'Open node page — Deep chain step 7').length, 1);
-
-      const expandAll = findAll(
-        oneOpen,
-        (element) => element.props && element.props['aria-label'] === 'Expand all levels',
+      assert.equal(
+        box.props['data-layer-edge-sources'].split(',').length,
+        19,
+        'every arrow names the status of the node it leaves',
       );
-      assert.equal(expandAll.length, 1);
-      assert.equal(expandAll[0].props['aria-pressed'], 'false');
-
-      let allOpen = board.click(expandAll[0]);
-      assert.equal(labelledStarting(allOpen, 'Open node page — ').length, 20, 'expand all renders every card');
-
-      const collapseAll = findAll(
-        allOpen,
-        (element) => element.props && element.props['aria-label'] === 'Collapse all levels',
-      );
-      assert.equal(collapseAll.length, 1);
-      assert.equal(collapseAll[0].props['aria-pressed'], 'true');
-
-      const allFolded = board.click(collapseAll[0]);
-      assert.equal(labelledStarting(allFolded, 'Open node page — ').length, 0, 'collapse all hides every card');
-      assert.deepEqual(
-        foldRows(allFolded).map((row) => row.props['aria-expanded']),
-        ['false', 'false', 'false', 'false'],
-      );
+      assert.equal(box.props['data-layer-edge-sources'].split(',')[0], 'done');
     } finally {
       board.dispose();
     }
   });
 
-  test('a six-level chain keeps the flat map and shows no fold controls', async () => {
-    const board = await renderBoard(deepChainBoard());
+  test('the same object shows the same card tree on the track page and on its own page', async () => {
+    const board = await renderBoard(treeBoard());
     try {
-      const openTrack = labelled(board.tree, 'Open track page — Short chain');
-      assert.equal(openTrack.length, 1);
-      const trackPage = board.click(openTrack[0]);
+      // The track root: the object is the track, whose only forest root is t1-1.
+      const trackPage = openTrack(board, 'Nested');
+      // The node page of that same root: the object is the node itself.
+      const nodePage = board.click(labelled(trackPage, 'Open node page — Root')[0]);
 
-      assert.equal(labelledStarting(trackPage, 'Open node page — ').length, 6);
-      assert.equal(foldRows(trackPage).length, 0, 'a shallow track has no chunk rows');
-      assert.equal(labelled(trackPage, 'Expand all levels').length, 0);
-      assert.equal(labelled(trackPage, 'Collapse all levels').length, 0);
-
-      const flow = findAll(
-        trackPage,
-        (element) =>
-          element.props && typeof element.props.className === 'string' && element.props.className.endsWith('-mini-flow'),
-      )[0];
-      assert.equal(flow.props.style.rowGap, 68, 'the old level spacing is untouched');
-      assert.equal(
-        findAll(
-          trackPage,
-          (element) =>
-            element.props && typeof element.props.className === 'string' && element.props.className.endsWith('-mini-row'),
-        ).length,
-        6,
+      const onTrack = nodeViews(trackPage);
+      const onNode = nodeViews(nodePage);
+      assert.deepEqual(
+        onNode.map((view) => view.props['data-node-view']),
+        onTrack.map((view) => view.props['data-node-view']),
+        'the same cards in the same order',
       );
+      onTrack.forEach((view, index) => {
+        assert.deepEqual(shapeOf(onNode[index]).classes, shapeOf(view).classes, 'the same className sequence');
+        assert.deepEqual(shapeOf(onNode[index]).texts, shapeOf(view).texts, 'the same text runs');
+        assert.deepEqual(ownFields(onNode[index]), ownFields(view), 'the same fields in the same order');
+        assert.equal(onNode[index].props.style.padding, view.props.style.padding);
+        assert.equal(onNode[index].props.style.borderRadius, view.props.style.borderRadius);
+        assert.equal(onNode[index].props.style.background, view.props.style.background);
+      });
+      // Font tokens are shared by both pages (they read the same scale).
+      const titleOf = (view) =>
+        findAll(view, (element) => element.props && element.props['data-node-field'] === 'title')[0];
+      assert.deepEqual(
+        onNode.map((view) => titleOf(view).props.style.fontSize),
+        onTrack.map((view) => titleOf(view).props.style.fontSize),
+      );
+      assert.deepEqual(treeBox(nodePage).props['data-layer-nodes'], treeBox(trackPage).props['data-layer-nodes']);
+      assert.equal(
+        treeBox(nodePage).props['data-layer-edges'],
+        treeBox(trackPage).props['data-layer-edges'],
+        'both pages draw the same arrows',
+      );
+      assert.ok(edgeBox(nodePage), 'the node page mounts the arrow layer too');
     } finally {
       board.dispose();
     }
+  });
+
+  test('the arrow layer carries one arrow per visible relation, at every depth', async () => {
+    const board = await renderBoard(layerEdgesBoard());
+    try {
+      const trackPage = openTrack(board, 'Edges');
+      // Roots Alpha and Beta, plus Alpha's two sub-steps.
+      assert.deepEqual(
+        nodeViews(trackPage).map((view) => view.props['data-node-view']),
+        ['e-1', 'e-3', 'e-4', 'e-2'],
+      );
+      assert.equal(treeBox(trackPage).props['data-layer-edges'], '4');
+      assert.equal(
+        treeBox(trackPage).props['data-layer-edge-sources'],
+        'done,done,active,done',
+        'parent arrows take the parent status; the dependency arrow follows Beta',
+      );
+
+      // On Beta's own page only Beta is visible, so its dependency on Alpha has
+      // no visible source and draws nothing at all.
+      const betaPage = board.click(labelled(trackPage, 'Open node page — Beta')[0]);
+      assert.equal(nodeViews(betaPage).length, 1);
+      assert.equal(treeBox(betaPage).props['data-layer-edges'], '0');
+      assert.equal(edgeBox(betaPage), undefined, 'no relation, no arrow layer');
+
+      // Alpha's page: two parent arrows, then the third level's own arrow once
+      // its parent is opened.
+      const alphaPage = board.click(labelled(trackPage, 'Open node page — Alpha')[0]);
+      assert.equal(treeBox(alphaPage).props['data-layer-edges'], '2');
+      assert.deepEqual(
+        nodeViews(alphaPage).map((view) => view.props['data-node-view']),
+        ['e-1', 'e-3', 'e-4'],
+      );
+      const deeper = board.click(toggleOf(alphaPage, 'e-3'));
+      assert.deepEqual(
+        nodeViews(deeper).map((view) => view.props['data-node-view']),
+        ['e-1', 'e-3', 'e-5', 'e-4'],
+        'the third level renders inside its parent card',
+      );
+      assert.equal(nodeViews(deeper).filter((view) => view.props['data-node-view'] === 'e-5')[0].props['data-depth'], '2');
+      assert.equal(treeBox(deeper).props['data-layer-edges'], '3', 'the third level has its own arrow');
+      assert.equal(treeBox(deeper).props['data-layer-edge-sources'], 'done,todo,done');
+      assert.equal(edgeBox(deeper).props['data-edge-expected'], '3');
+
+      // Collapsing hides the third level and its arrow with it.
+      const collapsed = board.click(toggleOf(deeper, 'e-3'));
+      assert.equal(treeBox(collapsed).props['data-layer-edges'], '2');
+      const reopened = board.click(toggleOf(collapsed, 'e-3'));
+      assert.equal(treeBox(reopened).props['data-layer-edges'], '3');
+
+      // A leaf with no dependency mounts no arrow layer at all.
+      const leafPage = board.click(labelled(reopened, 'Open node page — Epsilon')[0]);
+      assert.equal(treeBox(leafPage).props['data-layer-edges'], '0');
+      assert.equal(edgeBox(leafPage), undefined, 'no empty svg is left behind');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('page-level text never clips: no nowrap + ellipsis inside the layer', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const nodePage = board.click(labelled(openTrack(board, 'Nested'), 'Open node page — Root')[0]);
+      const treeElement = treeBox(nodePage);
+      const offenders = findAll(
+        treeElement,
+        (element) =>
+          element.props &&
+          element.props.style &&
+          element.props['data-node-field'] !== 'id' &&
+          element.props.style.whiteSpace === 'nowrap' &&
+          element.props.style.textOverflow === 'ellipsis',
+      );
+      assert.deepEqual(
+        offenders.map((element) => element.props['data-node-field'] || element.type),
+        [],
+        'a card on the page wraps its own text instead of clipping it',
+      );
+      // The id stays a single line on purpose, but it is a short token, not page copy.
+      const title = findAll(
+        nodePage,
+        (element) => element.props && element.props['data-node-field'] === 'title',
+      )[0];
+      assert.equal(title.props.style.whiteSpace, 'pre-wrap');
+      assert.equal(title.props.style.overflowWrap, 'anywhere');
+      const summary = findAll(
+        nodePage,
+        (element) => element.props && element.props['data-node-field'] === 'summary',
+      )[0];
+      assert.equal(summary.props.style.whiteSpace, 'pre-wrap');
+      // A track page's cards wrap the same way.
+      const trackPage = openTrack(board, 'Nested');
+      const trackTitle = findAll(
+        trackPage,
+        (element) => element.props && element.props['data-node-field'] === 'title',
+      )[0];
+      assert.equal(trackTitle.props.style.whiteSpace, 'pre-wrap');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('sections are cards of the layer, and the detail inside one has no frame', async () => {
+    const board = await renderBoard(treeBoard());
+    try {
+      const nodePage = board.click(labelled(openTrack(board, 'Nested'), 'Open node page — Root')[0]);
+      const sections = findAll(
+        nodePage,
+        (element) => element.props && typeof element.props['data-section'] === 'string',
+      );
+      assert.deepEqual(
+        sections.map((section) => section.props['data-section']),
+        ['detail', 'comments', 'next', 'relations', 'history'],
+        'every node section is its own card',
+      );
+      sections.forEach((section) => {
+        assert.equal(section.props.style.background, 'var(--dsw-alias-bg-layer-3, rgba(127, 127, 127, 0.14))');
+        assert.match(section.props.style.border, /^1px solid /u);
+        assert.equal(section.props.style.borderRadius, 8);
+        assert.equal(section.props.style.padding, '12px 14px');
+        assert.ok(Number(section.props.style.marginLeft) > 0, 'indented so it reads as content of the card above');
+        assert.equal(section.props.style.minWidth, 0, 'a wide table can scroll inside its card');
+      });
+      // A track root shows the same kind of section card (its history).
+      const trackPage = openTrack(board, 'Nested');
+      assert.deepEqual(
+        findAll(trackPage, (element) => element.props && typeof element.props['data-section'] === 'string').map(
+          (section) => section.props['data-section'],
+        ),
+        ['history'],
+      );
+      // The detail text itself stays unframed (#23).
+      const detailCard = sections.filter((section) => section.props['data-section'] === 'detail')[0];
+      const detailText = findAll(
+        detailCard,
+        (element) =>
+          element.type === 'div' && element.props.style && element.props.style.whiteSpace === 'pre-wrap' && element.props.style.width === '100%',
+      )[0];
+      assert.ok(detailText, 'the detail body is there');
+      assert.equal(detailText.props.style.background, undefined);
+      assert.equal(detailText.props.style.border, undefined);
+      assert.equal(detailText.props.style.maxHeight, undefined);
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('an empty track renders the layer header and no card tree', async () => {
+    const board = await renderBoard(fixtureBoard());
+    try {
+      const trackPage = openTrack(board, 'Archive');
+      assert.equal(treeBox(trackPage), undefined, 'nothing to draw, no empty tree box');
+      assert.equal(edgeBox(trackPage), undefined);
+      assert.match(textOf(trackPage), /Archive/);
+      assert.match(textOf(trackPage), /No nodes in this track yet/);
+      assert.equal(labelled(trackPage, 'Add a card — Archive').length, 1, 'the track root can still take a card');
+    } finally {
+      board.dispose();
+    }
+  });
+
+  test('client.js keeps no per-page layout branch', () => {
+    const source = readFileSync(CLIENT, 'utf8');
+    // The two page components are gone; a track page and a node page are one view.
+    assert.doesNotMatch(source, /\b(TrackPage|NodePage|TrackGraph)\b/);
+    // No branch may pick a layout by page depth or by a page-kind flag.
+    assert.doesNotMatch(source, /\bdepth\s*===?\s*[23]\b/);
+    assert.doesNotMatch(source, /\blevel\s*===?\s*[23]\b/);
+    assert.doesNotMatch(source, /\bis(?:Track|Node)Page\b/);
+    // Allowed exceptions, by design:
+    //  - Level 0 keeps its own card layout (TrackCard / NodePill / NodePeek);
+    //  - `object.kind` chooses the header words and which node/forest is the root;
+    //  - `depth % 2` and the depth table pick a card's background tier, padding
+    //    and radius — never which fields or which layout is drawn.
+    assert.equal((source.match(/object\.kind/g) || []).length >= 1, true);
+    assert.equal((source.match(/atNode \|\| atTrack/g) || []).length, 1, 'one router branch renders both pages');
   });
 });
 
@@ -2597,9 +2847,8 @@ describe('one recursive NodeView, any depth', () => {
   test('a four-level tree renders four nested cards with the same fields at every level', async () => {
     const board = await renderBoard(treeBoard());
     try {
-      // Track page: the map draws the root; expand its chain level by level.
+      // Track page: the root card opens one level; expand the chain below it.
       let tree = openTrack(board, 'Nested');
-      tree = board.click(toggleOf(tree, 't1-1'));
       tree = board.click(toggleOf(tree, 't1-2'));
       tree = board.click(toggleOf(tree, 't1-3'));
 
@@ -2716,9 +2965,8 @@ describe('one recursive NodeView, any depth', () => {
   test('the same node has the same class and text sequence on the track page and on its own page', async () => {
     const board = await renderBoard(treeBoard());
     try {
-      // Track page: expand the root so its child card is rendered, collapsed.
-      let tree = openTrack(board, 'Nested');
-      tree = board.click(toggleOf(tree, 't1-1'));
+      // Track page: the root is open, so its child card is rendered, collapsed.
+      const tree = openTrack(board, 'Nested');
       const onTrack = nodeViews(tree).filter((view) => view.props['data-node-view'] === 't1-2')[0];
       assert.ok(onTrack, 'the child card is nested under the root');
 
@@ -2759,7 +3007,12 @@ describe('one recursive NodeView, any depth', () => {
       tree = board.click(run);
       assert.deepEqual(
         labelledStarting(tree, 'Open node page — ').map((card) => card.props['aria-label']),
-        ['Open node page — Tune schedule'],
+        [
+          'Open node page — Tune schedule',
+          'Open node page — Sweep LR',
+          'Open node page — Warm restart',
+        ],
+        'a matching root keeps its whole subtree; the other roots are filtered out',
       );
 
       // The node page filters its direct sub-steps with the same choice.
@@ -2785,7 +3038,11 @@ describe('one recursive NodeView, any depth', () => {
       );
       assert.deepEqual(
         labelledStarting(trackAgain, 'Open node page — ').map((card) => card.props['aria-label']),
-        ['Open node page — Tune schedule'],
+        [
+          'Open node page — Tune schedule',
+          'Open node page — Sweep LR',
+          'Open node page — Warm restart',
+        ],
         'the track page stayed filtered',
       );
 
@@ -2804,45 +3061,43 @@ describe('one recursive NodeView, any depth', () => {
     }
   });
 
-  test('a six-level chain keeps its map column readable and renders every level', async () => {
-    // A second root keeps the track page on the map (one root would take the
-    // single-row layout instead).
+  test('a six-level chain renders every level as a card with its own arrow', async () => {
     const payload = treeBoard();
     const nodes = payload.board.tracks[0].nodes;
     nodes.push(node('t1-5', 'Level five', 'active', { parent: 't1-4', kind: 'run', summary: 'Five summary' }));
     nodes.push(node('t1-6', 'Level six', 'todo', { parent: 't1-5', kind: 'decision', summary: 'Six summary' }));
-    nodes.push(node('t1-7', 'Side check', 'done', { kind: 'eval', summary: 'Second root' }));
 
     const board = await renderBoard(payload);
     try {
+      // The track page's only root opens on arrival; each level below is a click.
       let tree = openTrack(board, 'Nested');
-      const tiles = findAll(
-        tree,
-        (element) =>
-          element.props &&
-          typeof element.props.className === 'string' &&
-          element.props.className.endsWith('-mini-node'),
-      );
-      const chain = tiles.filter((tile) => tile.props['data-chain-depth'] === '5')[0];
-      assert.ok(chain, 'the six-level root is on the map');
-      // Every nested level costs the card 12px indent + 20px padding, so the
-      // column grows by the same 32px per level: depth six keeps 208px of text.
-      assert.equal(chain.props.style.width, 240 + 5 * 32);
-      const side = tiles.filter((tile) => tile.props['data-chain-depth'] === '0')[0];
-      assert.ok(side, 'a flat root keeps the plain column width');
-      assert.equal(side.props.style.width, 240);
-
-      // Expanding the chain level by level reaches depth six.
-      for (const id of ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5']) {
+      for (const id of ['t1-2', 't1-3', 't1-4', 't1-5']) {
         tree = board.click(toggleOf(tree, id));
       }
       assert.deepEqual(
         nodeViews(tree).map((view) => view.props['data-node-view']),
-        ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5', 't1-6', 't1-7'],
+        ['t1-1', 't1-2', 't1-3', 't1-4', 't1-5', 't1-6'],
+        'the chain nests to any depth inside one card tree',
       );
+      // Every level keeps the same fields and the same type scale; depth only
+      // changes the indent and the background tier.
       const deepest = nodeViews(tree).filter((view) => view.props['data-node-view'] === 't1-6')[0];
-      assert.equal(deepest.props.style.marginLeft, 12, 'each level still indents one step inside its parent');
       assert.equal(deepest.props['data-depth'], '5');
+      assert.equal(deepest.props.style.marginLeft, 12, 'each level indents one step inside its parent');
+      const titleOf = (view) =>
+        findAll(view, (element) => element.props && element.props['data-node-field'] === 'title')[0];
+      assert.deepEqual(
+        new Set(nodeViews(tree).map((view) => titleOf(view).props.style.fontSize)),
+        new Set([15]),
+        'no level enlarges or shrinks its title',
+      );
+      // One arrow per parent edge, all the way down.
+      assert.equal(treeBox(tree).props['data-layer-edges'], '5');
+      assert.equal(treeBox(tree).props['data-layer-edge-sources'], 'done,active,blocked,todo,active');
+      assert.equal(edgeBox(tree).props['data-edge-expected'], '5');
+      // The node page of the chain's root draws the same five arrows.
+      const rootPage = board.click(labelled(tree, 'Open node page — Root')[0]);
+      assert.equal(treeBox(rootPage).props['data-layer-edges'], '1', 'only the first level is open on arrival');
     } finally {
       board.dispose();
     }
@@ -2916,7 +3171,6 @@ describe('one recursive NodeView, any depth', () => {
     const board = await renderBoard(payload);
     try {
       let tree = openTrack(board, 'Nested');
-      tree = board.click(toggleOf(tree, 't1-1'));
       tree = board.click(toggleOf(tree, 't1-2'));
       const page = board.click(labelled(tree, 'Open node page — Grandchild')[0]);
 
