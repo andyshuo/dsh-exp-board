@@ -55,7 +55,7 @@ Track 2: Dataset B (Scaling)
 
 - **掛圖範例**：`board_attach_image { node: "t3-2", path: "/abs/path/loss.png", label: "train loss" }`。`path` 也可以用相對路徑（從 Session 工作目錄解析，例如 `demo-c5/out/loss.png`），或用 `cwd` 指定絕對基底；解析後的路徑寫在找不到檔案的錯誤訊息裡。同一張圖再掛一次回 `Already attached …`；要內嵌就再 `board_update { node: "t3-2", append_detail: "![train loss](asset:<剛回傳的 id>)" }`；曲線更新時掛新的一張並用 `label` 標版本（`val loss (step 40k)`），舊的留著。圖片存在資料檔旁的 `assets/<id>.<ext>`，`id` 是內容 sha256 前 16 個 hex；state 只留 `{ id, label, added_at }`（看板每 3 秒輪詢，payload 不隨圖片變大）。
 - **單一資料檔**：`~/.dsh/experiment-board/state.json`（`EXP_BOARD_FILE` 可覆寫）。
-  atomic 寫入、2-space JSON、附最近 200 筆狀態變更 `events`（`events_total` 記錄事件總數；超過上限時寫入工具會多一行
+  atomic 寫入、2-space JSON、附最近 200 筆事件 `events`（狀態變更、掛圖、刪除，以及 `kind: "edited"` 的內容編輯；`events_total` 記錄事件總數；超過上限時寫入工具會多一行
   `Trimmed: N oldest events (history keeps the newest 200)`，`board_view` 也會在標題下印 `History: 200 of 243 events (43 oldest trimmed)`），
   可以直接 `cat` 或進 git 備份。
 

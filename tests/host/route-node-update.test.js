@@ -69,7 +69,7 @@ function withoutTimestamps(board) {
 /* happy path                                                                 */
 /* -------------------------------------------------------------------------- */
 
-test('POST /exp-board/node/update changes every editable field and records a status event', async t => {
+test('POST /exp-board/node/update changes every editable field and records status + edited events', async t => {
   const box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());
   const before = storedNode(readBoard(box.stateFile), 't1-2');
@@ -109,14 +109,24 @@ test('POST /exp-board/node/update changes every editable field and records a sta
   assert.deepEqual(payload.node, node, 'the response carries the stored node for the optimistic update');
 
   const events = board.events;
-  assert.equal(events.length, eventsBefore + 1, 'a status change appends exactly one event');
-  const event = events.at(-1);
-  assert.equal(event.node, 't1-2');
-  assert.equal(event.track, 'track1');
-  assert.equal(event.from, 'active');
-  assert.equal(event.to, 'done');
-  assert.equal(event.summary, 'val 0.39 after 40k steps');
-  assert.equal(event.kind, undefined);
+  assert.equal(events.length, eventsBefore + 2, 'a status change appends the status event, then one edited event');
+  const statusEvent = events.at(-2);
+  assert.equal(statusEvent.node, 't1-2');
+  assert.equal(statusEvent.track, 'track1');
+  assert.equal(statusEvent.from, 'active');
+  assert.equal(statusEvent.to, 'done');
+  assert.equal(statusEvent.summary, 'val 0.39 after 40k steps');
+  assert.equal(statusEvent.kind, undefined);
+
+  const edited = events.at(-1);
+  assert.equal(edited.node, 't1-2');
+  assert.equal(edited.track, 'track1');
+  assert.equal(edited.from, '');
+  assert.equal(edited.to, '');
+  assert.equal(edited.kind, 'edited');
+  // `status` has its own event, so the edited event names the content fields.
+  assert.deepEqual(edited.fields, ['group', 'kind', 'next', 'parent', 'summary', 'title']);
+  assert.equal(edited.summary, 'Edited: group, kind, next, parent, summary, title');
 });
 
 test('the same payload through the route and board_update leaves the same board', async t => {
@@ -135,11 +145,12 @@ test('the same payload through the route and board_update leaves the same board'
   const routeBoard = readBoard(box.stateFile);
 
   assert.deepEqual(withoutTimestamps(routeBoard), withoutTimestamps(toolBoard));
-  assert.equal(routeBoard.events.length, 2);
-  assert.equal(toolBoard.events.length, 2);
+  assert.equal(routeBoard.events.length, 3);
+  assert.equal(toolBoard.events.length, 3);
+  assert.deepEqual(routeBoard.events.at(-1).fields, ['group', 'next', 'summary']);
 });
 
-test('the route does not append an event when the status does not change', async t => {
+test('the route appends one edited event for a content-only save and no status event', async t => {
   const box = createSandbox(t);
   seedBoard(box.stateFile, sampleBoard());
   const before = readBoard(box.stateFile);
@@ -147,9 +158,48 @@ test('the route does not append an event when the status does not change', async
   const response = await post(box, UPDATE, { node: 't1-2', title: 'Train Baseline v2' });
   assert.equal(response.statusCode, 200);
   const board = readBoard(box.stateFile);
-  assert.equal(board.events.length, before.events.length);
+  assert.equal(board.events.length, before.events.length + 1);
+  const event = board.events.at(-1);
+  assert.equal(event.kind, 'edited');
+  assert.equal(event.from, '');
+  assert.equal(event.to, '');
+  assert.deepEqual(event.fields, ['title']);
   assert.equal(storedNode(board, 't1-2').title, 'Train Baseline v2');
   assert.equal(storedNode(board, 't1-2').status, 'active');
+});
+
+test('a same-value route save appends no event and keeps the log byte-identical', async t => {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, sampleBoard());
+  const before = readBoard(box.stateFile);
+
+  const response = await post(box, UPDATE, {
+    node: 't1-2',
+    title: 'Train Baseline',
+    summary: 'val 0.42',
+    status: 'active',
+    group: 'Phase 1',
+    kind: '',
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(payloadOf(response).changed, []);
+  const after = readBoard(box.stateFile);
+  assert.deepEqual(after.events, before.events);
+  assert.equal(after.events_total, before.events.length);
+});
+
+test('the route merges both applyNodeFields calls into one edited event', async t => {
+  const box = createSandbox(t);
+  seedBoard(box.stateFile, sampleBoard());
+  const before = readBoard(box.stateFile).events.length;
+
+  const response = await post(box, UPDATE, { node: 't1-2', title: 'Renamed', summary: 'new summary' });
+  assert.equal(response.statusCode, 200);
+  const board = readBoard(box.stateFile);
+  assert.equal(board.events.length, before + 1);
+  // Alphabetical, deduplicated, and one event even though two field sets were validated.
+  assert.deepEqual(board.events.at(-1).fields, ['summary', 'title']);
+  assert.equal(board.events.at(-1).summary, 'Edited: summary, title');
 });
 
 /* -------------------------------------------------------------------------- */
@@ -180,7 +230,10 @@ test('id, depends_on, comments, images, detail and events are ignored', async t 
   assert.equal(node.detail, 'alpha\nbeta');
   assert.equal(node.comments, undefined);
   assert.equal(node.images, undefined);
-  assert.equal(board.events.length, 1);
+  // The title change appends one edited event; no dropped key leaks in.
+  assert.equal(board.events.length, 2);
+  assert.deepEqual(board.events.at(-1).fields, ['title']);
+  assert.equal(board.events.at(-1).summary, 'Edited: title');
 });
 
 test('status and kind accept exactly the tool values', async t => {
