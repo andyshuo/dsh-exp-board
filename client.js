@@ -61,8 +61,12 @@ window.__ModuleLoader__.load({
      * child's gap is also where the parent → child arrow is drawn, so it has to
      * be taller than the 7px the nested cards used before (#90).
      */
-    const LAYER_ROW_GAP = 20;
-    const LAYER_INNER_GAP = 20;
+    const LAYER_ROW_GAP = 16;
+    const LAYER_INNER_GAP = 12;
+    // #99: a layer card is a card, not a full-width band. It keeps the same
+    // content as the overview tile but stops growing past this width, so a
+    // deep chain reads as a column of small cards instead of huge rows.
+    const LAYER_CARD_MAX_WIDTH = 560;
     /** Room an edge bus keeps between two stacked cards. */
     const EDGE_ROW_GAP = 24;
 
@@ -1645,7 +1649,9 @@ window.__ModuleLoader__.load({
             display: 'block',
             // Auto width already excludes the 12px indent, so a nested card
             // stays inside the parent's content box instead of overflowing.
-            width: 'auto',
+            width: '100%',
+            maxWidth: px(LAYER_CARD_MAX_WIDTH),
+            alignSelf: 'flex-start',
             minWidth: 0,
             textAlign: 'left',
             font: 'inherit',
@@ -1844,7 +1850,7 @@ window.__ModuleLoader__.load({
                 'data-substeps': nodeId,
                 'data-node-substeps': props.subStepsMarker === true ? nodeId : undefined,
                 className: `${PREFIX}-view-children`,
-                style: { marginTop: LAYER_INNER_GAP, display: 'flex', flexDirection: 'column', gap: LAYER_INNER_GAP },
+                style: { marginTop: LAYER_INNER_GAP, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: LAYER_INNER_GAP },
               },
               children.map((child) => {
                 const childId = text(child.node && child.node.id);
